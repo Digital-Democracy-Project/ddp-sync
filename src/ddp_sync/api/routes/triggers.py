@@ -689,6 +689,16 @@ class LegBotAnalyzeBillFullRequest(BaseModel):
             "exactly what a real retry would dispatch."
         ),
     )
+    force_org_research: bool = Field(
+        False,
+        description=(
+            "SYNC-204: a staff request to research this bill's organization positions AGAIN. Without it, research is "
+            "skipped (org_research_skipped_reason \"already_researched\") once the bill has ever been researched, which "
+            "is right for a big batch and wrong when a bill changes and new organizations take a position. Needs "
+            "include_org_research true. Costs money like any research (about $0.43 per bill); the broker stores findings "
+            "as an upsert, so a repeat adds new organizations and updates re-checked ones. Never sent by a session run."
+        ),
+    )
     dry_run: bool = Field(False, description="Preview scope without dispatching anything.")
 
 
@@ -747,6 +757,7 @@ async def trigger_legbot_analyze_bill_full(
             broker_api_token=broker_api_token,
             request_id=body.request_id,
             redo=body.redo.model_dump() if body.redo is not None else None,
+            force_org_research=body.force_org_research,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

@@ -393,3 +393,35 @@ def test_a_runner_refusal_of_the_combination_is_a_400_with_its_words():
     assert response.status_code == 400
     assert "exactly one artifact type" in response.json()["detail"]
 
+
+
+# --- SYNC-204: a staff request for new organization research ---------------------------------------------------
+
+def test_force_org_research_defaults_to_false_and_reaches_the_runner_when_sent():
+    response, mock_run = _post(_VALID_PAYLOAD)
+    assert response.status_code == 200
+    assert mock_run.await_args.kwargs["force_org_research"] is False
+
+    response, mock_run = _post({**_VALID_PAYLOAD, "include_org_research": True, "force_org_research": True})
+    assert response.status_code == 200
+    assert mock_run.await_args.kwargs["force_org_research"] is True
+
+
+def test_force_org_research_must_be_a_boolean():
+    response, mock_run = _post({**_VALID_PAYLOAD, "include_org_research": True, "force_org_research": "maybe"})
+    assert response.status_code == 422
+    mock_run.assert_not_awaited()
+
+
+def test_force_without_research_is_a_400_from_the_real_runner_not_a_500():
+    """No runner mock: the refusal comes from run_single_bill_full itself, before anything is dispatched."""
+    client = _make_authed_client()
+    with patch("ddp_sync.api.routes.triggers.get_settings", return_value=_configured_settings()):
+        response = client.post(
+            "/trigger/legbot-analyze-bill-full",
+            json={**_VALID_PAYLOAD, "include_org_research": False, "force_org_research": True},
+            headers={"X-DDP-Environment": "dev"},
+        )
+
+    assert response.status_code == 400
+    assert "force_org_research needs include_org_research" in response.json()["detail"]
