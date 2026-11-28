@@ -160,8 +160,22 @@ class ArchivedVersionMismatchError(Exception):
     """
 
 
+def _bullet_text(item) -> str:
+    """One list item as a sentence (SYNC-202). LegBot's changelog fields are declared as lists of strings, but the model
+    sometimes answers a dictionary ({"provision": ..., "change": ...}); printing that gave raw code in the public text.
+    A string is returned unchanged. A dictionary becomes "provision: change", skipping a part that is missing or empty, or
+    its values in order when it has neither key."""
+    if not isinstance(item, dict):
+        return str(item)
+    if "provision" in item or "change" in item:
+        parts = [item.get("provision"), item.get("change")]
+    else:
+        parts = list(item.values())
+    return ": ".join(str(part).strip() for part in parts if part and str(part).strip())
+
+
 def _bullet_list(items: list) -> str:
-    return "\n".join(f"- {item}" for item in items) if items else "- None"
+    return "\n".join(f"- {_bullet_text(item)}" for item in items) if items else "- None"
 
 
 def _bill_changelog_content_from_answer(
