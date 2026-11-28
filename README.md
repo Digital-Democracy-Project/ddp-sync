@@ -535,8 +535,13 @@ staff-tools screens (BROKER-388, 390, 391); a call that sends none of them behav
 * **Research alone:** `artifact_types: []` with `include_org_research: true` runs organization research for the bill and
   dispatches **no** result type. An empty list with research off is still refused (400). The `already_researched` skip is
   unchanged: it is per bill (any earlier completed research), not per bill version, so research alone on a bill that has
-  been researched before answers `org_research_skipped_reason: "already_researched"` and does nothing. The batch pipeline
-  (`run_legbot_pipeline`) still refuses an empty list.
+  been researched before answers `org_research_skipped_reason: "already_researched"` and does nothing, **unless the
+  request sends `force_org_research: true` (SYNC-204)**: a staff request to research one bill again (new organizations
+  have taken a position, or the bill changed). It needs `include_org_research: true` (else 400), skips the skip and the
+  broker's status read, and the result has `org_research_forced: true`. It costs money each time; the broker stores
+  findings as an upsert, so a repeat adds and updates rather than duplicates. A session run never sends it, so a big
+  batch still skips bills an earlier batch researched. The batch pipeline (`run_legbot_pipeline`) still refuses an empty
+  list. A single-bill run also shows in `ddp-sync status` while it works, and a restart is reported as not safe (SYNC-203).
 * **The version research used:** the result has `org_research_version_date` and `org_research_version_note` (the version
   ddp-sync resolved and gave to the research; LegBot never sees a version), `null` when nothing was researched. They are in
   the response and in the `single_bill_full_run_end` log line.

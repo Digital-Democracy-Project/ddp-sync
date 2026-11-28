@@ -373,6 +373,7 @@ async def _run_org_research(
     run_id: str,
     broker_api_base: str | None,
     broker_api_token: str | None,
+    force: bool = False,
 ) -> dict:
     """One bill's organisation research, as a self-contained unit of work.
 
@@ -397,19 +398,24 @@ async def _run_org_research(
         "org_research_version_date": None,
         "org_research_version_note": None,
     }
-    try:
-        org_status = await get_bill_organization_positions_status(
-            bill_openstates_id=bill_openstates_id,
-            broker_api_base=broker_api_base,
-            broker_api_token=broker_api_token,
-        )
-    except BrokerClientError as exc:
-        out["org_research_skipped_reason"] = f"status_check_failed: {exc}"
-        return out
+    if force:
+        # SYNC-204: a staff request for one bill. The "already researched" gate is for big batches; it is not asked
+        # (nor is the broker's status read), and the result says the override was used.
+        out["org_research_forced"] = True
+    else:
+        try:
+            org_status = await get_bill_organization_positions_status(
+                bill_openstates_id=bill_openstates_id,
+                broker_api_base=broker_api_base,
+                broker_api_token=broker_api_token,
+            )
+        except BrokerClientError as exc:
+            out["org_research_skipped_reason"] = f"status_check_failed: {exc}"
+            return out
 
-    if org_status["has_rows"]:
-        out["org_research_skipped_reason"] = "already_researched"
-        return out
+        if org_status["has_rows"]:
+            out["org_research_skipped_reason"] = "already_researched"
+            return out
     if version is not None:
         out["org_research_version_date"] = version["version_date"]
         out["org_research_version_note"] = version["version_note"]
@@ -621,6 +627,7 @@ async def _process_bill_inner(
     request_id: str | None = None,
     redo: dict | None = None,
     include_policy_statement: bool = False,
+    force_org_research: bool = False,
 ) -> dict:
     gov_id = candidate["gov_id"]
     bill_openstates_id = candidate["bill_openstates_id"]
@@ -890,6 +897,7 @@ async def _process_bill_inner(
             run_id=run_id,
             broker_api_base=broker_api_base,
             broker_api_token=broker_api_token,
+            force=force_org_research,
         ))
         # The wrapper owns cleanup, and it can only clean up a task it can
         # see -- this is the handoff.
@@ -1638,6 +1646,7 @@ async def run_single_bill_full(
     broker_api_token: str | None = None,
     request_id: str | None = None,
     redo: dict | None = None,
+    force_org_research: bool = False,
 ) -> dict:
     """Run every requested artifact type (default: all of
     ALL_ARTIFACT_TYPES) plus optional org research and concept-statement
@@ -1645,9 +1654,16 @@ async def run_single_bill_full(
     (include_concept_statements added SYNC-31).
 
     SYNC-140: an EMPTY artifact_types is allowed when include_org_research is true: organization research
-    alone, no result type regenerated. With research off an empty list is still refused. (Research is still
-    skipped as "already_researched" for a bill that has been researched before: that gate is per bill, not
-    per version, and is unchanged here.)
+    alone, no result type regenerated. With research off an empty list is still refused. Research is skipped
+    as "already_researched" for a bill that has been researched before (that gate is per bill, not per version)
+    unless the caller sets force_org_research (SYNC-204: a staff request for one bill; it needs
+    include_org_research, skips the gate and the broker's status read, and the result carries
+    org_research_forced). The session pipeline never sets it, so a big batch still skips researched bills.
+    The broker writes one finding per (bill version, organization, position, citation) as an upsert, so a
+    second run adds new organizations and updates the ones it re-checks, not duplicates.
+
+    SYNC-203: the run registers with services.activity while it works, so `ddp-sync status` lists it and says
+    a restart is not safe.
 
     request_id / redo (SYNC-140; ddp-agents docs/reference/legbot-redo-contract.md): the caller's id for this
     request and, for a staff redo of one result, its reason and note. They belong to ONE LegBot task (LegBot
@@ -1700,6 +1716,8 @@ async def run_single_bill_full(
     )
     if not resolved_artifact_types and not include_org_research:
         raise ValueError("artifact_types must be non-empty unless include_org_research is true")
+    if force_org_research and not include_org_research:
+        raise ValueError("force_org_research needs include_org_research")
     unrecognized = set(resolved_artifact_types) - ALL_ARTIFACT_TYPES
     if unrecognized:
         raise ValueError(f"Unrecognized artifact_types: {sorted(unrecognized)}")
@@ -1729,28 +1747,40 @@ async def run_single_bill_full(
         dry_run=dry_run,
         request_id=request_id,
         redo_reason=(redo or {}).get("reason"),
+        force_org_research=force_org_research,
     )
+    # SYNC-203: visible to `ddp-sync status` while it runs (and a restart is not "safe" meanwhile), like a session run.
+    activity.start(run_id, "LegBot single-bill run", started_by="trigger", jurisdiction=jurisdiction_iso2,
+                   session=session_code, total=1, detail=f"{gov_id} (dry run)" if dry_run else gov_id)
 
     candidate = {
         "gov_id": gov_id,
         "bill_openstates_id": bill_openstates_id,
         "live_url_fallback": bill_source,
     }
-    result = await _process_bill(
-        candidate,
-        jurisdiction_iso2=jurisdiction_iso2,
-        session_code=session_code,
-        artifact_types=resolved_artifact_types,
-        include_org_research=include_org_research,
-        include_concept_statements=include_concept_statements,
-        include_policy_statement=include_policy_statement,
-        dry_run=dry_run,
-        retry_failed=retry_failed,
-        run_id=run_id,
-        broker_api_base=broker_api_base,
-        broker_api_token=broker_api_token,
-        **({"request_id": request_id, "redo": redo} if request_id is not None else {}),
-    )
+    try:
+        activity.bill_started(run_id, gov_id)
+        result = await _process_bill(
+            candidate,
+            jurisdiction_iso2=jurisdiction_iso2,
+            session_code=session_code,
+            artifact_types=resolved_artifact_types,
+            include_org_research=include_org_research,
+            include_concept_statements=include_concept_statements,
+            include_policy_statement=include_policy_statement,
+            dry_run=dry_run,
+            retry_failed=retry_failed,
+            run_id=run_id,
+            broker_api_base=broker_api_base,
+            broker_api_token=broker_api_token,
+            force_org_research=force_org_research,
+            **({"request_id": request_id, "redo": redo} if request_id is not None else {}),
+        )
+        activity.bill_finished(run_id, gov_id, _bill_outcome(result))
+    except BaseException as exc:  # anything after `start`, a crash or a cancelled request, must not stay "running"
+        activity.finish(run_id, "failed", error=type(exc).__name__)
+        raise
+    activity.finish(run_id, "done" if not result.get("error") else "failed", error=result.get("error"))
     result["run_id"] = run_id
     logger.info("single_bill_full_run_end", run_id=run_id, **{k: v for k, v in result.items() if k != "run_id"})
     return result
