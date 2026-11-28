@@ -1277,8 +1277,8 @@ class BillVersionSyncService:
             # either way, per config/legbot_questions.yaml.
             return 0, True, answer.get("reason", "legbot_insufficient_information")
 
-        def _bullet_list(items: list) -> str:
-            return "\n".join(f"- {item}" for item in items) if items else "- None"
+        # SYNC-202: one shared helper, so a dictionary item reads as a sentence on both paths.
+        from ddp_sync.pipelines.bill_artifact_generation import _bullet_list
 
         changelog_text = f"""## What Changed: {bill_title}
 **From:** {old_version_note} ({old_version_date})
