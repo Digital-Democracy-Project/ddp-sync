@@ -22,6 +22,8 @@ and Pinecone.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 import time
 from pathlib import Path
@@ -539,6 +541,40 @@ async def dispatch_resolve_policy(
     )
 
 
+# AGENTS-268: who is asking and for which bill, told to CAMS in every LegBot task's payload so `cams status` can show it.
+# The runners set the bill and how the run started (`legbot_requester`); `requested_by` is this instance's own label.
+_REQUESTER: contextvars.ContextVar[dict] = contextvars.ContextVar("legbot_requester", default={})
+
+
+@contextlib.contextmanager
+def legbot_requester(**fields: str | None):
+    """Name the run (requested_via, jurisdiction, gov_id, run_id) for every LegBot task created inside the block."""
+    token = _REQUESTER.set({**_REQUESTER.get(), **{k: v for k, v in fields.items() if v}})
+    try:
+        yield
+    finally:
+        _REQUESTER.reset(token)
+
+
+_ORIGIN_KEYS = ("requested_by", "requested_via", "jurisdiction", "gov_id", "run_id")
+
+
+def _with_requester(payload: dict, settings) -> dict:
+    """The task payload plus the five origin fields CAMS reads (ddp-agents `_LEGBOT_ORIGIN_KEYS`). A field the builder set
+    itself wins over the run's; whichever one ends up in the payload is text, cut to CAMS's 200-character limit, with a
+    line break or other control character replaced by a space (CAMS refuses those) and an empty one left out."""
+    merged = {"requested_by": settings.legbot_requester_label, **_REQUESTER.get(), **payload}
+    for key in _ORIGIN_KEYS:
+        if key not in merged:
+            continue
+        text = "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in str(merged[key] or ""))[:200].strip()
+        if text:
+            merged[key] = text
+        else:
+            del merged[key]
+    return merged
+
+
 async def _dispatch_and_await(
     payload: dict,
     *,
@@ -594,7 +630,7 @@ async def _dispatch_and_await(
     create_payload = {
         "bot": "legbot",
         "task_type": "analyze_bill",
-        "payload": payload,
+        "payload": _with_requester(payload, settings),
     }
 
     async with httpx.AsyncClient(timeout=30.0) as client:

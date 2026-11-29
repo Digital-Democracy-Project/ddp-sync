@@ -76,7 +76,7 @@ from ddp_sync.pipelines.concept_statement_dispatch import (
 from ddp_sync.pipelines.policy_statement_dispatch import dispatch_and_store_policy_statements
 from ddp_sync.services import activity
 from ddp_sync.services.jev_client import JevError
-from ddp_sync.services.legbot_client import LegBotDispatchError
+from ddp_sync.services.legbot_client import LegBotDispatchError, legbot_requester
 from ddp_sync.slack_alerts import post_alert
 from ddp_sync.services.broker_client import (
     BrokerClientError,
@@ -467,8 +467,13 @@ async def _process_bill(
     `org_holder` the moment it creates one.
     """
     org_holder: dict = {}
+    # AGENTS-268: every LegBot task this bill creates (artifacts, org research, concept statements, policy statements)
+    # tells CAMS which bill and which kind of run asked for it. Set here, in the one place both entry points pass through.
+    requested_via = kwargs.pop("requested_via", None) or "session run"
     try:
-        return await _process_bill_inner(candidate, org_holder=org_holder, **kwargs)
+        with legbot_requester(requested_via=requested_via, jurisdiction=(kwargs.get("jurisdiction_iso2") or "").upper(),
+                              gov_id=candidate.get("gov_id"), run_id=kwargs.get("run_id")):
+            return await _process_bill_inner(candidate, org_holder=org_holder, **kwargs)
     finally:
         org_task = org_holder.get("task")
         if org_task is not None:
@@ -1541,6 +1546,7 @@ async def run_legbot_pipeline(
                     run_id=run_id,
                     broker_api_base=broker_api_base,
                     broker_api_token=broker_api_token,
+                    requested_via=f"session run ({started_by})",
                 )
             finally:
                 # Named "releasing", not "released" -- this still runs
@@ -1774,6 +1780,7 @@ async def run_single_bill_full(
             broker_api_base=broker_api_base,
             broker_api_token=broker_api_token,
             force_org_research=force_org_research,
+            requested_via="staff single-bill run",
             **({"request_id": request_id, "redo": redo} if request_id is not None else {}),
         )
         activity.bill_finished(run_id, gov_id, _bill_outcome(result))
