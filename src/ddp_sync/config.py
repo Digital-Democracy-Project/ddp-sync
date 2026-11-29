@@ -183,6 +183,8 @@ class SyncSettings:
     # SYNC-127: default OFF like the people pull. Exactly one host reads #legislation each night (the
     # Mac, where CAMS is); two would verify every citation twice.
     slack_citations_enabled: bool = False
+    # SYNC-144: default OFF. The monthly Wikipedia paragraph job runs on exactly one host (it posts to that host's broker).
+    wikipedia_descriptions_enabled: bool = False
     # SYNC-119: default OFF. Only the Mac runs Docker (Colima); the EC2 hosts must never try the cleanup.
     docker_cleanup_enabled: bool = False
     # SYNC-170: default OFF. The weekly organization logo catch-up runs only on the Mac (LegBot's results and the SVG
@@ -662,13 +664,14 @@ _TASK_ENABLE_FLAG_ENV_VARS: dict[str, str] = {
     "fork_upstream_check_enabled": "FORK_UPSTREAM_CHECK_ENABLED",
     "jurisdiction_drift_check_enabled": "JURISDICTION_DRIFT_CHECK_ENABLED",
     "slack_citations_enabled": "SLACK_CITATIONS_ENABLED",
+    "wikipedia_descriptions_enabled": "WIKIPEDIA_DESCRIPTIONS_ENABLED",
     "docker_cleanup_enabled": "DOCKER_CLEANUP_ENABLED",
     "organization_logo_catch_up_enabled": "ORGANIZATION_LOGO_CATCH_UP_ENABLED",
 }
 
 # SYNC-102: flags that stay off unless the host's environment says "true".
 _TASK_FLAGS_DEFAULT_OFF = {"openstates_people_pull_enabled", "fork_upstream_check_enabled", "jurisdiction_drift_check_enabled",
-                           "slack_citations_enabled",
+                           "slack_citations_enabled", "wikipedia_descriptions_enabled",
                            "docker_cleanup_enabled", "organization_logo_catch_up_enabled"}
 
 

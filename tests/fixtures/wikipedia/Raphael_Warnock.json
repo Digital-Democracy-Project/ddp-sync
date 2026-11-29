@@ -1,0 +1,13 @@
+{
+ "status": 200,
+ "body": {
+  "type": "standard",
+  "title": "Raphael Warnock",
+  "extract": "Raphael Gamaliel Warnock is an American politician and Mainline Protestant minister in the Baptist tradition serving as the junior United States senator from Georgia, a seat he has held since 2021. A member of the Democratic Party, Warnock has been the senior pastor of Atlanta's Ebenezer Baptist Church since 2005.",
+  "content_urls": {
+   "desktop": {
+    "page": "https://en.wikipedia.org/wiki/Raphael_Warnock"
+   }
+  }
+ }
+}

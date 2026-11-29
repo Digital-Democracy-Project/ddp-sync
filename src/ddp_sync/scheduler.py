@@ -395,6 +395,8 @@ class UpdateScheduler:
         self._register_grantbot_similarity_refresh_job()
         # --- Slack #legislation citation pull (SYNC-127) ---
         self._register_slack_citations_job()
+        # --- Monthly Wikipedia paragraph for each sitting legislator (SYNC-144) ---
+        self._register_wikipedia_descriptions_job()
         # --- Nightly Docker cleanup on the Mac (SYNC-119) ---
         self._register_docker_cleanup_job()
         # --- Weekly organization logo catch-up on the Mac (SYNC-170) ---
@@ -1269,6 +1271,38 @@ class UpdateScheduler:
             day_of_month=day_of_month,
             sync_time=sync_time_str,
         )
+
+    def _register_wikipedia_descriptions_job(self) -> None:
+        """Register the monthly Wikipedia paragraph job (SYNC-144, with BROKER-411).
+
+        Two gates, both needed: the shared yaml `wikipedia_descriptions.enabled` and this host's
+        WIKIPEDIA_DESCRIPTIONS_ENABLED (default off), so only the host that is told to runs it. Monthly on a
+        fixed day (`day_of_month`, `sync_time_utc`), one run at a time.
+        """
+        from ddp_sync.pipelines.wikipedia_descriptions import run_wikipedia_descriptions_job
+
+        config = self._sync_config.get("wikipedia_descriptions", {})
+        if not (self.settings.wikipedia_descriptions_enabled and config.get("enabled", False)):
+            logger.info("wikipedia_descriptions: disabled — skipping")
+            return
+
+        hour, minute = map(int, config.get("sync_time_utc", "05:00").split(":"))
+        day_of_month = int(config.get("day_of_month", 3))
+
+        async def _wikipedia_descriptions_wrapper():
+            return await run_wikipedia_descriptions_job(config, trigger="scheduled")
+
+        self._add_job_replacing(
+            _wikipedia_descriptions_wrapper,
+            trigger=CronTrigger(day=day_of_month, hour=hour, minute=minute, timezone=_UTC),
+            id="wikipedia_descriptions",
+            name="Wikipedia paragraph for each sitting legislator (monthly)",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
+        logger.info("wikipedia_descriptions: registered", day_of_month=day_of_month, sync_time_utc=f"{hour:02d}:{minute:02d}")
 
     def _register_slack_citations_job(self) -> None:
         """Register the nightly Slack #legislation citation pull (SYNC-127).

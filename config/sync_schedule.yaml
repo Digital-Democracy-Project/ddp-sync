@@ -989,6 +989,20 @@ slack_citations:
   max_citations_per_run: 200
   source: "slack-legislation"
 
+# SYNC-144 (with BROKER-411): the monthly Wikipedia opening paragraph for each sitting legislator, sent to the broker
+# (`POST /api/legislators/<id>/wikipedia-description/`), which stores and serves it with its credit. Who: every state the
+# manifest enrols in `scrape`, plus the federal one. Runs only where the host sets WIKIPEDIA_DESCRIPTIONS_ENABLED=true
+# (default off), so `enabled: true` here changes nothing until a host is told to. Bounded: `max_runtime_seconds` ends the run
+# (the rest waits for next month); `max_consecutive_failures` ends it when Wikipedia, or the broker, fails that many in a row,
+# with one alert. At most `requests_per_second` to Wikipedia (the broker's own fetch used 4 and still met 429s; it backs off).
+wikipedia_descriptions:
+  enabled: true
+  day_of_month: 3
+  sync_time_utc: "05:00"
+  requests_per_second: 4
+  max_runtime_seconds: 7200
+  max_consecutive_failures: 10
+
 # SYNC-119 (AGENTS-138): nightly Docker cleanup, ddp-agents' deployment/scripts/docker-prune.sh (unused
 # images, old build cache, unused ANONYMOUS volumes older than 7 days, superseded scraper tags; never a
 # named volume or a container). Runs only where the host sets DOCKER_CLEANUP_ENABLED=true (default off;
