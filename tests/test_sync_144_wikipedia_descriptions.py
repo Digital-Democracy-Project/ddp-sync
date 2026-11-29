@@ -26,6 +26,7 @@ from ddp_sync.pipelines import wikipedia_descriptions as wd
 from ddp_sync.pipelines.wikipedia_descriptions import (
     USER_AGENT,
     WikipediaUnavailable,
+    build_user_agent,
     family_name,
     fetch_summary,
     judge,
@@ -39,6 +40,13 @@ from ddp_sync.services.openstates_people import OpenStatesPerson
 
 FIXTURES = Path(__file__).parent / "fixtures" / "wikipedia"
 _P = "ddp_sync.pipelines.wikipedia_descriptions"
+
+
+@pytest.fixture(autouse=True)
+def _no_contact_by_default():
+    """The job reads the host's WIKIPEDIA_CONTACT through get_settings(); a test sets it itself."""
+    with patch(f"{_P}.get_settings", return_value=MagicMock(wikipedia_contact="")):
+        yield
 
 
 def _fixture(name: str) -> tuple[int, dict]:
@@ -606,3 +614,55 @@ def test_the_manual_trigger_is_refused_on_a_host_that_is_off():
     resp, job = _post(False)
     assert resp.status_code == 409
     job.assert_not_awaited()
+
+
+# ── the optional contact in the user agent (host setting WIKIPEDIA_CONTACT, never in code) ─────────────────────────
+
+
+_FAKE_CONTACT = "contact-test.invalid"
+
+
+def test_with_no_contact_the_user_agent_is_the_web_address_only_text():
+    expected = "DDPSync/1.0 (Digital Democracy Project; https://digitaldemocracyproject.org) httpx"
+    assert USER_AGENT == expected
+    for empty in ("", None, "   ", "\n"):
+        assert build_user_agent(empty) == expected
+
+
+def test_with_a_contact_it_is_added_in_name_version_url_contact_form():
+    ua = build_user_agent(_FAKE_CONTACT)
+    assert ua == f"DDPSync/1.0 (Digital Democracy Project; https://digitaldemocracyproject.org; {_FAKE_CONTACT}) httpx"
+    assert build_user_agent(f" {_FAKE_CONTACT}\r\nX-Evil: 1 ") == build_user_agent(f"{_FAKE_CONTACT} X-Evil: 1")  # no line break gets in
+
+
+@pytest.mark.asyncio
+async def test_the_run_sends_the_hosts_contact_in_every_wikipedia_request():
+    people = [_person("ocd-person/AAAA-1", "Elizabeth Warren", wiki="Elizabeth_Warren")]
+    for contact, setting, expected in [(_FAKE_CONTACT, "", build_user_agent(_FAKE_CONTACT)),
+                                       (None, _FAKE_CONTACT, build_user_agent(_FAKE_CONTACT)),
+                                       (None, "", USER_AGENT)]:
+        wiki = _Wikipedia(_answers())
+        with patch(f"{_P}.get_settings", return_value=MagicMock(wikipedia_contact=setting)), patch(f"{_P}.post_alert"):
+            await run_wikipedia_descriptions_job({}, people_client=_People({"us": people}), http_client=wiki.client(),
+                                                 send=_Sent(), sleep=_no_sleep, jurisdictions=["us"], contact=contact)
+        assert wiki.requests[0].headers["user-agent"] == expected
+
+
+def test_the_contact_setting_is_empty_unless_the_host_sets_it(monkeypatch):
+    monkeypatch.delenv("WIKIPEDIA_CONTACT", raising=False)
+    assert _load_from_env()["wikipedia_contact"] == ""
+    monkeypatch.setenv("WIKIPEDIA_CONTACT", _FAKE_CONTACT)
+    assert _load_from_env()["wikipedia_contact"] == _FAKE_CONTACT
+
+
+def test_no_email_address_is_hard_coded_in_the_job_or_its_broker_call():
+    import inspect
+
+    pattern = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+    sources = {
+        "pipelines/wikipedia_descriptions.py": Path(wd.__file__).read_text(),
+        "broker_client.write_legislator_wikipedia_description": inspect.getsource(broker_client.write_legislator_wikipedia_description),
+        "scripts/wikipedia_descriptions.py": (Path(__file__).parents[1] / "scripts" / "wikipedia_descriptions.py").read_text(),
+    }
+    for name, text in sources.items():
+        assert not pattern.search(text), f"{name} holds something that looks like an email address"
