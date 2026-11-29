@@ -214,6 +214,7 @@ The `/sync/unified` endpoint accepts optional `target` and `all_sessions` parame
 | POST | `/trigger/bill-version-check` | Trigger daily bill sync (Flow 1 + Flow 2) |
 | POST | `/trigger/bill-status-sync` | Trigger Webflow CMS status sync only (Flow 1) |
 | POST | `/trigger/bill-artifact-generation` | Fill in missing BillArtifact rows (bill_summary, bill_pros_cons, etc.) for one jurisdiction/session, or for a caller-supplied `bill_candidates` list (SYNC-63). OPEN-290: also the WireGuard entry point OPEN-193's EC2-broker instance and the archive-completion hook use, sharing the same Redis overlap lock (SYNC-48) as any manual call -- `/trigger/scraper-session-legbot` (SYNC-59) is retired, consolidated into this endpoint |
+| POST | `/trigger/bill-artifact-redo` | The "redo older versions" run (SYNC-206): one state and one artifact type; redoes the complete AI rows an older prompt wrote (the broker's stale list), over the same row. `dry_run` is required; never scheduled; 202 + `run_id`, counts at `GET /trigger/bill-artifact-redo/{run_id}`; 409 while another redo runs. Needs CAMS with AGENTS-282 and a broker with BROKER-649 |
 | POST | `/trigger/legbot-analyze-bill` | On-demand single-bill LegBot analysis, for ddp-next's interactive UX |
 | POST | `/trigger/legbot-analyze-bill-full` | Run every requested artifact type (default: all 8) plus org research for one bill, in a single call |
 | POST | `/trigger/user-sync` | Trigger Voatz → Brevo incremental sync |

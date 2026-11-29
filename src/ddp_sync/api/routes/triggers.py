@@ -451,6 +451,76 @@ async def get_bill_artifact_generation_run(run_id: str, token: str = Depends(api
     return session_run_as_read(record)
 
 
+class BillArtifactRedoRequest(BaseModel):
+    """POST /trigger/bill-artifact-redo (SYNC-206): redo one state's older-version rows of one artifact type."""
+
+    jurisdiction_iso2: str = Field(..., min_length=2, max_length=2, description="The state, e.g. 'VA'. One state per run.")
+    artifact_type: Literal[
+        "bill_summary", "bill_pros_cons", "bill_vote_yes_frame", "bill_vote_no_frame", "bill_supporting_orgs",
+        "bill_opposing_orgs", "bill_impact_analysis", "bill_topics", "bill_changelog",
+    ] = Field(..., description="One artifact type per run.")
+    dry_run: bool = Field(
+        ..., description="No default, on purpose: true lists and counts what a real run would redo and calls LegBot for "
+        "nothing; false redoes them. Each real run is its own go (Ramon, SYNC-205).")
+    session_code: str | None = Field(None, description="Narrow to one session (e.g. '2026').")
+    gov_id: str | None = Field(None, description="Narrow to one bill (e.g. 'HB 1').")
+    limit: int | None = Field(None, ge=1, description="Most rows this run handles; default every listed row.")
+
+
+@router.post("/trigger/bill-artifact-redo", status_code=202)
+async def trigger_bill_artifact_redo(
+    body: BillArtifactRedoRequest,
+    background_tasks: BackgroundTasks,
+    x_ddp_environment: str | None = Header(default=None),
+    token: str = Depends(api_key_auth),
+):
+    """The "redo older versions" run (SYNC-206; pipelines/bill_artifact_redo.py): asks the broker which complete AI rows of
+    one artifact type, in one state, were written by an older prompt than LegBot's current one, asks LegBot again for each
+    and writes the answer over that row (a live row's new text becomes a queued revision, not an overwrite). Never scheduled
+    and never part of another run: it starts only here. 202 at once with a `run_id`; read the counts with
+    GET /trigger/bill-artifact-redo/{run_id} (this process only) and progress with `ddp-sync status`. 409 while another
+    redo is running (this process). Use `dry_run: true` first. Needs CAMS with AGENTS-282 and a broker with BROKER-649 live."""
+    import uuid
+
+    from ddp_sync.pipelines.bill_artifact_redo import (
+        release,
+        reserve,
+        run_bill_artifact_redo,
+    )
+
+    broker_api_base, broker_api_token = _resolve_batch_broker_target(x_ddp_environment)
+    run_id = f"bill-artifact-redo-{uuid.uuid4().hex[:12]}"
+    if not reserve(run_id):  # before the 202, so two requests can never both be admitted
+        raise HTTPException(status_code=409, detail={"error": "already_running"})
+
+    async def _run() -> None:
+        try:
+            await run_bill_artifact_redo(
+                jurisdiction_iso2=body.jurisdiction_iso2, artifact_type=body.artifact_type, dry_run=body.dry_run,
+                session_code=body.session_code, gov_id=body.gov_id, limit=body.limit, run_id=run_id,
+                broker_api_base=broker_api_base, broker_api_token=broker_api_token)
+        except Exception:  # already logged and recorded in the run's result by the run itself; nothing to raise to
+            logger.exception("bill_artifact_redo_run_failed run_id=%s", run_id)
+        finally:
+            release(run_id)
+
+    background_tasks.add_task(_run)
+    return {"status": "accepted", "run_id": run_id, "dry_run": body.dry_run}
+
+
+@router.get("/trigger/bill-artifact-redo/{run_id}")
+async def get_bill_artifact_redo_run(run_id: str, token: str = Depends(api_key_auth)):
+    """The counts of a redo run started on this process (listed, redone, failed, skipped, by_why, stopped_early, finished).
+    404 for a run id this process has no record of (never started here, or lost in a restart; the log keeps
+    `bill_artifact_redo_end`)."""
+    from ddp_sync.pipelines.bill_artifact_redo import run_result
+
+    result = run_result(run_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"No bill artifact redo run {run_id}.")
+    return result
+
+
 # Which of the two configured ddp-broker-py instances (dev vs. prod) an
 # on-demand single-bill dispatch writes its BillArtifact to (SYNC-10) --
 # keyed by the trusted X-DDP-Environment header ddp-api's /trigger/* proxy

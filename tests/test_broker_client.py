@@ -1317,25 +1317,12 @@ async def test_write_bill_organization_research_run_override_wins_over_settings(
 
 
 @pytest.mark.asyncio
-async def test_ddp_sync_never_sends_model_or_prompt_version():
-    """SYNC-42/AC7, made executable rather than left in a docstring.
-
-    A retry only REPLACES a failed BillArtifact row while these three fields
-    are unset. ddp-broker-py picks the row a write lands on with
-    model_version/prompt_version in the key -- its unique_billartifact_
-    generation index includes both, and _existing_ai_row has an explicit
-    both-NULL branch. With them NULL a retry updates the failed row; populate
-    either one and the same retry creates a PARALLEL row instead, leaving a
-    failed row and a complete row for the same version and artifact type with
-    nothing to say which is current. Demonstrated against the dev broker:
-    delta 0 rows with them NULL, +1 row and a duplicate group with
-    prompt_version set.
-
-    So this asserts the wire payload, not the signature default: if anyone
-    starts populating these, this test fails and points at the retry
-    semantics that have to be decided first. /pm-review asked for exactly
-    this guard.
-    """
+async def test_write_bill_artifact_sends_no_pin_unless_the_caller_has_one():
+    """SYNC-42/AC7 said ddp-sync must NEVER send model_version/prompt_version/prompt_hash: the broker's row key held both,
+    so a retry would have made a parallel row. BROKER-649 (migration 0144) took them out of the key (a row is found by
+    (bill version, artifact type) only), and SYNC-206 retired the rule: every write that has a LegBot answer now passes
+    the pin (tests/test_sync_206_pinned_artifact_writes.py). What stays true here: a caller with no pin (an answer from a
+    LegBot that predates AGENTS-282, a pending placeholder) sends None, which the broker reads as "legacy"."""
     mock_client = AsyncMock()
     response = MagicMock()
     response.status_code = 201
@@ -1360,30 +1347,6 @@ async def test_ddp_sync_never_sends_model_or_prompt_version():
     assert payload["model_version"] is None
     assert payload["prompt_version"] is None
     assert payload["prompt_hash"] is None
-
-
-def test_no_production_call_site_populates_artifact_provenance():
-    """The other half of the same guard: the test above pins the default, this
-    pins that nothing in src/ overrides it."""
-    import pathlib
-
-    src = pathlib.Path(__file__).resolve().parent.parent / "src"
-    offenders = [
-        f"{path.relative_to(src)}:{i}"
-        for path in src.rglob("*.py")
-        for i, line in enumerate(path.read_text().splitlines(), 1)
-        if any(
-            f"{field}=" in line and not line.lstrip().startswith(("#", "*"))
-            for field in ("model_version", "prompt_version", "prompt_hash")
-        )
-        and "find_" not in line and "verify_" not in line  # org-position fields, not artifacts
-        and ": str | None = None" not in line               # the definitions themselves
-    ]
-    assert offenders == [], (
-        "SYNC-42/AC7: something now sets BillArtifact provenance fields. A "
-        "retry stops replacing the failed row and starts creating a parallel "
-        f"one. Decide retry semantics first. Sites: {offenders}"
-    )
 
 
 # ---------------------------------------------------------------------------

@@ -185,9 +185,10 @@ async def write_bill_artifact(
     Identifies the target BillVersion by its natural key (bill + version_date
     + version_note) rather than a Django PK ddp-sync has no reason to know —
     ddp-broker-py's API resolves/creates that row itself. Idempotent: the
-    same (bill_version, artifact_type, model_version, prompt_version)
-    combination upserts rather than duplicates, matching BillArtifact's own
-    uniqueness constraint (Phase 6) — safe to retry after a network failure.
+    same (bill_version, artifact_type) upserts rather than duplicates, matching
+    BillArtifact's own uniqueness rule for AI-written rows (BROKER-649,
+    migration 0144; the pins below are ordinary fields, not part of the key)
+    — safe to retry after a network failure.
 
     artifact_id (SYNC-62): when the caller already knows the exact row it
     means to update -- dispatch_and_record_bill_artifact's on-demand
@@ -1876,6 +1877,53 @@ async def get_bill_artifact_coverage_all_versions(
             "support the all-versions coverage read yet."
         )
     return result
+
+
+async def list_stale_bill_artifacts(
+    *,
+    artifact_type: str,
+    prompt_version: str,
+    jurisdiction: str,
+    session_code: str | None = None,
+    gov_id: str | None = None,
+    after: int = 0,
+    limit: int = 100,
+    broker_api_base: str | None = None,
+    broker_api_token: str | None = None,
+) -> dict:
+    """One page of the broker's "stale artifacts" list (BROKER-649, SYNC-206): complete, AI-written rows of `artifact_type`
+    whose stored prompt_version is not `prompt_version` (the CURRENT one; an empty stored version is "legacy"). Calls
+    GET /api/bill-artifacts/stale/ (service token). A row staff edited, a person approved or rejected, or that already has
+    a queued revision under the current prompt is never listed: the broker decides that, not this client.
+
+    Returns {"results": [{"id", "why", "jurisdiction", "session", "gov_id", "bill_openstates_id", "version_date",
+    "version_note", "prompt_version", ...}], "next_after": int | None} -- pass next_after back as `after` for the next page.
+
+    Raises:
+        BrokerClientError: ddp-broker-py unreachable or rejected the read. A 404 means a broker that predates BROKER-649.
+    """
+    settings = get_settings()
+    resolved_api_base = broker_api_base if broker_api_base is not None else settings.ddp_broker_api_base
+    resolved_api_token = broker_api_token if broker_api_token is not None else settings.ddp_broker_api_token
+    if not resolved_api_base:
+        raise BrokerClientError("DDP_BROKER_API_BASE is not configured — cannot read the stale BillArtifact list.")
+
+    params = {"artifact_type": artifact_type, "prompt_version": prompt_version, "jurisdiction": jurisdiction,
+              "after": after, "limit": limit}
+    if session_code:
+        params["session"] = session_code
+    if gov_id:
+        params["gov_id"] = gov_id
+    async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
+        try:
+            resp = await client.get(f"{resolved_api_base}/api/bill-artifacts/stale/",
+                                    headers={"Authorization": f"Bearer {resolved_api_token}"}, params=params)
+        except httpx.RequestError as exc:
+            raise BrokerClientError(f"ddp-broker-py unreachable: {exc}") from exc
+    if resp.status_code >= 400:
+        raise BrokerClientError(
+            f"ddp-broker-py rejected the stale BillArtifact read ({resp.status_code}): {resp.text}")
+    return resp.json()
 
 
 async def get_bill_organization_positions_status(
