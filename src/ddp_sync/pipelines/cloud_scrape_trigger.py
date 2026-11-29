@@ -922,6 +922,38 @@ def resume_inflight_fargate_job(
         inflight_fargate_jobs.clear(run_id)
 
 
+async def _resume_scrape_holding_state_lock(run_id: str, record: dict[str, Any]) -> Any:
+    """SYNC-207: resume a scrape or load job while holding its state's pipeline lock. Startup's `clear_state_locks` cleared
+    the lock the dead run held, so without this a scheduled or manual run of the state (Florida's weekly slot) would start
+    a second collection beside the resumed one. Same as `resume_inflight_archive_job` (SYNC-192): the lock is taken again
+    (owner `resumed:<run_id>`, which `ddp-sync status` shows), a trigger is refused (409 / `PipelineBusy`) until the
+    resumed run ends or fails, and a lock already held by another run is neither taken nor released."""
+    from ddp_sync.pipelines.openstates_archive import (
+        _load_archive_config_for_scrape_trigger,
+    )
+    from ddp_sync.pipelines.openstates_scrape import pipeline_lock_ttl_s
+    from ddp_sync.services.redis_store import (
+        acquire_state_lock,
+        release_state_lock,
+    )
+
+    jurisdiction = record.get("jurisdiction")
+    token = None
+    if jurisdiction:
+        try:
+            ttl = pipeline_lock_ttl_s(jurisdiction, None, _load_archive_config_for_scrape_trigger(), [""])
+            token = await acquire_state_lock(jurisdiction, ttl, owner=f"resumed:{run_id}")
+        except Exception as e:  # noqa: BLE001 -- the lock is protection: failing to take it must not stop the resume
+            logger.error("resumed_scrape_state_lock_failed", jurisdiction=jurisdiction, run_id=run_id, error=str(e))
+        else:
+            if token is None:
+                logger.warning("resumed_scrape_state_lock_held_by_another_run", jurisdiction=jurisdiction, run_id=run_id)
+    try:
+        return await run_in_cloud_scrape_slot(jurisdiction or run_id, resume_inflight_fargate_job, run_id, record)
+    finally:
+        await release_state_lock(jurisdiction, token)
+
+
 async def _resume_and_continue(run_id: str, record: dict[str, Any]) -> dict[str, Any]:
     """Resume one in-flight scrape (`resume_inflight_fargate_job`), then carry on with the sessions its run still had to
     start (SYNC-208: `record["remaining_sessions"]`; a record without them, from older code or a one-session run, ends
@@ -930,8 +962,16 @@ async def _resume_and_continue(run_id: str, record: dict[str, Any]) -> dict[str,
     The continuation is the pipeline's own: `run_state_pipeline(..., sessions=remaining, full=...)` collects and loads each
     remaining session in order, then the broker signals, the unmatched-voter check and ONE archive, as an uninterrupted
     run does. It starts only when the resumed session loaded; if that failed nothing further starts and an alert says
-    which sessions were not run (a silent skip would look like a finished import). Never raises."""
-    result = await run_in_cloud_scrape_slot(record.get("jurisdiction") or run_id, resume_inflight_fargate_job, run_id, record)
+    which sessions were not run (a silent skip would look like a finished import). Never raises.
+
+    The lock: `_resume_scrape_holding_state_lock` holds the state's lock for the resumed session only and has released it
+    when it returns; the pipeline then takes its own for the rest, as a fresh run does. Between the two there is no
+    `await` in this function, so the only gap is the release and acquire round trips to Redis (milliseconds): a trigger
+    landing in it would take the lock first and the continuation would be refused (`PipelineBusy`) and alert, never be
+    dropped silently."""
+    # SYNC-207: the state's lock covers only the resumed session and is released (in the wrapper's `finally`) before the
+    # continuation: `run_state_pipeline` takes the same lock itself and would refuse (PipelineBusy) while it was held.
+    result = await _resume_scrape_holding_state_lock(run_id, record)
     remaining = record.get("remaining_sessions")
     if not remaining or not isinstance(remaining, list):
         return result
@@ -1064,7 +1104,8 @@ def reconcile_inflight_fargate_jobs() -> list[asyncio.Task]:
             jurisdiction=record.get("jurisdiction"),
             task_arn=record.get("task_arn"),
         )
-        # SYNC-187: a resumed scrape takes a cloud-scrape slot like a fresh one; SYNC-208: then its remaining sessions
+        # SYNC-187: a resumed scrape takes a cloud-scrape slot like a fresh one; SYNC-207: and its state's lock;
+        # SYNC-208: then, with that lock released, its remaining sessions
         task = asyncio.create_task(_resume_and_continue(run_id, record))
         _reconciliation_tasks.add(task)
         task.add_done_callback(_reconciliation_tasks.discard)
