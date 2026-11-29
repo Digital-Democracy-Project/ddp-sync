@@ -185,6 +185,9 @@ class SyncSettings:
     slack_citations_enabled: bool = False
     # SYNC-144: default OFF. The monthly Wikipedia paragraph job runs on exactly one host (it posts to that host's broker).
     wikipedia_descriptions_enabled: bool = False
+    # SYNC-144: optional contact for the Wikipedia job's user agent (Wikipedia asks for one). Set per host, never in code or the repo;
+    # empty (the default) leaves the user agent with the web address only.
+    wikipedia_contact: str = ""
     # SYNC-119: default OFF. Only the Mac runs Docker (Colima); the EC2 hosts must never try the cleanup.
     docker_cleanup_enabled: bool = False
     # SYNC-170: default OFF. The weekly organization logo catch-up runs only on the Mac (LegBot's results and the SVG
@@ -792,6 +795,7 @@ def _load_from_env() -> dict:
         "cams_base_url": os.getenv("CAMS_BASE_URL", "http://localhost:8000"),
         "cams_api_token": os.getenv("CAMS_API_TOKEN", ""),
         "cams_artifacts_dir": os.getenv("CAMS_ARTIFACTS_DIR", ""),
+        "wikipedia_contact": os.getenv("WIKIPEDIA_CONTACT", ""),
         "docker_prune_script": os.getenv(
             "DOCKER_PRUNE_SCRIPT", "/Users/agentsmith/Developer/repos/ddp-agents/deployment/scripts/docker-prune.sh"
         ),

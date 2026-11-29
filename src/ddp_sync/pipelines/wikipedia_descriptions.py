@@ -39,7 +39,9 @@ from ddp_sync.slack_alerts import post_alert
 logger = structlog.get_logger()
 
 SUMMARY_URL = "https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
-USER_AGENT = "DDPSync/1.0 (Digital Democracy Project; https://digitaldemocracyproject.org) httpx"
+_UA_NAME = "DDPSync/1.0"
+_UA_URL = "https://digitaldemocracyproject.org"
+USER_AGENT = f"{_UA_NAME} (Digital Democracy Project; {_UA_URL}) httpx"  # no contact set: the web address only
 MAX_LENGTH = 1000  # the broker's limit for a stored paragraph (StaffDescription.MAX_LENGTH)
 REQUESTS_PER_SECOND = 4
 TIMEOUT_SECONDS = 10.0
@@ -48,6 +50,15 @@ DEFAULT_MAX_RUNTIME_SECONDS = 7200
 DEFAULT_MAX_CONSECUTIVE_FAILURES = 10
 _NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v", "md", "phd", "esq"}
 _RESULT_KEYS = ("found", "no_link", "not_an_article", "empty", "name_missing", "unreachable")
+
+
+def build_user_agent(contact: str = "") -> str:
+    """`name/version (organisation; url; contact) client`. The contact is the host's own optional setting
+    (`WIKIPEDIA_CONTACT`), never in code; empty gives exactly `USER_AGENT`. Whitespace (so any line break) is folded out of it."""
+    contact = " ".join((contact or "").split())
+    if not contact:
+        return USER_AGENT
+    return f"{_UA_NAME} (Digital Democracy Project; {_UA_URL}; {contact}) httpx"
 
 
 class WikipediaUnavailable(Exception):
@@ -114,13 +125,13 @@ class Throttle:
         self.last = self.clock()
 
 
-async def fetch_summary(client: httpx.AsyncClient, title: str, sleep=asyncio.sleep) -> dict:
+async def fetch_summary(client: httpx.AsyncClient, title: str, sleep=asyncio.sleep, user_agent: str = USER_AGENT) -> dict:
     """Wikipedia's summary answer for one title: the JSON, `{}` for a missing page (404). Raises `WikipediaUnavailable` on any other
     failure. A 429 waits what `Retry-After` says (5 s when it says nothing, at least 1, at most 60) and asks again, up to RETRIES times."""
     for attempt in range(RETRIES + 1):
         try:
             response = await client.get(SUMMARY_URL.format(title=quote(title, safe="")),
-                                        headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+                                        headers={"User-Agent": user_agent, "Accept": "application/json"})
         except httpx.HTTPError as exc:
             raise WikipediaUnavailable(type(exc).__name__) from exc
         if response.status_code == 429 and attempt < RETRIES:
@@ -193,6 +204,7 @@ async def run_wikipedia_descriptions_job(
     trigger: str = "scheduled",
     http_client: httpx.AsyncClient | None = None,
     people_client: OpenStatesPeopleClient | None = None,
+    contact: str | None = None,
     send: Callable[[str, dict], Awaitable[dict]] | None = None,
     sleep=asyncio.sleep,
     clock=time.monotonic,
@@ -211,10 +223,11 @@ async def run_wikipedia_descriptions_job(
         max_runtime = float(config.get("max_runtime_seconds", DEFAULT_MAX_RUNTIME_SECONDS))  # inside the try: a bad yaml value is a stopped run
         max_failures = int(config.get("max_consecutive_failures", DEFAULT_MAX_CONSECUTIVE_FAILURES))
         per_second = float(config.get("requests_per_second", REQUESTS_PER_SECOND))
+        user_agent = build_user_agent(get_settings().wikipedia_contact if contact is None else contact)
         # the time bound covers the whole run (listing, every Wikipedia wait and retry, every post), not just the gaps between people
         async with asyncio.timeout(max_runtime):
             await _run(summary, dry_run, jurisdictions, limit, http_client, people_client, send, sleep, clock, max_failures,
-                       per_second)
+                       per_second, user_agent)
     except TimeoutError:
         summary["stopped"] = "time_limit"
         summary["left"] = max(summary["people"] - summary["looked_at"], 0)
@@ -232,7 +245,8 @@ async def run_wikipedia_descriptions_job(
     return summary
 
 
-async def _run(summary, dry_run, jurisdictions, limit, http_client, people_client, send, sleep, clock, max_failures, per_second):
+async def _run(summary, dry_run, jurisdictions, limit, http_client, people_client, send, sleep, clock, max_failures, per_second,
+               user_agent):
     """The listing and the loop of `run_wikipedia_descriptions_job`, filling `summary` as it goes (so a time-out keeps the counts)."""
     codes = [c.lower() for c in jurisdictions] if jurisdictions else None
     if codes is None:
@@ -267,7 +281,7 @@ async def _run(summary, dry_run, jurisdictions, limit, http_client, people_clien
             if title is not None:
                 await throttle.wait()
                 try:
-                    wiki_summary = await fetch_summary(client, title, sleep)
+                    wiki_summary = await fetch_summary(client, title, sleep, user_agent)
                     wiki_streak = 0
                     result, text = judge(person.name, wiki_summary)
                 except WikipediaUnavailable as exc:
