@@ -1830,6 +1830,7 @@ async def run_state_pipeline(
     lock_token: str | None = None,
     sessions: list[str] | None = None,
     full: bool = False,
+    prior_results: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Scrape one state, then archive it (which fires LegBot, search refresh and embedding). The ONE path for the
     scheduler's `openstates_scrape_<state>` job and the manual trigger.
@@ -1847,6 +1848,9 @@ async def run_state_pipeline(
     `skip_people_check` / `people_checked` are the manual trigger's SYNC-147 override and "already read" flags.
     SYNC-181: `sessions` (a manual run's own list, same form as `timing.<state>.sessions`) replaces the scheduled ones;
     `full` makes each collection full (no `start=`) and keeps the state's lock renewed for the whole run.
+    SYNC-210: `prior_results` are the results of sessions already collected and loaded by a scrape ddp-sync resumed after a
+    restart; they count as this run's first results, and an empty `sessions` then means "no session left", not "one run
+    with no session argument", so only the tail (signals, unmatched-voter check, ONE archive) runs.
 
     SYNC-153: the whole run holds the state's pipeline lock (`redis_store.state_lock`); a run that finds it held raises
     `PipelineBusy` and does nothing else (no status record: the run holding the lock writes its own). A manual trigger
@@ -1867,7 +1871,7 @@ async def run_state_pipeline(
         try:
             return await _run_state_pipeline_locked(
                 jurisdiction, config, archive_config, skip_people_check=skip_people_check,
-                people_checked=people_checked, sessions=sessions,
+                people_checked=people_checked, sessions=sessions, prior_results=prior_results,
             )
         finally:
             FULL_COLLECTION.reset(full_token)
@@ -1896,7 +1900,7 @@ async def _keep_state_lock(jurisdiction: str, token: str, ttl_s: int) -> None:
 
 async def _run_state_pipeline_locked(
     jurisdiction: str, config: dict | None, archive_config: dict | None, *, skip_people_check: bool, people_checked: bool,
-    sessions: list[str] | None = None,
+    sessions: list[str] | None = None, prior_results: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """`run_state_pipeline`'s body, run while the state's lock is held."""
     from ddp_sync.pipelines.cloud_scrape_trigger import REMAINING_SESSIONS
@@ -1905,7 +1909,7 @@ async def _run_state_pipeline_locked(
     openstates_root = _get_root(config)
     started = datetime.now(timezone.utc)
     t = time.monotonic()
-    results: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = list(prior_results or [])
     archived: bool | None = None
     outcome = "failed"
     skip_token = _SKIP_PEOPLE_CHECK.set(bool(skip_people_check))
@@ -1913,7 +1917,8 @@ async def _run_state_pipeline_locked(
     logger.info("openstates_pipeline: starting", jurisdiction=jurisdiction)
     try:
         # SYNC-181: a manual run may name its own sessions (same form as `timing.<state>.sessions`)
-        run_sessions = (sessions if sessions is not None else state_timing(config, jurisdiction)["sessions"]) or [None]
+        run_sessions = (sessions if sessions is not None else state_timing(config, jurisdiction)["sessions"]) or (
+            [] if prior_results else [None])  # SYNC-210: a resumed session already ran; none left is not "one more"
         for i, session in enumerate(run_sessions):
             session_arg = f"session={session}" if session else None
             # SYNC-208: the in-flight record of this session's task also holds the sessions after it

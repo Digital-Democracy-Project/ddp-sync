@@ -956,8 +956,8 @@ async def _resume_scrape_holding_state_lock(run_id: str, record: dict[str, Any])
 
 async def _resume_and_continue(run_id: str, record: dict[str, Any]) -> dict[str, Any]:
     """Resume one in-flight scrape (`resume_inflight_fargate_job`), then carry on with the sessions its run still had to
-    start (SYNC-208: `record["remaining_sessions"]`; a record without them, from older code or a one-session run, ends
-    after the resume exactly as before).
+    start (SYNC-208: `record["remaining_sessions"]`), then the pipeline's tail. SYNC-210: a record without the list (a
+    one-session run, the last session of a longer one, older code) gets the tail alone, so it ends archived like a fresh run.
 
     The continuation is the pipeline's own: `run_state_pipeline(..., sessions=remaining, full=...)` collects and loads each
     remaining session in order, then the broker signals, the unmatched-voter check and ONE archive, as an uninterrupted
@@ -972,14 +972,19 @@ async def _resume_and_continue(run_id: str, record: dict[str, Any]) -> dict[str,
     # SYNC-207: the state's lock covers only the resumed session and is released (in the wrapper's `finally`) before the
     # continuation: `run_state_pipeline` takes the same lock itself and would refuse (PipelineBusy) while it was held.
     result = await _resume_scrape_holding_state_lock(run_id, record)
+    # SYNC-210: no list (a one-session run, the LAST session of a longer one, or a record from older code) means no
+    # session is left, not "nothing more to do": the pipeline's tail (signals, unmatched-voter check, ONE archive and its
+    # follow-ups) still has to run, or this session's data is loaded and never archived.
     remaining = record.get("remaining_sessions")
-    if not remaining or not isinstance(remaining, list):
+    sessions = [str(s) for s in remaining] if isinstance(remaining, list) else []
+    jurisdiction = record.get("jurisdiction")
+    if not jurisdiction:  # no state to run a tail for (a record this code never writes)
         return result
     from ddp_sync.pipelines.openstates_scrape import _alert_scrape_failure
 
-    jurisdiction = record.get("jurisdiction") or run_id
-    sessions = [str(s) for s in remaining]
     if not result.get("success"):
+        if not sessions:
+            return result  # nothing was skipped, and the failed session alerted for itself
         reason = f"the resumed session {record.get('session_arg') or ''} failed ({result.get('error')}); not started: {sessions}"
         logger.error("cloud_scrape: remaining sessions not started", jurisdiction=jurisdiction, run_id=run_id, reason=reason)
         await asyncio.to_thread(_alert_scrape_failure, f"{jurisdiction} remaining sessions", reason, 0.0)
@@ -993,7 +998,7 @@ async def _resume_and_continue(run_id: str, record: dict[str, Any]) -> dict[str,
         logger.warning("cloud_scrape: continuing with the remaining sessions", jurisdiction=jurisdiction, run_id=run_id,
                        sessions=sessions)
         await run_state_pipeline(jurisdiction, sync_config.get("openstates_scrape", {}), sync_config.get("openstates_archive", {}),
-                                 sessions=sessions, full=bool(record.get("full")))
+                                 sessions=sessions, full=bool(record.get("full")), prior_results=[result])
     except Exception as e:  # noqa: BLE001 -- nothing may escape a background task nobody awaits
         # PipelineFailed: its sessions already alerted one by one. Anything else (e.g. PipelineBusy) has not.
         logger.error("cloud_scrape: continuing with the remaining sessions failed", jurisdiction=jurisdiction, run_id=run_id,
