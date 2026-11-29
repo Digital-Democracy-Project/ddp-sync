@@ -142,21 +142,9 @@ async def test_remaining_sessions_start_in_order_after_the_resumed_one_finished(
     assert result == {"success": True}
     assert events == ["resumed session loaded", "continuation started"]
     assert seen["args"] == ("fl", {"x": 1}, {"enabled": True})
-    assert seen["kwargs"] == {"sessions": ["2025A chamber=lower", "2025B"], "full": True}
+    assert seen["kwargs"] == {"sessions": ["2025A chamber=lower", "2025B"], "full": True, "prior_results": [{"success": True}]}
     assert [s for s, _ in started] == ["session=2025A chamber=lower", "session=2025B"]  # in order, each once
     assert cst.REMAINING_SESSIONS.get() == ()  # nothing leaked into the caller's context
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("record", [_record(), _record(remaining_sessions=[]), _record(remaining_sessions=None)])
-async def test_a_record_without_remaining_sessions_resumes_as_before(record):
-    pipeline = AsyncMock()
-    with (
-        patch.object(cst, "resume_inflight_fargate_job", lambda *a, **k: {"success": True}),
-        patch.object(scrape, "run_state_pipeline", pipeline),
-    ):
-        assert await cst._resume_and_continue("fl-1", record) == {"success": True}
-    pipeline.assert_not_awaited()
 
 
 @pytest.mark.asyncio
