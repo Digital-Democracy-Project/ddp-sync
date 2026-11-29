@@ -296,6 +296,10 @@ class SyncSettings:
     # data (four artifacts silently failed) for no actual cost savings.
     legbot_dispatch_timeout_seconds: float = 1200.0
 
+    # AGENTS-268: how this ddp-sync names itself to CAMS, so `cams status` can say who asked for a LegBot task. A second
+    # ddp-sync (a dev sample run from a Claude session) sets its own, for example "dev sample, Onboard New States".
+    legbot_requester_label: str = "ddp-sync (Mac)"
+
     # SYNC-183: the policy_statement step's matching tool (TypeSafe's Jev, api.typesafe.ai). The key is only read where
     # the step runs (the Mac, with CAMS); empty = the step fails per bill ("TYPESAFE_API_KEY is not set") and nothing is
     # written. Never logged and sent only in the Authorization header.

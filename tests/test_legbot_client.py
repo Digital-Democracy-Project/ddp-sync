@@ -28,6 +28,7 @@ class _FakeSettings:
     cams_api_token: str = "test-token"
     cams_artifacts_dir: str = ""
     legbot_dispatch_timeout_seconds: float = 1200.0
+    legbot_requester_label: str = "ddp-sync (Mac)"   # AGENTS-268: the real default; the client sends it in every task
     # AGENTS-42: defaults to the real production default (3600s) so tests
     # that don't care about the two-phase timeout at all (happy paths) don't
     # need to think about it. Tests that DO exercise the timeout/cancel path
@@ -46,6 +47,14 @@ class _FakeSettings:
     # which errors are retried, not real wall-clock backoff.
     legbot_poll_retry_max_attempts: int = 3
     legbot_poll_retry_backoff_seconds: float = 0.0
+
+
+_ORIGIN_KEYS = ("requested_by", "requested_via", "jurisdiction", "gov_id", "run_id")
+
+
+def _no_origin(payload: dict) -> dict:
+    """AGENTS-268: every task now also carries who asked and for which bill; these tests are about what the model gets."""
+    return {k: v for k, v in payload.items() if k not in _ORIGIN_KEYS}
 
 
 def _mock_client(
@@ -198,7 +207,7 @@ async def test_verify_bill_position_sends_url_and_claim_only(tmp_path):
         )
 
     assert result == {"answer": answer, "backend": "openai"}
-    payload = mock_client.post.await_args.kwargs["json"]["payload"]
+    payload = _no_origin(mock_client.post.await_args.kwargs["json"]["payload"])
     assert payload == {
         "url": "https://example.invalid/org-statement",
         "claim": "Sierra Club supports HB123",
@@ -1034,7 +1043,7 @@ async def test_describe_organization_sends_the_organization_name(tmp_path):
         result = await dispatch_describe_organization("Sierra Club")
 
     assert result == {"answer": answer, "backend": "claude"}
-    assert mock_client.post.await_args.kwargs["json"]["payload"] == {
+    assert _no_origin(mock_client.post.await_args.kwargs["json"]["payload"]) == {
         "org_name": "Sierra Club",
         "question_type": "describe_organization",
         "caller": "ddp_sync",
@@ -1063,7 +1072,7 @@ async def test_resolve_organization_sends_the_name_the_citation_and_the_candidat
         )
 
     assert result == {"answer": answer, "backend": "claude"}
-    assert mock_client.post.await_args.kwargs["json"]["payload"] == {
+    assert _no_origin(mock_client.post.await_args.kwargs["json"]["payload"]) == {
         "org_name": "Example Assn",
         "citation_url": "https://a.invalid",
         "citation_excerpt": "Example Assn opposes.",
@@ -1095,7 +1104,7 @@ async def test_resolve_person_sends_the_brokers_record_and_shortlist_unchanged(t
         result = await dispatch_resolve_person(record, candidates)
 
     assert result == {"answer": answer, "backend": "claude"}
-    assert mock_client.post.await_args.kwargs["json"]["payload"] == {
+    assert _no_origin(mock_client.post.await_args.kwargs["json"]["payload"]) == {
         "organization": record, "candidates": candidates, "question_type": "resolve_person", "caller": "ddp_sync",
     }
 
