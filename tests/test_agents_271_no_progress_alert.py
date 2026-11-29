@@ -156,6 +156,7 @@ async def test_through_the_real_pipeline_a_stuck_artifact_alerts_and_is_not_canc
     clock = Clock()
     monkeypatch.setattr(activity, "clock", clock)
     spr._legbot_line = None
+    spr._check_line = None
     alerts = []
     monkeypatch.setattr(spr, "post_alert", lambda text, **kw: alerts.append((text, kw)) or True)
     real_watch = spr._watch_no_progress
@@ -172,7 +173,7 @@ async def test_through_the_real_pipeline_a_stuck_artifact_alerts_and_is_not_canc
     monkeypatch.setattr(spr, "get_bill_artifacts", AsyncMock(return_value=None))
     monkeypatch.setattr(spr, "list_current_session_bill_candidates", AsyncMock(side_effect=AssertionError("no scan")))
     monkeypatch.setattr(spr, "get_settings", lambda: SimpleNamespace(
-        session_pipeline_concurrency=2, replica_freshness_check_enabled=False, policy_statement_stop_after_failures=3))
+        session_pipeline_concurrency=2, session_pipeline_check_concurrency=2, replica_freshness_check_enabled=False, policy_statement_stop_after_failures=3))
     cands = [{"gov_id": f"HB {i}", "bill_openstates_id": f"ocd-bill/{i}", "live_url_fallback": "u"} for i in (1, 2)]
     run = asyncio.create_task(spr.run_legbot_pipeline("fl", "2026", [], False, 10, include_concept_statements=False,
                                                       retry_failed=False, bill_candidates=cands, include_policy_statement=True))
