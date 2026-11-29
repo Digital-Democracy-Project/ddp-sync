@@ -1,0 +1,13 @@
+{
+ "status": 200,
+ "body": {
+  "type": "disambiguation",
+  "title": "John Smith",
+  "extract": "John Smith is a common personal name. It is also commonly used as a placeholder name and pseudonym, and is sometimes used in the United States and the United Kingdom as a term for an average person.",
+  "content_urls": {
+   "desktop": {
+    "page": "https://en.wikipedia.org/wiki/John_Smith"
+   }
+  }
+ }
+}

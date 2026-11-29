@@ -1,0 +1,13 @@
+{
+ "status": 200,
+ "body": {
+  "type": "standard",
+  "title": "Elizabeth Warren",
+  "extract": "Elizabeth Ann Warren is an American politician and former law professor serving as the senior United States senator from Massachusetts, a seat she has held since 2013. A member of the Democratic Party and regarded as a progressive, Warren has focused on consumer protection, equitable economic opportunity, and the social safety net while in the Senate. Warren was also a candidate in the 2020 Democratic Party presidential primaries, ultimately finishing third after Joe Biden and Bernie Sanders.",
+  "content_urls": {
+   "desktop": {
+    "page": "https://en.wikipedia.org/wiki/Elizabeth_Warren"
+   }
+  }
+ }
+}

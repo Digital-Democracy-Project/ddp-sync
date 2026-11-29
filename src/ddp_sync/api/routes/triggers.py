@@ -1029,6 +1029,36 @@ async def trigger_slack_citations(
             "limit": limit}
 
 
+@router.post("/trigger/wikipedia-descriptions", status_code=202)
+async def trigger_wikipedia_descriptions(
+    background_tasks: BackgroundTasks,
+    dry_run: bool = True,
+    jurisdictions: str | None = None,
+    limit: int | None = None,
+    token: str = Depends(api_key_auth),
+):
+    """Run the monthly Wikipedia paragraph job once, now (SYNC-144), in the background (202).
+
+    **`dry_run` is true unless the call says `dry_run=false`:** it fetches from Wikipedia and counts (found, no article,
+    skipped) and sends nothing to the broker. Narrow a rehearsal with `jurisdictions=wa,ut` and/or `limit=20`. The summary
+    is logged as `wikipedia_descriptions_summary`. Refused (409) on a host whose WIKIPEDIA_DESCRIPTIONS_ENABLED is off,
+    so a manual call cannot make a second host post to a broker.
+    """
+    from ddp_sync.pipelines.wikipedia_descriptions import run_wikipedia_descriptions_job
+    from ddp_sync.scheduler import get_scheduler
+
+    if not get_settings().wikipedia_descriptions_enabled:
+        raise HTTPException(status_code=409, detail="WIKIPEDIA_DESCRIPTIONS_ENABLED is off on this host")
+    if limit is not None and limit < 1:
+        raise HTTPException(status_code=422, detail="limit must be 1 or more")
+    scheduler = get_scheduler()
+    config = scheduler._sync_config.get("wikipedia_descriptions", {}) if scheduler else {}
+    codes = [c.strip() for c in (jurisdictions or "").split(",") if c.strip()] or None
+    background_tasks.add_task(run_wikipedia_descriptions_job, config, dry_run=dry_run, jurisdictions=codes, limit=limit,
+                              trigger="manual")
+    return {"status": "started", "dry_run": dry_run, "jurisdictions": codes, "limit": limit}
+
+
 @router.get("/trigger/verify-org-citations/{run_id}")
 async def get_verify_org_citations_run(run_id: str, token: str = Depends(api_key_auth)):
     """Progress of a background verify-org-citations run (SYNC-106): status (queued / running /

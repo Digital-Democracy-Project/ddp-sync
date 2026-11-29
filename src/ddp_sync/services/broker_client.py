@@ -26,6 +26,8 @@ kind of write.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import httpx
 import structlog
 
@@ -602,6 +604,58 @@ async def write_organization_content(
         skipped=result.get("skipped"),
     )
     return result
+
+
+class BrokerRejected(BrokerClientError):
+    """The broker answered a write with an error status; `status_code` tells a refused token (401) from an unknown id (404)."""
+
+    def __init__(self, message: str, status_code: int):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+async def write_legislator_wikipedia_description(
+    openstates_id: str,
+    payload: dict,
+    *,
+    broker_api_base: str | None = None,
+    broker_api_token: str | None = None,
+) -> dict:
+    """Send one legislator's Wikipedia result (SYNC-144 / BROKER-411, `POST /api/legislators/<OpenStates id>/wikipedia-description/`,
+    service token). `payload` is `fetched_at` (zone-aware, not in the future) plus either `text` (at most 1,000 characters),
+    `article_url` and `article_title`, or `status: "skipped"` with `skip_reason` (no_link, not_an_article, empty, name_missing,
+    unreachable). The broker stores it through its own rules; a repeat changes nothing.
+
+    Returns:
+        {"id", "status", "reason", "changed"}.
+
+    Raises:
+        BrokerRejected: the broker answered 4xx/5xx (400 bad body, 401 token, 404 unknown id, 503 data service unreadable).
+        BrokerClientError: the broker was unreachable.
+    """
+    settings = get_settings()
+    resolved_api_base = broker_api_base if broker_api_base is not None else settings.ddp_broker_api_base
+    resolved_api_token = broker_api_token if broker_api_token is not None else settings.ddp_broker_api_token
+    if not resolved_api_base:
+        raise BrokerClientError("DDP_BROKER_API_BASE is not configured — cannot write a Wikipedia description.")
+
+    headers = {"Authorization": f"Bearer {resolved_api_token}"}
+    async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
+        try:
+            resp = await client.post(
+                f"{resolved_api_base}/api/legislators/{quote(openstates_id, safe='')}/wikipedia-description/",
+                headers=headers,
+                json=payload,
+            )
+        except httpx.RequestError as exc:
+            raise BrokerClientError(f"ddp-broker-py unreachable: {exc}") from exc
+
+    if resp.status_code >= 400:
+        raise BrokerRejected(
+            f"ddp-broker-py rejected the Wikipedia description write ({resp.status_code}): {resp.text[:300]}",
+            resp.status_code,
+        )
+    return resp.json()
 
 
 async def get_organization_logo_state(
