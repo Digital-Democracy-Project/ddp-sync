@@ -1249,18 +1249,12 @@ async def run_legbot_pipeline(
     broker by hand. It reaches "failed" and nothing else. A "complete" row is
     never re-dispatched under any value of this flag.
 
-    A retry REPLACES the failed row rather than adding one, but only while
-    ddp-sync leaves model_version/prompt_version/prompt_hash unset -- which
-    it does today, at every call site. ddp-broker-py resolves the row a write
-    lands on with those two fields in the key (its unique_billartifact_
-    generation index, and _existing_ai_row's explicit both-NULL branch). With
-    them NULL a retry finds the failed row and updates it; the moment
-    anything starts populating them, a retry would stop matching that row and
-    create a parallel one instead, leaving a failed row and a complete row
-    for the same version and type with nothing to say which is current. So:
-    **these fields stay unset while retry_failed exists.** Populating them is
-    not a free provenance improvement -- it changes what a retry means, and
-    needs retry semantics decided first. One call can trigger up to
+    A retry REPLACES the failed row rather than adding one. ddp-broker-py finds the row a write lands on by (bill version,
+    artifact type) only (BROKER-649, migration 0144), so the pins every write now carries (model_version, prompt_version,
+    prompt_hash, from LegBot's answer; SYNC-206) are ordinary fields and a retry under a new prompt replaces the failed row in
+    place rather than adding a parallel one. (Before BROKER-649 the key held both versions, which is why ddp-sync used to
+    leave them unset; that rule is retired. Do not release this ddp-sync against a broker that predates migration 0144.)
+    One call can trigger up to
     11 real dispatches (9 artifacts + org research + concept statements) per
     bill. include_concept_statements is keyword-only (unlike the other
     three, which are positional-or-keyword) -- added after those three

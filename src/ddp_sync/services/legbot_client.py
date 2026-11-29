@@ -182,6 +182,30 @@ def _logo_judge_unavailable_code(task_id: str) -> str | None:
     return code if code in LOGO_JUDGE_UNAVAILABLE_CODES else None
 
 
+async def get_prompt_pins(*, timeout_seconds: float = 30.0) -> dict:
+    """The (prompt_version, prompt_hash) a fresh LegBot answer carries for each bill artifact question type (AGENTS-282,
+    SYNC-206): GET /api/v1/legbot/prompt-pins on CAMS, read from the same code and config an answer is stamped from. The
+    "redo older versions" run asks it for the CURRENT prompt_version instead of keeping a copy of its own.
+
+    Returns {question_type: {"prompt_version": str, "prompt_hash": str | None}} (bill_topics' hash is None: it covers the
+    request's topic list and the answer carries it). Raises LegBotDispatchError when CAMS is unreachable, rejects the read,
+    or answers without `pins` (a CAMS that predates AGENTS-282).
+    """
+    settings = get_settings()
+    headers = {"Authorization": f"Bearer {settings.cams_api_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            resp = await client.get(f"{settings.cams_base_url}/api/v1/legbot/prompt-pins", headers=headers)
+    except httpx.RequestError as exc:
+        raise LegBotDispatchError(f"CAMS unreachable reading the prompt pins: {exc}") from exc
+    if resp.status_code >= 400:
+        raise LegBotDispatchError(f"CAMS rejected the prompt pins read ({resp.status_code}): {resp.text}")
+    pins = resp.json().get("pins")
+    if not isinstance(pins, dict):
+        raise LegBotDispatchError("CAMS answered the prompt pins read without `pins`: it predates AGENTS-282 (reload CAMS)")
+    return pins
+
+
 async def dispatch_bill_question(
     bill_source: str,
     question_type: str,
@@ -607,15 +631,11 @@ async def _dispatch_and_await(
             config/legbot_questions.yaml).
           - "backend": which router choice served this ("openai"/"mlx"/
             "claude", per ddp-agents' wm_snapshot_keys.py), or None if CAMS
-            didn't record one. This is the only model-identifying field
-            CAMS's task snapshot currently exposes — it does NOT include a
-            precise model string (that's computed in ddp-agents'
-            legbot/handlers.py but never written to the snapshot, confirmed
-            2026-07-26) or a prompt version. Callers populating
-            BillArtifact.model_name/model_version/prompt_version (Phase 6)
-            should treat model_version/prompt_version as genuinely unknown
-            (null) rather than guessing, until that gap is closed on the
-            ddp-agents side.
+            didn't record one. For the pinned bill artifact types the
+            ANSWER itself carries the exact pin since AGENTS-282:
+            `model_version`, `prompt_version` and `prompt_hash` (SYNC-206
+            passes them on every artifact write; an answer from a LegBot
+            that predates AGENTS-282 simply lacks them).
     """
     settings = get_settings()
     if not settings.cams_artifacts_dir:

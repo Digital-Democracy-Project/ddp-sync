@@ -346,6 +346,14 @@ def _content_from_answer(artifact_type: str, answer: dict) -> str:
     raise ValueError(f"Unsupported artifact_type for content extraction: {artifact_type}")
 
 
+def _pin_fields(answer: dict) -> dict:
+    """What wrote this answer, as write_bill_artifact's keywords (SYNC-206, AGENTS-282): LegBot stamps every bill artifact
+    answer with `model_version` (the backend's exact string), `prompt_version` and `prompt_hash`. An answer without them (a
+    LegBot that predates AGENTS-282, or a stored answer from before it) gives None for each: the row then reads as
+    "written before pinning" (empty means legacy), exactly as today."""
+    return {key: (answer.get(key) or None) for key in ("model_version", "prompt_version", "prompt_hash")}
+
+
 async def _resolve_bill_source(bill_openstates_id: str) -> str | None:
     """Resolve a bill's current text from ddp-open-states' own archive --
     the only source. No live-URL fallback anymore.
@@ -408,8 +416,14 @@ async def generate_and_store_bill_artifact(
     broker_api_token: str | None = None,
     request_id: str | None = None,
     redo: dict | None = None,
+    write_failed_row: bool = True,
 ) -> dict:
     """Dispatch to LegBot, then persist the result to ddp-broker-py.
+
+    write_failed_row (SYNC-206): False for the "redo older versions" run, which writes over a row that already holds a
+    good answer. When LegBot cannot answer now (insufficient_information, no valid topics) nothing is written and the
+    old row is left alone; the return is {"status": "failed", "kept_existing_row": True}. True (default) is every other
+    caller's behavior, unchanged: a failed row is recorded.
 
     request_id / redo (SYNC-140): the caller's id for this one request and, for a staff redo, its
     reason and note, sent to LegBot unchanged (see legbot_client.dispatch_bill_question). A result
@@ -532,6 +546,8 @@ async def generate_and_store_bill_artifact(
             bill_openstates_id=bill_openstates_id,
             artifact_type=artifact_type,
         )
+        if not write_failed_row:
+            return {"status": "failed", "kept_existing_row": True}
         broker_result = await write_bill_artifact(
             bill_openstates_id=bill_openstates_id,
             jurisdiction=jurisdiction,
@@ -544,6 +560,7 @@ async def generate_and_store_bill_artifact(
             failure_stage="generation",
             failure_reason="insufficient_information",
             model_name=model_name,
+            **_pin_fields(answer),
             generation_config=generation_config,
             artifact_id=target_artifact_id,
             broker_api_base=broker_api_base,
@@ -558,6 +575,8 @@ async def generate_and_store_bill_artifact(
                 "bill_topics had zero valid topics -- recording a failed artifact",
                 bill_openstates_id=bill_openstates_id,
             )
+            if not write_failed_row:
+                return {"status": "failed", "kept_existing_row": True}
             broker_result = await write_bill_artifact(
                 bill_openstates_id=bill_openstates_id,
                 jurisdiction=jurisdiction,
@@ -570,6 +589,7 @@ async def generate_and_store_bill_artifact(
                 failure_stage="generation",
                 failure_reason="no_valid_topics",
                 model_name=model_name,
+                **_pin_fields(answer),
                 generation_config=generation_config,
                 artifact_id=target_artifact_id,
                 broker_api_base=broker_api_base,
@@ -591,6 +611,7 @@ async def generate_and_store_bill_artifact(
         content=content,
         status="complete",
         model_name=model_name,
+        **_pin_fields(answer),
         generation_config=generation_config,
         # SYNC-43: AGENTS-80's source_support, recorded rather than dropped.
         # Only "inferred" marks anything -- see _validation_notes_for.
@@ -616,6 +637,7 @@ async def _write_changelog_answer(
     target_artifact_id: int | None,
     broker_api_base: str | None,
     broker_api_token: str | None,
+    write_failed_row: bool = True,
 ) -> dict:
     """Turn an already-obtained LegBot bill_changelog answer into a written
     BillArtifact -- the processing/write half of _dispatch_and_write_
@@ -673,6 +695,7 @@ async def _write_changelog_answer(
                 content=content,
                 status="complete",
                 model_name=model_name,
+                **_pin_fields(answer),
                 insufficient_but_populated=True,
                 compare_version_date=old_version_date,
                 compare_version_note=old_version_note,
@@ -688,6 +711,8 @@ async def _write_changelog_answer(
             bill_openstates_id=bill_openstates_id,
             version_note=version_note,
         )
+        if not write_failed_row:  # SYNC-206: a redo never replaces a good row with a failed one
+            return {"status": "failed", "kept_existing_row": True}
         broker_result = await write_bill_artifact(
             bill_openstates_id=bill_openstates_id,
             jurisdiction=jurisdiction,
@@ -700,6 +725,7 @@ async def _write_changelog_answer(
             failure_stage="generation",
             failure_reason=answer.get("reason", "insufficient_information"),
             model_name=model_name,
+            **_pin_fields(answer),
             compare_version_date=old_version_date,
             compare_version_note=old_version_note,
             artifact_id=target_artifact_id,
@@ -725,6 +751,7 @@ async def _write_changelog_answer(
             content=content,
             status="complete",
             model_name=model_name,
+            **_pin_fields(answer),
             source_support=answer.get("source_support"),  # SYNC-43
             compare_version_date=old_version_date,
             compare_version_note=old_version_note,
@@ -798,6 +825,7 @@ async def _dispatch_and_write_changelog(
     target_artifact_id: int | None = None,
     broker_api_base: str | None,
     broker_api_token: str | None,
+    write_failed_row: bool = True,
 ) -> dict:
     """Dispatch one already-resolved version transition to LegBot and persist
     it as a bill_changelog BillArtifact attached to version_date/version_note
@@ -855,6 +883,7 @@ async def _dispatch_and_write_changelog(
                 "old_version_date": old_version_date,
                 "old_version_note": old_version_note,
                 "target_artifact_id": target_artifact_id,
+                "write_failed_row": write_failed_row,  # SYNC-206: the recovery sweep honours a redo's "keep the old row"
                 # SYNC-61 /pm-review: broker_api_base is just a URL, but
                 # broker_api_token can be a real secret (session_pipeline_
                 # runner.py's batch caller resolves one per dev/prod target)
@@ -886,6 +915,7 @@ async def _dispatch_and_write_changelog(
                 target_artifact_id=target_artifact_id,
                 broker_api_base=broker_api_base,
                 broker_api_token=broker_api_token,
+                write_failed_row=write_failed_row,
             )
         except BrokerClientError:
             # SYNC-61 /pm-review: CAMS already finished this task for real --
@@ -1047,6 +1077,7 @@ async def recover_stale_legbot_dispatches(
                         target_artifact_id=record.get("target_artifact_id"),
                         broker_api_base=record.get("broker_api_base"),
                         broker_api_token=_broker_api_token_for_base(record.get("broker_api_base")),
+                        write_failed_row=record.get("write_failed_row", True),
                     )
                 except LegBotDispatchError as exc:
                     # The stored answer itself is unusable (e.g. a
