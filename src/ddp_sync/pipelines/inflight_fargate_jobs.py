@@ -78,11 +78,18 @@ def record_started(
     task_arn: str,
     fargate_cfg: dict,
     openstates_root: str,
+    remaining_sessions: list[str] | None = None,
+    full: bool = False,
 ) -> None:
     """Persist a job the moment its ECS task has actually launched (task_arn known), before the
     -- possibly hours-long -- wait for it to stop. Best-effort: a failed write here just means a
     restart during this job's wait can't be resumed, the same gap OPEN-251 exists to close, not
     a new one -- never worth failing the scrape itself over.
+
+    SYNC-208: `remaining_sessions` are the sessions of the same multi-session run still to start after this one (in the
+    order the run was started, each as `timing.<state>.sessions` spells it), and `full` is whether the run is a full
+    re-import, so a restart can carry on with them (`cloud_scrape_trigger._resume_and_continue`). Written only when
+    there are some: a one-session run's record is the same as before, and so is a record from older code.
     """
     client = _get_client()
     if client is None:
@@ -95,6 +102,9 @@ def record_started(
         "fargate_cfg": fargate_cfg,
         "openstates_root": openstates_root,
     }
+    if remaining_sessions:
+        record["remaining_sessions"] = list(remaining_sessions)
+        record["full"] = bool(full)
     try:
         client.hset(INFLIGHT_KEY, run_id, json.dumps(record))
     except Exception as e:  # noqa: BLE001

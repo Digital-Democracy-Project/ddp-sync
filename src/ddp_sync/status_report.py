@@ -131,7 +131,8 @@ def _fargate_jobs() -> list[dict[str, Any]]:
     rows = []
     for run_id, r in list_inflight().items():
         rows.append({"run_id": run_id, "jurisdiction": r.get("jurisdiction"), "session": r.get("session_arg"),
-                     "ecs_task": str(r.get("task_arn") or "").rsplit("/", 1)[-1] or None})
+                     "ecs_task": str(r.get("task_arn") or "").rsplit("/", 1)[-1] or None,
+                     "pending_sessions": [str(x) for x in r["remaining_sessions"]] if isinstance(r.get("remaining_sessions"), list) else []})  # SYNC-208
     return rows
 
 
@@ -272,6 +273,8 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
     for f in data.get("fargate_jobs", []):
         lines.append(f"  ⏳ waiting on Fargate: {f.get('jurisdiction')} {f.get('session') or ''}   run {f['run_id']}   "
                      f"ECS task {f.get('ecs_task')}")
+        if f.get("pending_sessions"):  # SYNC-208: what carries on after this one loads
+            lines.append(f"      then, in order: {', '.join(f['pending_sessions'])}")
     legbot = data.get("legbot_tasks", [])
     if legbot:
         lines.append(f"  LegBot tasks in CAMS ({len(legbot)}):")
