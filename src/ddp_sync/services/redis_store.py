@@ -815,16 +815,17 @@ def state_lock_key(jurisdiction: str) -> str:
     return f"{PIPELINE_LOCK_PREFIX}{_archive_jurisdiction_code(str(jurisdiction).strip().lower())}"
 
 
-async def acquire_state_lock(jurisdiction: str, ttl_s: int) -> str | None:
+async def acquire_state_lock(jurisdiction: str, ttl_s: int, owner: str | None = None) -> str | None:
     """Take the state's lock now. The token when taken, None when another run holds it, NO_LOCK ("") when Redis cannot
-    answer (fail open, logged). The manual triggers call this BEFORE they answer, so a 202 always means the run owns it."""
+    answer (fail open, logged). The manual triggers call this BEFORE they answer, so a 202 always means the run owns it.
+    `owner` (SYNC-207: a resumed run's name, so `ddp-sync status` shows whose lock it is) is the token; default a random one."""
     import uuid
 
     client = get_redis_store()._client
     if client is None:
         logger.warning("pipeline_lock_unavailable_proceeding", jurisdiction=jurisdiction, reason="redis not connected")
         return NO_LOCK
-    token = uuid.uuid4().hex
+    token = owner or uuid.uuid4().hex
     try:
         ok = await client.set(state_lock_key(jurisdiction), token, nx=True, ex=max(int(ttl_s), 1))
     except Exception as e:  # noqa: BLE001 -- fail open: a lock-store outage must not stop a scrape or archive
