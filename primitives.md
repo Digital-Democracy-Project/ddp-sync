@@ -435,6 +435,22 @@ still runs. States with no orphaned job have their locks cleared as before. Same
 **do not add a second lock path**. Not covered: a Redis that connects late (SYNC-160's `reconnect_until_available`) after the
 resume started without a lock. Guard: `tests/test_sync_207_resumed_scrape_state_lock.py`.
 
+**SYNC-208: a restart in a multi-session run keeps the sessions still to run.** `run_state_pipeline` runs a state's sessions
+one after another, each its own Fargate collection and load. Each session's in-flight record
+(`inflight_fargate_jobs.record_started`) now also holds `remaining_sessions` (the sessions after it, in the order the run was
+started, spelled as `timing.<state>.sessions` spells them) and `full` (a full re-import), written **only when there are
+some** (a one-session run's record, and a record from older code, are unchanged). The pipeline passes them through the
+`cloud_scrape_trigger.REMAINING_SESSIONS` context variable (carried into the pool like `FULL_COLLECTION`). At start-up
+`reconcile_inflight_fargate_jobs` runs `_resume_and_continue`: the usual `resume_inflight_fargate_job`, then, only if that
+session loaded and the record has remaining sessions, **`run_state_pipeline(state, ..., sessions=remaining, full=...)`**, the
+one pipeline (each remaining session collected and loaded in order, then the broker signals, the unmatched-voter check and ONE
+archive; it chains: each new session's record holds the ones after it). A failed resumed session starts nothing and sends one
+alert naming what was not run; a continuation that cannot start (e.g. `PipelineBusy`) alerts too. `ddp-sync status` prints
+`then, in order: ...` under the job. **Do not** build a second session loop. Known gaps: the status record
+`openstates_scrape_<state>` of a continuation lists only the continuation's sessions; a restart in the seconds between a resumed
+session's record clearing and the next session's record being written still drops the rest; a continuation of a `full` run
+does not renew the state's lock. **Lock (with SYNC-207):** `_resume_and_continue` calls `_resume_scrape_holding_state_lock`, so the resumed session is locked and the lock is released before the continuation; `run_state_pipeline` then takes its own for the remaining sessions (holding it through would refuse the continuation with `PipelineBusy`). The only gap is the Redis release/acquire round trips (milliseconds, no `await` in between); a trigger landing in it makes the continuation alert, not vanish. Guard: `tests/test_sync_208_remaining_sessions.py`.
+
 When a scrape that is still logging gets its "still running" alert (before OPEN-477: when it was stopped). One shared value,
 `openstates_scrape.cloud_path.fargate.max_wait_seconds` (12 h), plus a state's own ceiling, the manifest's
 `scrape.fargate_max_wait_s` (ma: 86400; SYNC-157 moved it from the yaml map `max_wait_seconds_by_jurisdiction`), read by

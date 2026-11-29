@@ -1899,6 +1899,7 @@ async def _run_state_pipeline_locked(
     sessions: list[str] | None = None,
 ) -> dict[str, Any]:
     """`run_state_pipeline`'s body, run while the state's lock is held."""
+    from ddp_sync.pipelines.cloud_scrape_trigger import REMAINING_SESSIONS
     from ddp_sync.pipelines.openstates_archive import archive_with_retry
 
     openstates_root = _get_root(config)
@@ -1912,14 +1913,19 @@ async def _run_state_pipeline_locked(
     logger.info("openstates_pipeline: starting", jurisdiction=jurisdiction)
     try:
         # SYNC-181: a manual run may name its own sessions (same form as `timing.<state>.sessions`)
-        for session in (sessions if sessions is not None else state_timing(config, jurisdiction)["sessions"]) or [None]:
+        run_sessions = (sessions if sessions is not None else state_timing(config, jurisdiction)["sessions"]) or [None]
+        for i, session in enumerate(run_sessions):
             session_arg = f"session={session}" if session else None
+            # SYNC-208: the in-flight record of this session's task also holds the sessions after it
+            ahead = REMAINING_SESSIONS.set(tuple(s for s in run_sessions[i + 1:] if s))
             try:
                 results.append(await _run_scrape(jurisdiction, session_arg, openstates_root, None, config))
             except Exception as e:  # noqa: BLE001 -- one session's crash must not skip the rest
                 logger.error("openstates_pipeline: scrape raised", jurisdiction=jurisdiction, session=session, error=str(e))
                 label = f"{jurisdiction} {session_arg}" if session_arg else jurisdiction
                 results.append({"success": False, "error": str(e), "jurisdiction": label, "session": session})
+            finally:
+                REMAINING_SESSIONS.reset(ahead)
         await _logged("history", jurisdiction, _record_scrape_history(jurisdiction, results, config))
         if any(r.get("success") for r in results):
             await _logged("broker_signal", jurisdiction, _maybe_signal_broker_bill_events(jurisdiction, config))

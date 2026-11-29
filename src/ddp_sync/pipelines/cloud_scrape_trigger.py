@@ -340,6 +340,10 @@ def _release_run_lock(source: str, run_id: str, suffix: str, fargate_cfg: dict) 
 # cutoff" (ddp-open-states cloud_collector.py); it is NOT part of `session_arg`, so the load's key and lock stay the
 # session's own.
 FULL_COLLECTION: contextvars.ContextVar[bool] = contextvars.ContextVar("full_collection", default=False)
+# SYNC-208: the sessions of the running pipeline still to start after the one now being scraped (set by
+# `_run_state_pipeline_locked` around each session; carried into the cloud-scrape pool like FULL_COLLECTION), so the
+# in-flight record can hold them.
+REMAINING_SESSIONS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("remaining_sessions", default=())
 
 
 def _launch_fargate_task(
@@ -950,6 +954,56 @@ async def _resume_scrape_holding_state_lock(run_id: str, record: dict[str, Any])
         await release_state_lock(jurisdiction, token)
 
 
+async def _resume_and_continue(run_id: str, record: dict[str, Any]) -> dict[str, Any]:
+    """Resume one in-flight scrape (`resume_inflight_fargate_job`), then carry on with the sessions its run still had to
+    start (SYNC-208: `record["remaining_sessions"]`; a record without them, from older code or a one-session run, ends
+    after the resume exactly as before).
+
+    The continuation is the pipeline's own: `run_state_pipeline(..., sessions=remaining, full=...)` collects and loads each
+    remaining session in order, then the broker signals, the unmatched-voter check and ONE archive, as an uninterrupted
+    run does. It starts only when the resumed session loaded; if that failed nothing further starts and an alert says
+    which sessions were not run (a silent skip would look like a finished import). Never raises.
+
+    The lock: `_resume_scrape_holding_state_lock` holds the state's lock for the resumed session only and has released it
+    when it returns; the pipeline then takes its own for the rest, as a fresh run does. Between the two there is no
+    `await` in this function, so the only gap is the release and acquire round trips to Redis (milliseconds): a trigger
+    landing in it would take the lock first and the continuation would be refused (`PipelineBusy`) and alert, never be
+    dropped silently."""
+    # SYNC-207: the state's lock covers only the resumed session and is released (in the wrapper's `finally`) before the
+    # continuation: `run_state_pipeline` takes the same lock itself and would refuse (PipelineBusy) while it was held.
+    result = await _resume_scrape_holding_state_lock(run_id, record)
+    remaining = record.get("remaining_sessions")
+    if not remaining or not isinstance(remaining, list):
+        return result
+    from ddp_sync.pipelines.openstates_scrape import _alert_scrape_failure
+
+    jurisdiction = record.get("jurisdiction") or run_id
+    sessions = [str(s) for s in remaining]
+    if not result.get("success"):
+        reason = f"the resumed session {record.get('session_arg') or ''} failed ({result.get('error')}); not started: {sessions}"
+        logger.error("cloud_scrape: remaining sessions not started", jurisdiction=jurisdiction, run_id=run_id, reason=reason)
+        await asyncio.to_thread(_alert_scrape_failure, f"{jurisdiction} remaining sessions", reason, 0.0)
+        return result
+    try:
+        from ddp_sync.pipelines.openstates_scrape import run_state_pipeline
+        from ddp_sync.scheduler import get_scheduler
+
+        scheduler = get_scheduler()
+        sync_config = scheduler._sync_config if scheduler else {}
+        logger.warning("cloud_scrape: continuing with the remaining sessions", jurisdiction=jurisdiction, run_id=run_id,
+                       sessions=sessions)
+        await run_state_pipeline(jurisdiction, sync_config.get("openstates_scrape", {}), sync_config.get("openstates_archive", {}),
+                                 sessions=sessions, full=bool(record.get("full")))
+    except Exception as e:  # noqa: BLE001 -- nothing may escape a background task nobody awaits
+        # PipelineFailed: its sessions already alerted one by one. Anything else (e.g. PipelineBusy) has not.
+        logger.error("cloud_scrape: continuing with the remaining sessions failed", jurisdiction=jurisdiction, run_id=run_id,
+                     sessions=sessions, error=str(e))
+        if type(e).__name__ != "PipelineFailed":
+            await asyncio.to_thread(_alert_scrape_failure, f"{jurisdiction} remaining sessions",
+                                    f"could not run {sessions}: {e}", 0.0)
+    return result
+
+
 # Reconciliation tasks are otherwise unreferenced once reconcile_inflight_fargate_jobs()
 # returns (pm-review, round 1): asyncio only holds a WEAK reference to a task created via
 # create_task, so with nothing else keeping it alive it can be garbage-collected mid-run,
@@ -1050,8 +1104,9 @@ def reconcile_inflight_fargate_jobs() -> list[asyncio.Task]:
             jurisdiction=record.get("jurisdiction"),
             task_arn=record.get("task_arn"),
         )
-        # SYNC-187: a resumed scrape takes a cloud-scrape slot like a fresh one; SYNC-207: and its state's lock
-        task = asyncio.create_task(_resume_scrape_holding_state_lock(run_id, record))
+        # SYNC-187: a resumed scrape takes a cloud-scrape slot like a fresh one; SYNC-207: and its state's lock;
+        # SYNC-208: then, with that lock released, its remaining sessions
+        task = asyncio.create_task(_resume_and_continue(run_id, record))
         _reconciliation_tasks.add(task)
         task.add_done_callback(_reconciliation_tasks.discard)
         task.add_done_callback(_log_reconciliation_outcome)
@@ -1177,9 +1232,10 @@ def run_cloud_scrape(
         # OPEN-251: persist this task_arn now, before the -- possibly hours-long -- wait, so a
         # ddp-sync restart mid-wait can find and resume this job instead of losing track of it.
         # See inflight_fargate_jobs.py and reconcile_inflight_fargate_jobs().
+        later = {"remaining_sessions": list(REMAINING_SESSIONS.get()), "full": FULL_COLLECTION.get()} if REMAINING_SESSIONS.get() else {}
         inflight_fargate_jobs.record_started(
-            run_id, jurisdiction, session_arg, task_arn, fargate_cfg, openstates_root
-        )
+            run_id, jurisdiction, session_arg, task_arn, fargate_cfg, openstates_root, **later
+        )  # SYNC-208: a one-session run's call is exactly what it was
         try:
             return _finish_after_launch(
                 jurisdiction,
