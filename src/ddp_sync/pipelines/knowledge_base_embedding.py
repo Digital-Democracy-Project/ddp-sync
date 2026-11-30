@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from typing import Any
@@ -69,13 +70,57 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+# SYNC-214 (OPEN-896, Ramon 2026-11-30): a state's reader may wrap the words a bill ADDS to the law in double asterisks
+# (`**new words**`) in the stored raw_text, so LegBot can tell new law from reprinted law. Search vectors must not carry
+# them. The rule keys on the marker, never on a state: an opening `**` is followed by a non-space and not by another `*`; the
+# closing `**` follows a non-space; a marker never crosses a blank line (a paragraph break); a lone `**`, a `**` next to a
+# space, a single `*` and three or more in a row are left exactly as they are. One linear scan, no backtracking: the stored
+# texts can be millions of characters.
+_DOUBLE_STAR = re.compile(r"(?<!\*)\*\*(?!\*)")
+_BLANK_LINE = re.compile(r"\n[ \t\r]*\n")  # a paragraph break, with LF or CRLF line ends
+
+
+def strip_new_law_markers(text: str) -> str:
+    """`text` with each `**...**` new-law marker removed and the words inside it kept. Text with no marker comes back
+    unchanged (the same string), so a state that has none embeds exactly what it did before."""
+    if "**" not in text:
+        return text
+    out: list[str] = []
+    copied_to = 0          # text before this offset is already in `out`
+    opener: tuple[int, int] | None = None  # (start, end) of an open marker's `**`
+    scanned_to = 0         # blank lines are looked for only in text not yet scanned, so the scan stays linear
+    saw_blank_line = False
+    for match in _DOUBLE_STAR.finditer(text):
+        start, end = match.span()
+        if opener is not None:
+            saw_blank_line = saw_blank_line or bool(_BLANK_LINE.search(text, scanned_to, start))
+            if saw_blank_line:
+                opener = None  # a marker never crosses a paragraph break: the opener was a lone `**`
+            elif not text[start - 1].isspace():
+                out.append(text[copied_to:opener[0]])
+                out.append(text[opener[1]:start])
+                copied_to = end
+                opener = None
+                scanned_to = end
+                continue
+            # else: this `**` follows a space, so it is not a closer; the marker stays open
+        scanned_to = end
+        if opener is None and end < len(text) and not text[end].isspace():
+            opener, saw_blank_line = (start, end), False
+    if not out:
+        return text
+    out.append(text[copied_to:])
+    return "".join(out)
+
+
 def version_text(version: dict) -> str:
     """The archived text api-v3 attached to a version: the link-level raw_text for classifiable
-    versions, `archived_raw_text` for stage-unknown ones. '' when nothing is archived yet."""
+    versions, `archived_raw_text` for stage-unknown ones. '' when nothing is archived yet. SYNC-214: with any
+    new-law markers removed, so the hash, the chunks and the vectors are those of the plain text."""
     for link in version.get("links") or []:
         if link.get("raw_text"):
-            return link["raw_text"]
-    return version.get("archived_raw_text") or ""
+            return strip_new_law_markers(link["raw_text"])
+    return strip_new_law_markers(version.get("archived_raw_text") or "")
 
 
 @dataclass(frozen=True)
