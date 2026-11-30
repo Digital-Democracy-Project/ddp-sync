@@ -756,8 +756,17 @@ active tasks"). `ddp-sync status` prints, from the running service (`GET /ddp-sy
 * **Scheduled next** (the `/schedule` list, next run first);
 * **Recently finished**, including a run a restart stopped ("stopped by a restart"). Since SYNC-179, start-up also marks the previous process's background LegBot session runs that way and releases their per-session locks, so right after a restart nothing of the old process shows as running and a resend is accepted at once.
 
+**Pausing LegBot runs (SYNC-212), to rebuild api-v3 or the broker without LegBot reads failing.** `ddp-sync pause --reason "rebuild
+api-v3"` stops any new LegBot bill from starting (and any run from starting its broker reads); the bills already running finish, and
+nothing is cancelled or failed. Run `ddp-sync status` until it says **PAUSED** and "Safe to rebuild api-v3 or the broker: yes"
+(it says PAUSING, with how many bills still run, until then); rebuild; then `ddp-sync resume` and the waiting bills go on in the
+same process, in their normal order. The pause is kept in Redis, so a ddp-sync restart does not end it (`ddp-sync resume` does).
+It holds LegBot session runs only: not scheduled jobs, scrapes, the post-archive embedding hook, or a staff single-bill run.
+`RUN_PAUSE_ALERT_AFTER_SECONDS` (default 7200, 0 = never) sends one alert when a pause has been on that long; nothing is resumed
+by it. HTTP: `POST /ddp-sync/v1/pause` and `/resume`, same API key as the triggers.
+
 Install once per host, from the checkout the service runs: `sudo ln -sf "$PWD/scripts/ddp-sync" /usr/local/bin/ddp-sync`
-(`DDP_SYNC_URL` if the service is not on `http://localhost:8001`). `ddp-sync status --json` prints the JSON. Read only; the API
+(`DDP_SYNC_URL` if the service is not on `http://localhost:8001`). `ddp-sync status --json` prints the JSON. `status` is read only (`pause` and `resume` are the two commands that change something); the API
 key is read through ddp-sync's own settings and never printed.
 
 Reinstall the plist (after editing it) and full recovery steps are in

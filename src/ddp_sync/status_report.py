@@ -15,7 +15,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from ddp_sync.services import activity
+from ddp_sync.services import activity, run_pause
 
 # Every lock or lease ddp-sync takes, with what it guards. A held one is why a trigger answers 409 (or skips) right now.
 # A new lock belongs in this list, or `ddp-sync status` cannot show it.
@@ -186,6 +186,7 @@ async def collect() -> dict[str, Any]:
     seen = {r["run_id"] for r in data["running"]}
     data["running"] += [r for r in activity.running() if r["run_id"] not in seen]
     data["restart"] = restart_safety(data)
+    data["pause"] = run_pause.pause_state()  # SYNC-212
     return data
 
 
@@ -235,10 +236,30 @@ def _clock(iso: str | None) -> str:
         return "?"
 
 
+def _pause_lines(pause: dict[str, Any], now: datetime) -> list[str]:
+    """SYNC-212: the pause, first in the text when one is on; nothing when LegBot runs are running as usual. "Safe to rebuild
+    api-v3 or the broker" is yes only when paused with nothing held; it is about ddp-sync's LegBot runs only (scheduled jobs,
+    scrapes, the post-archive embedding hook and a staff single-bill run are not held by a pause)."""
+    if pause.get("state") not in ("pausing", "paused"):
+        return []
+    who = f"by {pause.get('paused_by')}" + (f", reason: {pause['reason']}" if pause.get("reason") else "")
+    since = f"since {_clock(pause.get('paused_at'))} ({_age(pause.get('paused_at'), now)}) {who}"
+    if pause["state"] == "pausing":
+        lines = [f"LegBot runs: PAUSING {since}: {pause.get('held', 0)} bill(s) still running, "
+                 f"{pause.get('waiting', 0)} waiting.",
+                 "Safe to rebuild api-v3 or the broker: NOT YET (wait for 'paused')"]
+    else:
+        lines = [f"LegBot runs: PAUSED {since}: {pause.get('waiting', 0)} bill(s) waiting.",
+                 "Safe to rebuild api-v3 or the broker: yes, for ddp-sync's LegBot runs"]
+    lines.append("  (a pause holds LegBot session runs only: not scheduled jobs, scrapes, the embedding hook or a staff "
+                 "single-bill run; `ddp-sync resume` continues the runs)")
+    return lines + [""]
+
+
 def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
     """The plain text `ddp-sync status` prints."""
     now = now or datetime.now(UTC)
-    lines: list[str] = []
+    lines: list[str] = _pause_lines(data.get("pause") or {"state": "running"}, now)
     restart = data.get("restart") or restart_safety(data)
     if restart["safe"] is True:
         lines.append("Safe to restart: yes (nothing running would be interrupted, as of this moment)")

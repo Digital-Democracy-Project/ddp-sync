@@ -920,6 +920,9 @@ async def reconnect_until_available(
         await asyncio.sleep(interval)
         await store.connect()
         if store._client is not None:
+            from ddp_sync.services import run_pause  # SYNC-212: first, before any run can be accepted
+
+            await run_pause.restore()
             await clear_state_locks()
             # SYNC-179: and what start-up would have done for the previous process's LegBot session runs
             from ddp_sync.pipelines.scraper_triggered_legbot import (

@@ -36,7 +36,7 @@ from ddp_sync.pipelines.bill_artifact_generation import (
     generate_and_store_bill_artifact,
 )
 from ddp_sync.pipelines.session_pipeline_runner import PRIORITY_OTHER, get_legbot_line
-from ddp_sync.services import activity
+from ddp_sync.services import activity, run_pause
 from ddp_sync.services.broker_client import BrokerClientError, list_stale_bill_artifacts
 from ddp_sync.services.legbot_client import LegBotDispatchError, get_prompt_pins
 from ddp_sync.services.local_openstates_client import get_archived_version_transitions
@@ -183,10 +183,10 @@ async def run_bill_artifact_redo(
             wanted = _PAGE_SIZE if limit is None else min(_PAGE_SIZE, limit - summary["listed"])
             if wanted < 1:
                 break
-            page = await list_stale_bill_artifacts(
+            page = await run_pause.light_read(list_stale_bill_artifacts(  # SYNC-212: a broker read: not while paused
                 artifact_type=artifact_type, prompt_version=current, jurisdiction=jurisdiction, session_code=session_code,
                 gov_id=gov_id, after=after, limit=wanted, broker_api_base=broker_api_base,
-                broker_api_token=broker_api_token)
+                broker_api_token=broker_api_token))
             rows = page.get("results") or []
             for row in rows:
                 summary["by_why"][row["why"]] = summary["by_why"].get(row["why"], 0) + 1

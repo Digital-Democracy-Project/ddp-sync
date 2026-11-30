@@ -42,6 +42,9 @@ async def lifespan(app: FastAPI):
     from ddp_sync.services.redis_store import get_redis_store
     redis_store = get_redis_store()
     await redis_store.connect()
+    # SYNC-212: a pause the previous process left on stays on, restored before any run can start.
+    from ddp_sync.services import run_pause
+    await run_pause.restore()
     # SYNC-153: no run survives a restart, so no per-state pipeline lock may either.
     from ddp_sync.services.redis_store import clear_state_locks, reconnect_until_available
     await clear_state_locks()

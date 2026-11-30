@@ -960,4 +960,28 @@ Colima relink left two CAMS tasks at "running", both bill slots waited, nothing 
 `legbot-session-...` id. A constant, not a setting (Ramon can change it). **Do not add a second watcher or a second progress clock.**
 Tests: `tests/test_agents_271_no_progress_alert.py`.
 
+**Pause for LegBot runs (SYNC-212; `services/run_pause.py`, `ddp-sync pause` / `ddp-sync resume`).** One switch for all of this
+process's LegBot session runs, so api-v3 or the broker can be rebuilt without LegBot reads failing (the 2026-11-29 08:58 UTC broker
+recreate ended chunk 06: 19 x 502, three failed bills, breaker). While paused, `LegBotLine.acquire` queues even with a free place
+and `release` hands a freed place to nobody (`LegBotLine.grant_waiting`, the one loop `release` and `resume` share), so no new bill
+starts; a bill already holding a place finishes (nothing is cancelled or failed); the reads a run makes before its first bill
+reaches a line go through `run_pause.light_read` (the candidate list and the polled ids in `run_legbot_pipeline`, the stale list
+in `bill_artifact_redo`) and wait too. `resume` wakes the lines and the waiting reads in their normal order (polled first, runs
+take turns: `LegBotLine`'s order is untouched), in the same process. `run_pause.pause_state()` is `running`, `pausing` (some
+place is held or a read is running; `held` counts them, `waiting` counts the queued bills) or `paused` (none is). `ddp-sync status`
+shows it first, and "Safe to rebuild api-v3 or the broker" is yes only when `paused`. HTTP: `POST /ddp-sync/v1/pause` (`{by, reason}`)
+and `POST /ddp-sync/v1/resume`, behind the API key like `/status`; `by` and `reason` are one-line text. **Kept in Redis:** ONE key
+(`ddp:run_pause`: who, when, why), read by `run_pause.restore()` in `app.lifespan` right after the Redis connect and again in
+`reconnect_until_available`, before any run can be accepted, so a restart does not end a pause (a run resumed after a restart,
+SYNC-211, waits behind it). A Redis that cannot save still pauses this process and says `saved: false`; a resume whose key cannot
+be cleared says `cleared: false` (a restart would pause again until `resume` is sent once more); an unreadable record restores
+as a pause by "unknown". **One alert** (`post_alert(source="legbot.run_paused", dedupe_key="legbot_run_paused:<paused_at>")`)
+when a pause is older than `RUN_PAUSE_ALERT_AFTER_SECONDS` (`run_pause_alert_after_seconds`, default 7200; 0 = never), checked on
+the background run's 60 s heartbeat in `run_session_pipeline_in_background`, which keeps beating while its bills wait; alert only,
+nothing is resumed. AGENTS-271's watcher needs no change: a bill waiting for a place is not in `current`, so a paused run is quiet,
+not stuck. **Not held by a pause:** a staff single-bill run (it bypasses the lines by design), scheduled jobs, scrapes, the
+post-archive embedding hook, and CAMS tasks already running (they finish); `ddp-sync status` says so. **Do not add a second pause
+switch, a per-run pause or a second Redis key for it:** anything that must wait for a pause goes through a `LegBotLine` or
+`run_pause.light_read`. Tests: `tests/test_sync_212_pause_legbot_runs.py`.
+
 **SYNC-179: start-up also ends the previous process's background LegBot session runs.** `scraper_triggered_legbot.stop_previous_process_session_runs()` (in `app.lifespan` before the scheduler, and on a late Redis connect in `reconnect_until_available`) marks every session-run record still `queued`/`running` as `lost` with error `RESTART_STOPPED_ERROR` ("stopped by a restart") and deletes every `ddp_sync:scraper_triggered_legbot:lock:*`, like SYNC-153's `clear_state_locks` for the pipeline locks: only this process takes those locks and writes those records. Before it, a restart left them "running" (and "Safe to restart: NO") for up to 10 minutes and the lock held until its TTL, so a resend was refused "already running". **A new lock or run record that dies with the process gets the same start-up clean-up, next to these.**
