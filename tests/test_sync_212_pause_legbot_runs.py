@@ -2,8 +2,8 @@
 
 While paused no bill takes a place in a LegBotLine and no run starts a broker read; the bills already running finish, nothing is
 cancelled or failed; `resume` goes on in the same process in the normal order; the switch is kept in Redis and survives a restart.
-The lines here are real `LegBotLine` objects, including the shape PR #332 (SYNC-209) gives a bill: a place in a small check line,
-then a LegBot place when model work starts."""
+The lines here are real `LegBotLine` objects, including the shape SYNC-209 gives a bill (`_BillSlot`): a place in a small check line,
+then a LegBot place when model work starts; and a run SYNC-211 starts again at start-up stays held behind a restored pause."""
 
 from __future__ import annotations
 
@@ -30,6 +30,8 @@ from ddp_sync.pipelines.session_pipeline_runner import (
     PRIORITY_OTHER,
     PRIORITY_POLLED,
     LegBotLine,
+    _BillSlot,
+    _RunBreaker,
     run_legbot_pipeline,
     run_single_bill_full,
 )
@@ -37,6 +39,8 @@ from ddp_sync.services import activity, run_pause
 from ddp_sync.services import redis_store as rs_module
 from ddp_sync.services.redis_store import RedisStore, reconnect_until_available
 from tests.test_sync_160_redis_reconnect import _connect_after, _FakeRedisWithScan
+from tests.test_sync_179_restart_stops_session_runs import _Fake
+from tests.test_sync_211_resume_session_runs import PREFIX, _put, _run as _resumable_run
 
 _RUNNER = "ddp_sync.pipelines.session_pipeline_runner"
 
@@ -318,6 +322,38 @@ async def _after_check(check, line, log, gates):
         await gates["A"].wait()
     finally:
         line.release()
+
+
+@pytest.mark.asyncio
+async def test_the_real_bill_slot_hold_waits_at_the_paused_legbot_line_holding_nothing():
+    line, check = LegBotLine(2), LegBotLine(4)
+    slot = _BillSlot(line=line, check_line=check, run_id="r", priority=PRIORITY_OTHER, label="HB 1", breaker=_RunBreaker(0))
+    await slot.begin()
+    assert check.held() == 1
+    await run_pause.pause("test")
+    holding = asyncio.create_task(slot.hold())
+    await _settle()
+    assert not holding.done() and check.held() == 0 and line.held() == 0  # the check place went back; no LegBot place yet
+    assert run_pause.pause_state()["state"] == "paused"
+    await run_pause.resume()
+    await asyncio.wait_for(holding, 1)
+    assert line.held() == 1 and spr._session_pipeline_active_holders == 1
+    slot.release()
+    assert (line.held(), check.held(), spr._session_pipeline_active_holders) == (0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_the_real_bill_slot_begin_waits_at_the_paused_check_line():
+    line, check = LegBotLine(2), LegBotLine(4)
+    await run_pause.pause("test")
+    slot = _BillSlot(line=line, check_line=check, run_id="r", priority=PRIORITY_OTHER, label="HB 1", breaker=_RunBreaker(0))
+    begun = asyncio.create_task(slot.begin())
+    await _settle()
+    assert not begun.done() and check.held() == 0
+    await run_pause.resume()
+    await asyncio.wait_for(begun, 1)
+    slot.release()
+    assert check.held() == 0
 
 
 # --- reads before a bill reaches a line ----------------------------------------------------------------------------------
@@ -746,12 +782,60 @@ async def test_a_saved_record_with_a_time_that_has_no_zone_is_read_as_utc_and_st
     assert post.call_count == 1  # the age could be worked out, so the alert was not silently dropped
 
 
+@pytest.fixture
+def resume_world(monkeypatch):
+    """What SYNC-211's start-up scan sees: a real RedisStore over a fake client, resuming on, the manifest stood in."""
+    store = RedisStore()
+    fake = _Fake()
+    store._client = fake
+    monkeypatch.setattr(rs_module, "_redis_store", store)
+    monkeypatch.setattr(stl, "get_settings", lambda: SimpleNamespace(
+        legbot_scrape_completion_trigger_enabled=True, legbot_session_resume_max=2,
+        legbot_scrape_completion_trigger_lock_ttl_seconds=600, legbot_scrape_completion_trigger_lock_renewal_seconds=120,
+        run_pause_alert_after_seconds=7200))
+    monkeypatch.setattr("ddp_sync.config.get_settings", stl.get_settings)
+    return fake
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("legbot_stand_in_manifest")
+async def test_a_run_ddp_sync_starts_again_at_start_up_stays_held_while_the_pause_is_set(resume_world):
+    """SYNC-211 brings a run back at start-up; with the pause restored first (as `app.lifespan` does), it is back but held: its
+    first read waits, its record keeps saying running, and a resume lets it carry on."""
+    resume_world.store[run_pause.PAUSE_KEY] = json.dumps({"paused_by": "ramon", "paused_at": datetime.now(UTC).isoformat(),
+                                                          "reason": "rebuild api-v3"})
+    _put(resume_world, _resumable_run("legbot-session-held"))
+    trace: list[str] = []
+
+    async def pipeline(*args, **kwargs):
+        await run_pause.light_read(asyncio.sleep(0))  # the run's first read: held while paused
+        trace.append("read")
+        return {"success": True, "run_id": "x"}
+
+    # the start-up order of app.lifespan: restore the pause, then the SYNC-211 scan that starts the runs again
+    assert await run_pause.restore() is True
+    with patch.object(stl, "trigger_scraper_session_pipeline", new=pipeline), patch.object(stl, "SESSION_RUN_HEARTBEAT_SECONDS", 0.01):
+        counts = await stl.stop_previous_process_session_runs()
+        assert counts["resumed"] == 1
+        await asyncio.sleep(0.1)
+        assert trace == []  # the resumed run is held
+        record = json.loads(resume_world.store[f"{PREFIX}legbot-session-held"])
+        assert record["status"] == "running" and record["resume_count"] == 1  # still alive, heartbeating, not failed
+        assert run_pause.pause_state()["state"] == "paused"
+        await run_pause.resume()
+        await asyncio.gather(*list(stl._RESUMED_RUN_TASKS))
+    assert trace == ["read"]
+    assert json.loads(resume_world.store[f"{PREFIX}legbot-session-held"])["status"] == "completed"
+
+
 def test_start_up_restores_the_pause_before_anything_can_run():
     source = inspect.getsource(app_module.lifespan)
     assert source.index("await run_pause.restore()") < source.index("await clear_state_locks()")
+    assert source.index("await run_pause.restore()") < source.index("await stop_previous_process_session_runs()")  # SYNC-211's scan
     assert source.index("await run_pause.restore()") < source.index("scheduler.start()")
     late = inspect.getsource(reconnect_until_available)
     assert late.index("await run_pause.restore()") < late.index("await clear_state_locks()")
+    assert late.index("await run_pause.restore()") < late.index("await stop_previous_process_session_runs()")
 
 
 # --- the long-pause alert ------------------------------------------------------------------------------------------------
