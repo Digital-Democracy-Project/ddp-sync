@@ -83,6 +83,7 @@ from typing import Any
 import structlog
 
 from ddp_sync.config import get_settings
+from ddp_sync.services import run_pause
 from ddp_sync.slack_alerts import post_alert
 
 logger = structlog.get_logger()
@@ -441,6 +442,7 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
         while True:
             await asyncio.sleep(SESSION_RUN_HEARTBEAT_SECONDS)
             await save()
+            await run_pause.alert_if_stale()  # SYNC-212: never raises; at most one alert per pause
 
     record["status"] = "running"
     await save()

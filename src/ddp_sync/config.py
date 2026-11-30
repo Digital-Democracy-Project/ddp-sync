@@ -588,6 +588,10 @@ class SyncSettings:
     # Redis blip doesn't let the lock expire out from under a still-live run.
     legbot_scrape_completion_trigger_lock_renewal_seconds: int = 120
 
+    # SYNC-212: one alert when `ddp-sync pause` has been on this many seconds (0 = never alert). Alert only: nothing is resumed.
+    # Checked on the background run's 60 s heartbeat (services/run_pause.py), so it fires while a run is waiting behind the pause.
+    run_pause_alert_after_seconds: int = 7200
+
     # SYNC-50: what a real scraper-completion trigger dispatches once it has
     # resolved which session(s) a scrape run touched. It fires for whichever
     # jurisdiction/session a real scrape just resolved, so its defaults have to
@@ -914,6 +918,7 @@ def _load_from_env() -> dict:
         "legbot_scrape_completion_trigger_lock_renewal_seconds": int(
             os.getenv("LEGBOT_SCRAPE_COMPLETION_TRIGGER_LOCK_RENEWAL_SECONDS", "120")
         ),
+        "run_pause_alert_after_seconds": int(os.getenv("RUN_PAUSE_ALERT_AFTER_SECONDS", "7200")),
         # SYNC-50. Default mirrors session_pipeline_runner.ALL_ARTIFACT_TYPES exactly --
         # not imported from there to avoid a pipelines-importing-into-config cycle; that
         # module's own assertion (ARTIFACT_DISPATCH_ORDER == ALL_ARTIFACT_TYPES) is what

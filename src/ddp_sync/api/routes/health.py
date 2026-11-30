@@ -4,6 +4,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
 
 from ddp_sync.api.auth import api_key_auth
 from ddp_sync.config import get_config_source, get_settings
@@ -114,6 +115,35 @@ async def status(format: str = "json", token: str = Depends(api_key_auth)):
     if format == "text":
         return PlainTextResponse(format_text(data) + "\n")
     return data
+
+
+class PauseRequest(BaseModel):
+    by: str = Field("operator", max_length=80, description="who is pausing (shown in `ddp-sync status`)")
+    reason: str = Field("", max_length=200, description="why (shown in `ddp-sync status`)")
+
+
+def _one_line(text: str) -> str:
+    """A label printed in `ddp-sync status`: no line breaks or control characters."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
+@router.post("/pause")
+async def pause_legbot_runs(body: PauseRequest | None = None, token: str = Depends(api_key_auth)):
+    """SYNC-212: pause ddp-sync's LegBot session runs (`ddp-sync pause`): no new bill starts, the bills already running finish,
+    nothing is cancelled. The answer's `state` is `pausing` while some still run and `paused` once none does (that is when
+    api-v3 or the broker can be rebuilt). Kept in Redis, so a restart does not end it. A second call changes nothing."""
+    from ddp_sync.services import run_pause
+
+    body = body or PauseRequest()
+    return await run_pause.pause(_one_line(body.by) or "operator", _one_line(body.reason))
+
+
+@router.post("/resume")
+async def resume_legbot_runs(token: str = Depends(api_key_auth)):
+    """SYNC-212: resume (`ddp-sync resume`): the waiting bills go on in their normal order, in the same process."""
+    from ddp_sync.services import run_pause
+
+    return await run_pause.resume()
 
 
 @router.post("/session-runs/no-resume")

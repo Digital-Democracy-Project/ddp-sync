@@ -74,7 +74,7 @@ from ddp_sync.pipelines.concept_statement_dispatch import (
     dispatch_and_store_concept_statements,
 )
 from ddp_sync.pipelines.policy_statement_dispatch import dispatch_and_store_policy_statements
-from ddp_sync.services import activity
+from ddp_sync.services import activity, run_pause
 from ddp_sync.services.jev_client import JevError
 from ddp_sync.services.legbot_client import LegBotDispatchError, legbot_requester
 from ddp_sync.slack_alerts import post_alert
@@ -168,11 +168,13 @@ class LegBotLine:
     """
 
     def __init__(self, slots: int):
+        self._slots = slots
         self._free = slots
         # priority -> {run_id: waiting futures in that run's order}; dict order (arrival) breaks ties between runs
         self._waiting: dict[int, dict[str, collections.deque]] = {PRIORITY_POLLED: {}, PRIORITY_OTHER: {}}
         self._tick = 0
         self._last_served: dict[str, int] = {}  # run_id -> when it last got a slot; dropped once it has none waiting
+        run_pause.register_line(self)  # SYNC-212: a pause is read here (acquire, release) and counted in `pause_state()`
 
     def _served(self, run_id: str) -> None:
         self._tick += 1
@@ -181,8 +183,14 @@ class LegBotLine:
     def waiting(self) -> int:
         return sum(len(q) for runs in self._waiting.values() for q in runs.values())
 
+    def held(self) -> int:
+        """SYNC-212: places in use right now (a pause is safe when every line holds none)."""
+        return self._slots - self._free
+
     async def acquire(self, run_id: str, priority: int = PRIORITY_OTHER) -> None:
-        if self._free > 0 and not self.waiting():
+        # SYNC-212: while paused nobody is granted at once, even with a place free: the bill queues, and `grant_waiting` (a
+        # release, or the resume) hands the place out in the usual order.
+        if self._free > 0 and not self.waiting() and not run_pause.is_paused():
             self._free -= 1
             self._served(run_id)
             return
@@ -197,7 +205,12 @@ class LegBotLine:
 
     def release(self) -> None:
         self._free += 1
-        while self._free > 0:
+        self.grant_waiting()
+
+    def grant_waiting(self) -> None:
+        """Hand every free place to the next waiting bill. Nothing is handed out while paused (SYNC-212); `resume` calls this
+        on every line, so the bills that waited go on in their normal order."""
+        while self._free > 0 and not run_pause.is_paused():
             fut = self._next()
             if fut is None:
                 break
@@ -1550,11 +1563,12 @@ async def run_legbot_pipeline(
             # considered, without misreporting a specific further count (a
             # limit + 1 probe only proves "more than limit exist"). SYNC-103: with no
             # limit, every candidate is considered and nothing is truncated.
-            candidates = await list_current_session_bill_candidates(
+            # SYNC-212: not while paused (api-v3 or the broker may be rebuilding); counted as held while it runs
+            candidates = await run_pause.light_read(list_current_session_bill_candidates(
                 jurisdiction_iso2,
                 session_code=session_code,
                 limit=None if limit is None else limit + 1,
-            )
+            ))
             truncated = limit is not None and len(candidates) > limit
             if limit is not None:
                 candidates = candidates[:limit]
@@ -1587,7 +1601,8 @@ async def run_legbot_pipeline(
     line = get_legbot_line()
     check_line = get_check_line()  # SYNC-209
     breaker = _RunBreaker(get_settings().policy_statement_stop_after_failures if include_policy_statement else 0)
-    polled = await _polled_bill_ids(jurisdiction_iso2, broker_api_base, broker_api_token) if candidates else set()
+    polled = (await run_pause.light_read(_polled_bill_ids(jurisdiction_iso2, broker_api_base, broker_api_token))
+              if candidates else set())  # SYNC-212: a broker read, so it waits for a resume too
 
     async def _process_bill_bounded(candidate: dict) -> dict:
         bill_label = str(candidate.get("gov_id") or candidate.get("bill_openstates_id") or "?")
