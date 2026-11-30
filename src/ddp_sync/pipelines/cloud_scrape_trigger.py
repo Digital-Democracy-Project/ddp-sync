@@ -83,6 +83,7 @@ import contextvars
 import itertools
 import json
 import os
+import re
 import subprocess
 import time
 import uuid
@@ -594,6 +595,79 @@ def loader_lock_key(jurisdiction: str, session_arg: str | None) -> str:
     return "_".join([jurisdiction, *([session] if session else []), *(v for _, v in sorted(params.items()))])
 
 
+# SYNC-213: a Fargate load writes no `.imported` marker (that file is run-scrape.sh / import-summary.sh's, on the EC2
+# path), so the run's filing figures are read from the two tasks' own CloudWatch logs instead. Both shapes are the
+# producers' real output, not invented here:
+#   * the LOAD task's log carries `os-update --import`'s summary lines, streamed unchanged by cloud_loader.py; the bill
+#     line is `bill: 12 new 3 updated 40 noop`. This is the same line, and the same anchored pattern, import-summary.sh
+#     reads for the marker. cloud_loader.py's own completion record deliberately carries NO counts.
+#   * the COLLECTION task's log ends with cloud_collector.py's completion record, one JSON line with `"mode": "full"` or
+#     `"incremental"` (the marker's mode field: a full walk of an already-imported session legitimately imports nothing
+#     new, so the consumers must be able to tell the two apart).
+_IMPORT_BILL_LINE = re.compile(r"^\s*bill:\s*(\d+) new (\d+) updated (\d+) noop")
+_COLLECTION_MODES = ("full", "incremental")
+
+
+def parse_load_counts(text: str) -> dict[str, int] | None:
+    """The last `bill: N new N updated N noop` line of a load task's log, as `{bills_new, bills_updated, bills_noop}`;
+    None when the log has no such line (the import printed no bill line, or the log is empty or unreadable). None means
+    "no measurement" and is never a zero: a replayed load that imported nothing prints `bill: 0 new 0 updated 335 noop`,
+    which IS a measured zero."""
+    found = None
+    for line in text.splitlines():
+        m = _IMPORT_BILL_LINE.match(line)
+        if m:
+            found = m
+    if found is None:
+        return None
+    return {"bills_new": int(found.group(1)), "bills_updated": int(found.group(2)), "bills_noop": int(found.group(3))}
+
+
+def parse_collection_mode(text: str) -> str | None:
+    """`full` or `incremental` from the collection task's last completion record (`source`, `run_id`, `mode`, `status`)
+    that says `status: ok`; None when there is none (the stream is unreadable, or the task logged no record)."""
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not (line.startswith("{") and line.endswith("}")):
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        # cloud_collector.emit_completion_record always writes `source` and `run_id` beside `mode` and `status`: another JSON
+        # line that happens to say `status: ok` and a mode is not the completion record.
+        if (isinstance(record, dict) and "source" in record and "run_id" in record
+                and record.get("status") == "ok" and record.get("mode") in _COLLECTION_MODES):
+            return record["mode"]
+    return None
+
+
+def _read_fargate_filing_figures(
+    load_task_arn: str | None, collection_task_arn: str, fargate_cfg: dict, logs_client
+) -> tuple[dict[str, Any] | None, str | None]:
+    """SYNC-213: `(figures, None)` for a successful Fargate load, or `(None, why)` when they cannot be told. `figures`
+    has the shape `openstates_scrape.read_filing_counts` returns for the marker (`bills_new`, `bills_updated`,
+    `bills_noop`, `mode`); `mode` is None when the collection's record could not be read (the counts still stand).
+    Best-effort and bounded (`_fetch_task_output`'s own retry limit); never raises, because a run whose load succeeded
+    must not fail over a bookkeeping read."""
+    from ddp_sync.pipelines.openstates_backfill import _fetch_task_output
+
+    if not load_task_arn:
+        return None, "the load task's id was not available"
+    try:
+        client = logs_client or _logs_client()
+        counts = parse_load_counts(_fetch_task_output(load_task_arn, fargate_cfg, client))
+    except Exception as e:  # noqa: BLE001 -- see docstring
+        return None, f"reading the load task's log failed: {e}"
+    if counts is None:
+        return None, "the load task's log has no `bill: N new N updated N noop` line (or it could not be read)"
+    try:
+        mode = parse_collection_mode(_fetch_task_output(collection_task_arn, fargate_cfg, client))
+    except Exception:  # noqa: BLE001 -- the counts stand without the mode (the history record then has no scrape_mode)
+        mode = None
+    return {**counts, "mode": mode}, None
+
+
 def _run_load_on_fargate(
     jurisdiction: str,
     session_arg: str | None,
@@ -601,6 +675,7 @@ def _run_load_on_fargate(
     fargate_cfg: dict,
     ecs_client,
     load_task_arn: str | None = None,
+    report: dict | None = None,
 ) -> tuple[bool, str]:
     """OPEN-633: run cloud_loader.py as a Fargate task of the scrapers image (`RUNNER_SCRIPT=cloud_loader.py`) instead
     of in this container. Launched through the archive's launcher; the load task's ARN goes into the in-flight record
@@ -641,6 +716,8 @@ def _run_load_on_fargate(
     )
     if exit_code != 0:
         return False, f"load task exited {exit_code} (task_arn={load_task_arn}): {redact_dsn(detail)}"
+    if report is not None:
+        report["load_task_arn"] = load_task_arn  # SYNC-213: the caller reads the load's log for the filing figures
     return True, ""
 
 
@@ -655,6 +732,7 @@ def _run_load(
     ecs_client=None,
     load_task_arn: str | None = None,
     resumed: bool = False,
+    report: dict | None = None,
 ) -> tuple[bool, str]:
     """Run cloud_loader.py locally against RDS. Returns (success, detail).
 
@@ -683,7 +761,7 @@ def _run_load(
     """
     if fargate_cfg.get("load_on_fargate"):
         return _run_load_on_fargate(
-            jurisdiction, session_arg, run_id, fargate_cfg, ecs_client or boto3.client("ecs"), load_task_arn
+            jurisdiction, session_arg, run_id, fargate_cfg, ecs_client or boto3.client("ecs"), load_task_arn, report
         )
 
     if resumed:  # before anything that can fail: the killed loader is gone either way
@@ -802,6 +880,7 @@ def _finish_after_launch(
         jurisdiction=jurisdiction,
         run_id=run_id,
     )
+    load_report: dict[str, Any] = {}
     load_ok, load_detail = _run_load(
         jurisdiction,
         session_arg,
@@ -812,6 +891,7 @@ def _finish_after_launch(
         ecs_client=ecs_client,
         load_task_arn=load_task_arn,
         resumed=resumed,
+        report=load_report,
     )
     duration = round(time.monotonic() - start, 1)
 
@@ -839,12 +919,24 @@ def _finish_after_launch(
         run_id=run_id,
         duration_seconds=duration,
     )
-    return {
+    result = {
         "success": True,
         "jurisdiction": label,
         "duration_seconds": duration,
         "cloud_run_id": run_id,
     }
+    if fargate_cfg.get("load_on_fargate"):
+        # SYNC-213: a Fargate load writes no `.imported` marker, so the run's filing figures come from the tasks' own
+        # logs. `load_on_fargate` tells the history record NOT to fall back to the marker for this run: a state that
+        # moved to the Fargate load can still have the last EC2-path run's marker on the host, and reading it would
+        # record an old run's figures as this one's.
+        figures, why = _read_fargate_filing_figures(load_report.get("load_task_arn"), task_arn, fargate_cfg, logs_client)
+        result["load_on_fargate"] = True
+        if figures is not None:
+            result["filing_figures"] = figures
+        else:
+            result["filing_figures_unreadable"] = why
+    return result
 
 
 def resume_inflight_fargate_job(

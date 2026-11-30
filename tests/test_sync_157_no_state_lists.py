@@ -130,6 +130,7 @@ FEDERAL = {"us", "usa"}
 # with a string is already wrong Python and is not scanned.
 ALLOWED_COMPARISONS = {
     ("src/ddp_sync/pipelines/knowledge_base_embedding.py", "plan_reconcile", "ok"): (1, "a status ('ok'), not Oklahoma"),
+    ("src/ddp_sync/pipelines/cloud_scrape_trigger.py", "parse_collection_mode", "ok"): (1, "a status ('ok'), not Oklahoma"),
     ("src/ddp_sync/pipelines/openstates_scrape.py", "read_filing_counts", "ok"): (1, "a status ('ok'), not Oklahoma"),
     ("src/ddp_sync/pipelines/voatz_brevo.py", "get_voatz_tokens", "ok"): (1, "Voatz's 'OK' reply, not Oklahoma"),
 }
