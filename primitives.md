@@ -12,6 +12,8 @@ Before sketching new dataclasses, services, or helpers in any PLAN session, scan
 grep -rn "class <Name>\|def <name>" src/ddp_sync/
 ```
 
+**BINDING RULE (Ramon, 2026-11-30; [PLAN-state-specific-handling.md](https://github.com/Digital-Democracy-Project/ddp-infra/blob/main/PLAN-state-specific-handling.md)): Do not add behaviour that varies by state here (code, per-state table, manifest key read only for one state, prompt text, database rows, a flag that is only true for some states). State-specific handling lives in ONE place: the ETL (openstates-core `ddp_states` / `motion_classification.yaml` / `classify_motion`) or a manifest value that the ETL reads. A manifest value is allowed only if the ETL reads it; no downstream repo (agents, sync, broker, ddp-next, votebot) may read a manifest key to branch its own behaviour by state. Our own product decisions are keyed on standard fields, never on a state code. If a ticket seems to need a state-varying change here, stop and ask Ramon (owner of PLAN-state-specific-handling.md, epic OPEN-536).** A review that finds state-varying behaviour added here sends the change back.
+
 **State rules (OPEN-537): no new per-state rule here; fix it in the ETL.** A state's data quirk (action order, labels, vote names, version stages, text) is fixed in openstates-scrapers or openstates-core, and a per-state value goes in the manifest (ddp-infra `PLAN-state-specific-handling.md` §4.1 and §4.2; what may stay downstream is in its §4.3). `tests/test_sync_157_no_state_lists.py` (SYNC-157) fails on a new state list or table.
 
 ---
