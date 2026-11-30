@@ -77,8 +77,8 @@ def describe_pause_answer(path: str, answer: dict) -> str:
     state = answer.get("state")
     if path == "resume":
         text = "Resumed: the waiting bills go on." if answer.get("was_paused") else "Nothing was paused."
-        if answer.get("was_paused") and not answer.get("cleared"):
-            text += " WARNING: the pause could not be cleared in Redis; a restart would pause again. Run resume once more."
+        if not answer.get("cleared"):
+            text += " WARNING: the pause record could not be cleared in Redis; a restart would pause again. Run resume once more."
         return text
     text = {"paused": "Paused: nothing is running; it is safe to rebuild api-v3 or the broker for ddp-sync's LegBot runs.",
             "pausing": (f"Pausing: {answer.get('held', 0)} bill(s) still running, no new one starts. Run `ddp-sync status` "

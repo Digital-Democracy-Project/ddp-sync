@@ -51,6 +51,13 @@ _reading = 0  # runs inside a `light_read` right now
 _alerted = False  # the long-pause alert was sent for this pause
 
 
+def _new_lock() -> asyncio.Lock:
+    return asyncio.Lock()
+
+
+_lock = _new_lock()  # pause and resume change the memory and Redis together, one at a time (an older write cannot land last)
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -118,31 +125,35 @@ async def pause(by: str, reason: str = "") -> dict[str, Any]:
     """Pause now (a second call changes nothing and returns the pause already in force). The switch is set before anything is
     awaited, so no bill can start after this returns."""
     global _state, _alerted
-    already = _state is not None
-    saved = True
-    if not already:
-        _state = {"paused_by": by, "paused_at": _now().isoformat(), "reason": reason}
-        _alerted = False
-        saved = await _save()
-        logger.warning("run_pause_set", paused_by=by, reason=reason, saved=saved)
-    return {**pause_state(), "already_paused": already, "saved": saved}
+    async with _lock:
+        already = _state is not None
+        if not already:
+            _state = {"paused_by": by, "paused_at": _now().isoformat(), "reason": reason}
+            _alerted = False
+        saved = await _save()  # a repeat call saves again: it never reports `saved` on the strength of an earlier try
+        if not already:
+            logger.warning("run_pause_set", paused_by=by, reason=reason, saved=saved)
+        return {**pause_state(), "already_paused": already, "saved": saved}
 
 
 async def resume() -> dict[str, Any]:
     """Resume: the waiting reads and bills go on, in their normal order. A resume with nothing paused changes nothing."""
     global _state
-    if _state is None:
-        return {**pause_state(), "was_paused": False, "cleared": True}
-    paused = dict(_state)
-    _state = None
-    for waiter in list(_waiters):
-        if not waiter.done():
-            waiter.set_result(None)
-    for line in list(_lines):
-        line.grant_waiting()
-    cleared = await _delete()
-    logger.warning("run_pause_cleared", paused_by=paused.get("paused_by"), paused_at=paused.get("paused_at"), cleared=cleared)
-    return {**pause_state(), "was_paused": True, "cleared": cleared}
+    async with _lock:
+        was_paused = _state is not None
+        if was_paused:
+            paused = dict(_state)
+            _state = None
+            for waiter in list(_waiters):
+                if not waiter.done():
+                    waiter.set_result(None)
+            for line in list(_lines):
+                line.grant_waiting()
+        cleared = await _delete()  # also when nothing is paused here: a key an earlier failed clear left behind goes now
+        if was_paused:
+            logger.warning("run_pause_cleared", paused_by=paused.get("paused_by"), paused_at=paused.get("paused_at"),
+                           cleared=cleared)
+        return {**pause_state(), "was_paused": was_paused, "cleared": cleared}
 
 
 async def _save() -> bool:
@@ -190,7 +201,10 @@ async def restore() -> bool:
         state = json.loads(raw)
         if not isinstance(state, dict) or not state.get("paused_at"):
             raise ValueError("not a pause record")
-        _state = {"paused_by": str(state.get("paused_by") or "unknown"), "paused_at": str(state["paused_at"]),
+        paused_at = datetime.fromisoformat(str(state["paused_at"]))  # a ValueError here is an unreadable record
+        if paused_at.tzinfo is None:
+            paused_at = paused_at.replace(tzinfo=UTC)
+        _state = {"paused_by": str(state.get("paused_by") or "unknown"), "paused_at": paused_at.isoformat(),
                   "reason": str(state.get("reason") or "")}
     except (TypeError, ValueError):
         _state = {"paused_by": "unknown (unreadable record)", "paused_at": _now().isoformat(), "reason": ""}
@@ -229,7 +243,8 @@ async def alert_if_stale() -> None:
 
 
 def _reset_for_tests() -> None:
-    global _state, _reading, _alerted
+    global _state, _reading, _alerted, _lock
+    _lock = _new_lock()
     _state = None
     _reading = 0
     _alerted = False

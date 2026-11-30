@@ -673,6 +673,79 @@ async def test_redis_arriving_late_restores_the_pause_before_the_old_runs_are_cl
     assert run_pause.is_paused() is True and run_pause.pause_state()["reason"] == "rebuild api-v3"
 
 
+@pytest.mark.asyncio
+async def test_a_repeated_pause_saves_again_and_never_claims_saved_on_the_strength_of_an_earlier_try(redis):
+    redis.down = True
+    first = await run_pause.pause("ramon", "rebuild")
+    again = await run_pause.pause("ramon", "rebuild")
+    assert first["saved"] is False and again["saved"] is False and again["already_paused"] is True  # still not saved: said so
+    assert run_pause.PAUSE_KEY not in redis.store
+    redis.down = False
+    healed = await run_pause.pause("ramon", "rebuild")
+    assert healed["saved"] is True and healed["already_paused"] is True
+    assert json.loads(redis.store[run_pause.PAUSE_KEY])["paused_at"] == first["paused_at"]  # the same pause, now kept
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_resume_clears_the_key_an_earlier_failed_clear_left_behind(redis):
+    await run_pause.pause("ramon", "rebuild")
+    redis.down = True
+    first = await run_pause.resume()
+    assert first["was_paused"] is True and first["cleared"] is False and run_pause.PAUSE_KEY in redis.store
+    still_down = await run_pause.resume()
+    assert still_down["was_paused"] is False and still_down["cleared"] is False  # nothing paused here, key still there: said so
+    redis.down = False
+    healed = await run_pause.resume()
+    assert healed["was_paused"] is False and healed["cleared"] is True and run_pause.PAUSE_KEY not in redis.store
+    run_pause._reset_for_tests()
+    assert await run_pause.restore() is False  # a restart no longer pauses again
+
+
+class _SlowSetRedis(_Redis):
+    """A Redis whose SET is slow and whose DELETE is not: the order the two writes LAND in is the reverse of the order they
+    were asked for, unless pause and resume are taken one at a time."""
+
+    async def set(self, key, value, **kwargs):
+        await asyncio.sleep(0.05)
+        return await super().set(key, value, **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["pause_then_resume", "resume_then_pause"])
+async def test_overlapping_pause_and_resume_leave_memory_and_redis_agreeing(monkeypatch, order):
+    fake = _SlowSetRedis()
+    monkeypatch.setattr(run_pause, "_client", lambda: fake)
+    calls = [run_pause.pause("ramon", "x"), run_pause.resume()]
+    tasks = []
+    for call in (calls if order == "pause_then_resume" else reversed(calls)):
+        tasks.append(asyncio.create_task(call))
+        await asyncio.sleep(0)  # each one is asked for before the next
+    await asyncio.gather(*tasks)
+    assert (run_pause.PAUSE_KEY in fake.store) == run_pause.is_paused()  # never running with a key, never paused without one
+    assert run_pause.is_paused() is (order == "resume_then_pause")  # and the last one asked for wins
+
+
+@pytest.mark.asyncio
+async def test_a_saved_record_with_an_invalid_time_restores_as_a_pause_by_unknown(redis):
+    redis.store[run_pause.PAUSE_KEY] = json.dumps({"paused_by": "ramon", "paused_at": "last tuesday", "reason": "x"})
+    assert await run_pause.restore() is True
+    state = run_pause.pause_state()
+    assert state["paused_by"] == "unknown (unreadable record)"
+    datetime.fromisoformat(state["paused_at"])  # a time the alert and the status can read
+
+
+@pytest.mark.asyncio
+async def test_a_saved_record_with_a_time_that_has_no_zone_is_read_as_utc_and_still_alerts(redis):
+    old = (datetime.now(UTC) - timedelta(hours=5)).replace(tzinfo=None).isoformat()
+    redis.store[run_pause.PAUSE_KEY] = json.dumps({"paused_by": "ramon", "paused_at": old, "reason": "rebuild"})
+    assert await run_pause.restore() is True
+    assert run_pause.pause_state()["paused_by"] == "ramon" and datetime.fromisoformat(run_pause.pause_state()["paused_at"]).tzinfo
+    settings, alert = _alert_world(60)
+    with settings, alert as post:
+        await run_pause.alert_if_stale()
+    assert post.call_count == 1  # the age could be worked out, so the alert was not silently dropped
+
+
 def test_start_up_restores_the_pause_before_anything_can_run():
     source = inspect.getsource(app_module.lifespan)
     assert source.index("await run_pause.restore()") < source.index("await clear_state_locks()")
@@ -862,6 +935,7 @@ def test_the_command_warns_when_the_pause_was_not_saved_or_the_resume_was_not_cl
     assert "safe to rebuild" in cli.describe_pause_answer("pause", {"state": "paused", "saved": True})
     assert cli.describe_pause_answer("pause", {"state": "paused", "already_paused": True}).startswith("Already paused.")
     assert "WARNING" in cli.describe_pause_answer("resume", {"was_paused": True, "cleared": False})
+    assert "WARNING" in cli.describe_pause_answer("resume", {"was_paused": False, "cleared": False})  # a stale key may remain
     assert cli.describe_pause_answer("resume", {"was_paused": False, "cleared": True}) == "Nothing was paused."
 
 
