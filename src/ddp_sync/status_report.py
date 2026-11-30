@@ -199,6 +199,9 @@ def restart_safety(data: dict[str, Any]) -> dict[str, Any]:
     interrupted += [f"sync task {r['task_id']} ({r.get('content_type')})" for r in data.get("sync_tasks", [])]
     resumed = [f"Fargate job {r['run_id']} ({r.get('jurisdiction')})" for r in data.get("fargate_jobs", [])]
     resumed += [f"{len(data.get('legbot_tasks', []))} LegBot task(s) in CAMS"] if data.get("legbot_tasks") else []
+    # SYNC-211: a background session run with a saved request is started again after a restart (only the bills in flight are redone)
+    resumed += [f"background LegBot session run {r['run_id']} (started again from its saved request; the bills in flight are redone)"
+                for r in data.get("background_session_runs", []) if r.get("status") in ("queued", "running") and _resumable(r)]
     # "yes" only when every source was read and nothing is running. A source that could not be read, or a lock held
     # while nothing listed is running, leaves the answer unknown (pm-review: never a reassuring "yes" on missing data).
     unknown = []
@@ -208,6 +211,14 @@ def restart_safety(data: dict[str, Any]) -> dict[str, Any]:
         unknown.append(f"held but nothing listed is running: {', '.join(lock['key'] for lock in data['locks'])}")
     safe = False if interrupted else (None if unknown else True)
     return {"safe": safe, "would_interrupt": interrupted, "would_resume": resumed, "unknown_because": unknown}
+
+
+def _resumable(record: dict[str, Any]) -> bool:
+    """SYNC-211: would a restart now start this background run again? (Ignores the do-not-resume marker, which is not read here.)"""
+    from ddp_sync.config import get_settings
+    from ddp_sync.pipelines.scraper_triggered_legbot import _resume_refusal
+
+    return _resume_refusal(record, get_settings().legbot_session_resume_max, False) is None
 
 
 def _where(run: dict[str, Any]) -> str:
@@ -285,8 +296,9 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
         if r.get("current"):
             lines.append(f"      on now: {', '.join(r['current'])}")
     for r in background:
+        resumed_note = f", resumed {r['resume_count']} time(s) after a restart" if r.get("resume_count") else ""  # SYNC-211
         lines.append(f"  · background LegBot session run {r['run_id']} ({r.get('jurisdiction_iso2')} "
-                     f"{r.get('session_code')}): {r.get('status')}, accepted {_clock(r.get('accepted_at'))}")
+                     f"{r.get('session_code')}): {r.get('status')}, accepted {_clock(r.get('accepted_at'))}{resumed_note}")
     for t in data.get("sync_tasks", []):
         lines.append(f"  ▶ sync task {t['task_id']} ({t.get('content_type')}): {t.get('status')}, "
                      f"{t.get('items_processed') or 0} items, {t.get('items_failed') or 0} failed, "
@@ -336,6 +348,8 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
         lines.append(f"  {r.get('outcome', '?'):<20} {r.get('kind')}: {_where(r)}  {when}{progress}{error}")
     for r in sorted(finished_background, key=lambda r: r.get("updated_at") or "", reverse=True)[:5]:
         error = f" ({r['error']})" if r.get("error") else ""
+        if r.get("resume_refused"):  # SYNC-211: why a run was not brought back
+            error += f" [not resumed: {r['resume_refused']}]"
         lines.append(f"  {r.get('status', '?'):<20} background LegBot session run {r['run_id']} "
                      f"({r.get('jurisdiction_iso2')} {r.get('session_code')})  "
                      f"{_clock(r.get('finished_at') or r.get('updated_at'))}{error}")

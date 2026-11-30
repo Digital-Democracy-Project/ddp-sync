@@ -387,14 +387,21 @@ async def trigger_bill_artifact_generation(
         from ddp_sync.pipelines.scraper_triggered_legbot import (
             new_session_run_record,
             run_session_pipeline_in_background,
+            session_run_request,
         )
         from ddp_sync.services.redis_store import get_redis_store
 
         run_id = f"legbot-session-{uuid.uuid4().hex[:12]}"
-        await get_redis_store().set_legbot_session_run(
-            run_id, new_session_run_record(run_id, body.jurisdiction_iso2, body.session_code))
+        # SYNC-211: the request is saved with the record (no token or address: the environment label only) so a restart can
+        # start this run again
+        request = session_run_request(
+            **{k: v for k, v in run_kwargs.items() if k not in ("broker_api_base", "broker_api_token")},
+            environment=x_ddp_environment)
+        record = new_session_run_record(run_id, body.jurisdiction_iso2, body.session_code, request)
+        await get_redis_store().set_legbot_session_run(run_id, record)
         background_tasks.add_task(
-            run_session_pipeline_in_background, run_id, body.jurisdiction_iso2, body.session_code, **run_kwargs)
+            run_session_pipeline_in_background, run_id, body.jurisdiction_iso2, body.session_code, record=record,
+            **run_kwargs)
         response.status_code = 202
         return {"status": "accepted", "run_id": run_id}
 

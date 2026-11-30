@@ -138,6 +138,7 @@ logger = structlog.get_logger()
 # run_legbot_pipeline on every call can't bound anything once two calls are in flight at the same time (e.g. two
 # jurisdictions' runs overlapping). SYNC-185: a fair, prioritised line, no longer a first-come asyncio.Semaphore.
 _legbot_line: LegBotLine | None = None
+_check_line: LegBotLine | None = None  # SYNC-209: the small line for the light phase of a bill
 
 # SYNC-79: a plain module-level int, incremented/decremented around the
 # line's own acquire/release in _process_bill_bounded below -- not an
@@ -289,6 +290,83 @@ def get_legbot_line() -> LegBotLine:
     return _legbot_line
 
 
+def get_check_line() -> LegBotLine:
+    """SYNC-209: the small line a bill stands in for its LIGHT phase (the coverage read, the freshness and version lookups, the
+    status reads), a few at once (`session_pipeline_check_concurrency`, 4) so the broker and api-v3 are not hit by thousands of
+    bills at the same time. The same class as the LegBot line, so polled bills still go first and runs still take turns; a
+    separate instance, so a bill that is only checked (already covered, or any bill of a dry run) never waits for a LegBot
+    slot. A bill takes a LegBot slot (`get_legbot_line`) only when it reaches model work, see `_BillSlot`. Do not add a third."""
+    global _check_line
+    if _check_line is None:
+        _check_line = LegBotLine(max(1, get_settings().session_pipeline_check_concurrency))
+    return _check_line
+
+
+class _RunStopped(Exception):
+    """SYNC-209: raised by `_BillSlot.hold` when the run stopped early (SYNC-196) while the bill waited for its LegBot slot."""
+
+
+class _BillSlot:
+    """SYNC-209: one bill's place in the two lines. `begin` takes a place in the check line; `hold` (called just before each real
+    LegBot call, after the bill's own skip decisions) gives that place back and takes a LegBot slot, once, kept until `release`
+    ends the bill. A bill that only needs checking, and every bill of a dry run, never calls `hold`. Before this the LegBot slot
+    was taken before the coverage check, so a long run of skips held the line against short jobs (SYNC-185 reading, 11-29)."""
+
+    def __init__(self, *, line: LegBotLine, check_line: LegBotLine, run_id: str, priority: int, label: str,
+                 breaker: _RunBreaker):
+        self._line, self._check_line = line, check_line
+        self._run_id, self._priority, self._label, self._breaker = run_id, priority, label, breaker
+        self._check_held = False
+        self._model_held = False
+        self._lock = asyncio.Lock()  # a bill's org-research task and its artifact loop can both reach `hold`
+
+    async def begin(self) -> None:
+        await self._check_line.acquire(self._run_id, self._priority)
+        self._check_held = True
+
+    async def hold(self) -> None:
+        global _session_pipeline_active_holders
+        async with self._lock:
+            if self._model_held:
+                return
+            # The check place goes back first: a bill waiting for LegBot (possibly for hours behind another run) must not hold
+            # a place the other bills' light reads need.
+            if self._check_held:
+                self._check_held = False
+                self._check_line.release()
+            await self._line.acquire(self._run_id, self._priority)
+            # SYNC-79: the holder count and its log lines are for the LegBot slot, as before; the flag and the counter change
+            # together (no await between them) so `release` gives back exactly what was taken.
+            self._model_held = True
+            _session_pipeline_active_holders += 1
+            logger.info(
+                "session_pipeline_semaphore_acquired",
+                run_id=self._run_id,
+                active_holders=_session_pipeline_active_holders,
+                configured_concurrency=get_settings().session_pipeline_concurrency,
+            )
+            activity.bill_started(self._run_id, self._label)  # "in flight" now means: holding a LegBot slot
+            if self._breaker.tripped:  # SYNC-196: the run stopped while this bill waited; its model work is not started
+                self.release()
+                raise _RunStopped()
+
+    def release(self) -> None:
+        global _session_pipeline_active_holders
+        if self._model_held:
+            self._model_held = False
+            _session_pipeline_active_holders -= 1
+            logger.info(
+                "session_pipeline_semaphore_releasing",
+                run_id=self._run_id,
+                active_holders=_session_pipeline_active_holders,
+                configured_concurrency=get_settings().session_pipeline_concurrency,
+            )
+            self._line.release()
+        if self._check_held:
+            self._check_held = False
+            self._check_line.release()
+
+
 # The recognized BillArtifact types this plan ships -- matches
 # bill_artifact_generation.py's own _ARTIFACT_TYPE_TO_QUESTION_TYPE keys
 # (8 types, including bill_topics -- SYNC-1) plus bill_changelog, which
@@ -387,6 +465,7 @@ async def _run_org_research(
     broker_api_base: str | None,
     broker_api_token: str | None,
     force: bool = False,
+    hold=None,
 ) -> dict:
     """One bill's organisation research, as a self-contained unit of work.
 
@@ -439,6 +518,8 @@ async def _run_org_research(
         out["org_research_skipped_reason"] = "no_current_version_resolved"
         return out
 
+    if hold is not None:
+        await hold()  # SYNC-209: the LegBot slot is taken only now, after the skip decisions above
     org_started = time.monotonic()
     try:
         await generate_and_store_bill_organization_positions(
@@ -646,6 +727,7 @@ async def _process_bill_inner(
     redo: dict | None = None,
     include_policy_statement: bool = False,
     force_org_research: bool = False,
+    bill_slot: _BillSlot | None = None,
 ) -> dict:
     gov_id = candidate["gov_id"]
     bill_openstates_id = candidate["bill_openstates_id"]
@@ -903,6 +985,12 @@ async def _process_bill_inner(
     # No new concurrency machinery: run_legbot_pipeline already runs bills
     # concurrently under a Semaphore, and this is one more await on the same
     # loop.
+    async def _hold() -> None:
+        """SYNC-209: take this bill's LegBot slot (once) right before real model work; no slot for a staff single-bill run
+        (`bill_slot` None: it goes straight through, as before)."""
+        if bill_slot is not None:
+            await bill_slot.hold()
+
     org_task: asyncio.Task | None = None
     if include_org_research:
         org_task = asyncio.create_task(_run_org_research(
@@ -916,6 +1004,7 @@ async def _process_bill_inner(
             broker_api_base=broker_api_base,
             broker_api_token=broker_api_token,
             force=force_org_research,
+            hold=_hold,
         ))
         # The wrapper owns cleanup, and it can only clean up a task it can
         # see -- this is the handoff.
@@ -938,6 +1027,7 @@ async def _process_bill_inner(
             )
             result["artifacts_failed"].append(artifact_type)
             return  # next artifact_type
+        await _hold()  # SYNC-209: a bill that gets here has model work; one that was skipped never did
         dispatch_started = time.monotonic()
         try:
             if artifact_type == "bill_changelog":
@@ -1072,6 +1162,7 @@ async def _process_bill_inner(
             elif dry_run:
                 result["concept_statements_dispatched"] = True
             else:
+                await _hold()  # SYNC-209
                 concept_started = time.monotonic()
                 try:
                     concept_result = await dispatch_and_store_concept_statements(
@@ -1105,6 +1196,8 @@ async def _process_bill_inner(
     # (policy_statement_failed) the way concept_statements_failed is, and nothing is recorded as "failed" -- the
     # statements simply have no match row, so the next run offers them again (which is also all retry_failed would do).
     if include_policy_statement:
+        if not dry_run:
+            await _hold()  # SYNC-209: a dry run reads the work list and writes nothing: no slot
         policy_started = time.monotonic()
         try:
             policy_result = await dispatch_and_store_policy_statements(
@@ -1506,41 +1599,22 @@ async def run_legbot_pipeline(
     # different jurisdiction's own scheduled batch, say) is in flight at
     # the same time.
     line = get_legbot_line()
+    check_line = get_check_line()  # SYNC-209
     breaker = _RunBreaker(get_settings().policy_statement_stop_after_failures if include_policy_statement else 0)
     polled = (await run_pause.light_read(_polled_bill_ids(jurisdiction_iso2, broker_api_base, broker_api_token))
               if candidates else set())  # SYNC-212: a broker read, so it waits for a resume too
 
     async def _process_bill_bounded(candidate: dict) -> dict:
-        global _session_pipeline_active_holders
         bill_label = str(candidate.get("gov_id") or candidate.get("bill_openstates_id") or "?")
         priority = PRIORITY_POLLED if candidate.get("bill_openstates_id") in polled else PRIORITY_OTHER
-        async with line.slot(run_id, priority):
-            activity.bill_started(run_id, bill_label)
-            # SYNC-79: log the real concurrent-holder count at the instant
-            # this bill is admitted -- the only way to tell, from logs
-            # alone, whether session_pipeline_concurrency=2 ever actually
-            # granted 2 bills' worth of work in flight at once, versus real
-            # concurrency silently staying at 1 for some other reason.
-            #
-            # active_holders is process-wide, the same as the semaphore
-            # itself (SYNC-72) -- it is NOT scoped to this run_id. Two
-            # overlapping jurisdiction runs sharing the one global budget
-            # can each log active_holders=2 while holding only 1 of those
-            # 2 slots themselves; that's expected, not a bug, and matches
-            # get_legbot_line()'s own docstring.
-            #
-            # Both the increment and the decrement live inside this single
-            # try/finally (started before the acquire log, not after it) so
-            # a failure in the log call itself can never leave the counter
-            # incremented forever with no matching decrement.
+        # SYNC-209: the bill's light phase (the coverage read and the other reads) stands in the small check line; a LegBot
+        # slot is taken inside `_process_bill_inner`, right before a real model call (`_BillSlot.hold`). A skipped bill and
+        # any bill of a dry run never take one. SYNC-79's holder count and log lines are kept, now around the LegBot slot.
+        bill_slot = _BillSlot(line=line, check_line=check_line, run_id=run_id, priority=priority, label=bill_label,
+                              breaker=breaker)
+        try:
+            await bill_slot.begin()
             try:
-                _session_pipeline_active_holders += 1
-                logger.info(
-                    "session_pipeline_semaphore_acquired",
-                    run_id=run_id,
-                    active_holders=_session_pipeline_active_holders,
-                    configured_concurrency=get_settings().session_pipeline_concurrency,
-                )
                 bill_result = await _process_or_skip(
                     breaker,
                     candidate,
@@ -1556,23 +1630,14 @@ async def run_legbot_pipeline(
                     broker_api_base=broker_api_base,
                     broker_api_token=broker_api_token,
                     requested_via=f"session run ({started_by})",
+                    bill_slot=bill_slot,
                 )
-            finally:
-                # Named "releasing", not "released" -- this still runs
-                # inside the semaphore's own `async with` block, before its
-                # __aexit__ actually frees the slot. No `await` separates
-                # this from that real release, so no other task can ever
-                # observe the gap, but the event name says what's true.
-                _session_pipeline_active_holders -= 1
-                logger.info(
-                    "session_pipeline_semaphore_releasing",
-                    run_id=run_id,
-                    active_holders=_session_pipeline_active_holders,
-                    configured_concurrency=get_settings().session_pipeline_concurrency,
-                )
-        # Outside the semaphore's `async with` -- release this bill's slot
-        # for the next queued one as soon as the real work finishes, rather
-        # than holding it through this log call too.
+            except _RunStopped:
+                bill_result = _not_started_result(candidate, breaker.reason)
+        finally:
+            # Gives back whatever the bill still holds (its LegBot slot, or its check place if it never reached model work).
+            # Synchronous, so nothing awaits between the release and the record below (SYNC-196).
+            bill_slot.release()
         logger.info("session_pipeline_bill_complete", run_id=run_id, **bill_result)
         activity.bill_finished(run_id, bill_label, _bill_outcome(bill_result))
         # SYNC-196: nothing here may `await` before the record. The slot was just released, so the next queued bill is already

@@ -2,7 +2,7 @@
 
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -144,3 +144,27 @@ async def resume_legbot_runs(token: str = Depends(api_key_auth)):
     from ddp_sync.services import run_pause
 
     return await run_pause.resume()
+
+
+@router.post("/session-runs/no-resume")
+async def set_no_resume(token: str = Depends(api_key_auth)):
+    """SYNC-211: ask the NEXT ddp-sync start-up not to resume any background LegBot session run (they are marked `lost`
+    instead) and to forget this request afterwards. Use it before a restart that is meant to STOP the runs (`ddp-sync
+    no-resume`); a restart without it brings every resumable run back. Expires by itself if no restart comes within 6 h."""
+    from ddp_sync.pipelines.scraper_triggered_legbot import NO_RESUME_TTL_SECONDS, set_no_resume_marker
+    from ddp_sync.services.redis_store import get_redis_store
+
+    if not await set_no_resume_marker(get_redis_store()):
+        raise HTTPException(status_code=503, detail="Redis did not take the marker; runs WOULD be resumed at a restart.")
+    return {"status": "set", "expires_in_seconds": NO_RESUME_TTL_SECONDS}
+
+
+@router.delete("/session-runs/no-resume")
+async def clear_no_resume(token: str = Depends(api_key_auth)):
+    """SYNC-211: withdraw the do-not-resume marker (`ddp-sync no-resume --clear`)."""
+    from ddp_sync.pipelines.scraper_triggered_legbot import clear_no_resume_marker
+    from ddp_sync.services.redis_store import get_redis_store
+
+    if not await clear_no_resume_marker(get_redis_store()):
+        raise HTTPException(status_code=503, detail="Redis did not answer; the marker may still be set.")
+    return {"status": "cleared"}

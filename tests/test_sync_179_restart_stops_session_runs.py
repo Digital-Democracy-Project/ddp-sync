@@ -74,7 +74,7 @@ def _saved(fake, run_id):
 @pytest.mark.asyncio
 async def test_the_previous_processes_runs_are_marked_stopped_and_their_locks_released(client):
     counts = await stl.stop_previous_process_session_runs()
-    assert counts == {"runs": 2, "locks": 2}
+    assert counts == {"runs": 2, "locks": 2, "resumed": 0}
     for run_id in ("legbot-session-us", "legbot-session-nc"):
         record = _saved(client, run_id)
         assert record["status"] == "lost" and record["error"] == stl.RESTART_STOPPED_ERROR
@@ -128,7 +128,7 @@ async def test_a_resend_for_the_same_state_is_accepted_at_once(client, monkeypat
 async def test_no_redis_and_a_redis_error_never_break_startup(monkeypatch):
     store = RedisStore()
     monkeypatch.setattr(rs_module, "_redis_store", store)
-    assert await stl.stop_previous_process_session_runs() == {"runs": 0, "locks": 0}
+    assert await stl.stop_previous_process_session_runs() == {"runs": 0, "locks": 0, "resumed": 0}
 
     class Broken(_Fake):
         async def scan_iter(self, match=None, count=None):
@@ -136,7 +136,7 @@ async def test_no_redis_and_a_redis_error_never_break_startup(monkeypatch):
             yield  # pragma: no cover
 
     store._client = Broken()
-    assert await stl.stop_previous_process_session_runs() == {"runs": 0, "locks": 0}
+    assert await stl.stop_previous_process_session_runs() == {"runs": 0, "locks": 0, "resumed": 0}
 
 
 @pytest.mark.asyncio

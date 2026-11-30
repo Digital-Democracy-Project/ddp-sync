@@ -84,6 +84,7 @@ import structlog
 
 from ddp_sync.config import get_settings
 from ddp_sync.services import run_pause
+from ddp_sync.slack_alerts import post_alert
 
 logger = structlog.get_logger()
 
@@ -376,11 +377,42 @@ SESSION_RUN_LOST_AFTER_SECONDS = 600
 SESSION_RUN_FINAL = ("completed", "partial", "failed", "lost")  # SYNC-196: "partial" = a policy_statement run that stopped early or had failed bills
 
 
-def new_session_run_record(run_id: str, jurisdiction_iso2: str, session_code: str) -> dict[str, Any]:
+# SYNC-211: the record also holds the REQUEST the run was started with, so a restart can start the same run again (below). It
+# holds what the caller asked for and which broker it meant ("dev" or "prod"), never a token or an address: the broker target
+# is looked up again from this host's settings when the run is resumed. A run that cannot be started again says why.
+SESSION_RUN_REQUEST_VERSION = 1
+RESUME_MAX_BILL_CANDIDATES = 2000  # a caller-supplied bill list is kept in the record (and rewritten at every heartbeat): bounded
+
+
+def session_run_request(*, artifact_types: list[str], include_org_research: bool, limit: int | None,
+                        include_concept_statements: bool, include_policy_statement: bool, retry_failed: bool, dry_run: bool,
+                        bill_candidates: list[dict] | None, require_trigger_enabled: bool,
+                        environment: str | None) -> dict[str, Any]:
+    """What a background run was asked to do, as saved in its record (SYNC-211). `resumable` is False, with the reason, for a
+    dry run (it writes nothing, so there is nothing to bring back) and for a bill list over RESUME_MAX_BILL_CANDIDATES."""
+    request: dict[str, Any] = {
+        "version": SESSION_RUN_REQUEST_VERSION, "artifact_types": list(artifact_types),
+        "include_org_research": include_org_research, "limit": limit,
+        "include_concept_statements": include_concept_statements, "include_policy_statement": include_policy_statement,
+        "retry_failed": retry_failed, "dry_run": dry_run, "bill_candidates": bill_candidates,
+        "require_trigger_enabled": require_trigger_enabled, "environment": environment,
+        "resumable": True, "not_resumable_because": None,
+    }
+    if dry_run:
+        request.update(resumable=False, not_resumable_because="a dry run is never resumed")
+    elif bill_candidates is not None and len(bill_candidates) > RESUME_MAX_BILL_CANDIDATES:
+        request.update(bill_candidates=None, resumable=False,
+                       not_resumable_because=f"bill list of {len(bill_candidates)} is over {RESUME_MAX_BILL_CANDIDATES}")
+    return request
+
+
+def new_session_run_record(run_id: str, jurisdiction_iso2: str, session_code: str,
+                           request: dict[str, Any] | None = None) -> dict[str, Any]:
     """The record of a background run that has been accepted and not started yet."""
     now = datetime.now(timezone.utc).isoformat()
     return {"run_id": run_id, "status": "queued", "jurisdiction_iso2": jurisdiction_iso2, "session_code": session_code,
-            "accepted_at": now, "updated_at": now, "finished_at": None, "error": None, "result": None}
+            "accepted_at": now, "updated_at": now, "finished_at": None, "error": None, "result": None,
+            "request": request, "resume_count": 0}
 
 
 def _summary(result: dict[str, Any]) -> dict[str, Any]:
@@ -389,15 +421,18 @@ def _summary(result: dict[str, Any]) -> dict[str, Any]:
 
 
 async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str, session_code: str,
-                                             **kwargs: Any) -> None:
+                                             *, record: dict[str, Any] | None = None, **kwargs: Any) -> None:
     """Run `trigger_scraper_session_pipeline(jurisdiction_iso2, session_code, **kwargs)` for a 202 caller, keeping its
     record in Redis: `running` (with `updated_at` renewed every SESSION_RUN_HEARTBEAT_SECONDS), then `completed`, or
     `failed` with the wrapper's `error` (trigger_disabled, legbot_replica_off, already_running, redis_unavailable, invalid_request,
-    pipeline_error). Never raises."""
+    pipeline_error). Never raises.
+
+    `record` (SYNC-211): the record the caller (the route) or a resume already wrote, passed in so the run keeps its saved
+    request, `accepted_at` and `resume_count`; without it a fresh record is made, as before."""
     from ddp_sync.services.redis_store import get_redis_store
 
     store = get_redis_store()
-    record = new_session_run_record(run_id, jurisdiction_iso2, session_code)
+    record = dict(record) if record else new_session_run_record(run_id, jurisdiction_iso2, session_code)
 
     async def save() -> None:
         record["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -458,12 +493,123 @@ def session_run_as_read(record: dict[str, Any], now: datetime | None = None) -> 
 
 RESTART_STOPPED_ERROR = "stopped by a restart: ddp-sync restarted during the run"
 
+# SYNC-211: a run whose request is saved in its record is started AGAIN at start-up instead of being marked `lost`. The same run
+# id is kept, on purpose: the record, `ddp-sync status`, EC2's poller (`_wait_for_mac_run`, which polls GET by that id and only
+# stops on a final status) and whoever started the run all keep following one run; the per-session lock is taken again by the
+# normal path (this function has just deleted the old one). Nothing is restored from memory: the broker is the progress record
+# (the coverage check skips covered artifacts, the policy_statement work list offers only statements with no match row), so a
+# run started again works only what is left. The one or two bills in flight at the restart are abandoned and done again.
+NO_RESUME_KEY = "ddp:legbot_session:no_resume"
+NO_RESUME_TTL_SECONDS = 6 * 3600  # set before a restart meant to stop the runs; forgotten if no restart comes within 6 h
+_RESUMED_RUN_TASKS: set[asyncio.Task] = set()  # strong references: the loop only holds tasks weakly
+
+
+async def set_no_resume_marker(redis_store) -> bool:
+    """Ask the NEXT start-up not to resume any session run (it marks them `lost`, as SYNC-179 did) and to forget the request
+    afterwards (read once). For a restart that is meant to stop a runaway run. True if it was saved."""
+    client = redis_store._client
+    if client is None:
+        return False
+    try:
+        await client.set(NO_RESUME_KEY, datetime.now(timezone.utc).isoformat(), ex=NO_RESUME_TTL_SECONDS)
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error("legbot_session_no_resume_marker_failed", error=str(e))
+        return False
+
+
+async def clear_no_resume_marker(redis_store) -> bool:
+    """Withdraw the marker (the operator changed their mind). True if Redis answered."""
+    client = redis_store._client
+    if client is None:
+        return False
+    try:
+        await client.delete(NO_RESUME_KEY)
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error("legbot_session_no_resume_marker_clear_failed", error=str(e))
+        return False
+
+
+async def _read_no_resume_marker(client) -> bool:
+    """Is the do-not-resume marker set? If Redis cannot be read the answer is True (do not resume): a run must never be brought
+    back against the operator's wish just because the wish could not be read. It is deleted only AFTER the start-up scan has
+    gone through every record (`_consume_no_resume_marker`), so a failure part-way leaves it for the next start-up."""
+    try:
+        return bool(await client.get(NO_RESUME_KEY))
+    except Exception as e:  # noqa: BLE001
+        logger.error("legbot_session_no_resume_marker_unreadable", error=str(e))
+        return True
+
+
+async def _consume_no_resume_marker(client) -> None:
+    """Forget the marker: it holds for one start-up only. A failure to delete it is logged; it then expires on its own."""
+    try:
+        await client.delete(NO_RESUME_KEY)
+    except Exception as e:  # noqa: BLE001
+        logger.error("legbot_session_no_resume_marker_not_cleared", error=str(e))
+
+
+def _resume_kwargs(request: dict[str, Any]) -> dict[str, Any]:
+    """`trigger_scraper_session_pipeline` kwargs rebuilt from a saved request. The broker target is looked up again from this
+    host's settings by the saved environment label (the route's own rule); nothing secret was ever saved."""
+    from ddp_sync.api.routes.triggers import _resolve_batch_broker_target
+
+    base, token = _resolve_batch_broker_target(request.get("environment"))
+    return dict(
+        artifact_types=request["artifact_types"], include_org_research=request["include_org_research"],
+        limit=request["limit"], include_concept_statements=request["include_concept_statements"],
+        include_policy_statement=request["include_policy_statement"], retry_failed=request["retry_failed"],
+        dry_run=False, broker_api_base=base, broker_api_token=token, bill_candidates=request["bill_candidates"],
+        require_trigger_enabled=request["require_trigger_enabled"],
+    )
+
+
+def _resume_refusal(record: dict[str, Any], cap: int, marker: bool) -> str | None:
+    """Why this run is not resumed, or None if it is. A record with no saved request (written before SYNC-211) is simply
+    `lost` as before, with no reason attached."""
+    request = record.get("request")
+    if not isinstance(request, dict) or request.get("version") != SESSION_RUN_REQUEST_VERSION:
+        return "no_saved_request"
+    if marker:
+        return "do_not_resume_marker"
+    if cap <= 0:
+        return "resuming_is_off"
+    if not request.get("resumable", False) or request.get("dry_run"):
+        return request.get("not_resumable_because") or "not_resumable"
+    if not (record.get("jurisdiction_iso2") and record.get("session_code")):
+        return "incomplete_record"  # one record's bad field must not stop the scan or the start of the other runs
+    try:
+        resumed_before = int(record.get("resume_count") or 0)
+    except (TypeError, ValueError):
+        return "resume_count_unreadable"
+    if resumed_before >= cap:
+        return "resume_cap_reached"
+    return None
+
+
+async def _alert_resume_cap(record: dict[str, Any], cap: int) -> None:
+    """One alert for a run that has been resumed `cap` times and was taken down again (the dedupe key is the run). Off the
+    event loop (`post_alert` blocks); never fails start-up."""
+    run_id = record.get("run_id")
+    text = (f"The LegBot session run {run_id} ({record.get('jurisdiction_iso2')} {record.get('session_code')}) was resumed "
+            f"{cap} time(s) after ddp-sync restarts and ddp-sync restarted again, so it is NOT resumed any more and is "
+            f"marked lost. Bills that finished are kept; send the same request again when it is safe.")
+    try:
+        await asyncio.to_thread(post_alert, text, source="legbot_session.resume_cap",
+                                dedupe_key=f"legbot_session_resume_cap:{run_id}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("legbot_session_resume_cap_alert_failed", run_id=run_id, error=str(exc))
+
 
 async def stop_previous_process_session_runs() -> dict[str, int]:
-    """Delete every per-session LegBot lock, then mark every background session-run record whose status is exactly `queued`
-    or `running` as `lost` (error RESTART_STOPPED_ERROR, finished now); any other status is left alone. Returns
-    {"runs": n, "locks": n}. The locks go first, each step on its own: they are what refuses a resend, and a Redis error in
-    one step must not skip the other. Never raises: start-up must not fail on it.
+    """Delete every per-session LegBot lock, then deal with every background session-run record whose status is exactly `queued`
+    or `running`: START IT AGAIN from its saved request (SYNC-211: same run id, `resume_count` + 1, `resumed_at` now, status
+    `running`), or mark it `lost` (error RESTART_STOPPED_ERROR, finished now; plus `resume_refused` when there was a reason: the
+    do-not-resume marker, resuming off, a dry run, a bill list too long, the cap reached, the broker target not configured).
+    A record with no saved request, and any other status, behaves as under SYNC-179. Returns
+    {"runs": lost, "locks": n, "resumed": n}. The locks go first, each step on its own: they are what refuses a resend, and a
+    Redis error in one step must not skip the other. Never raises: start-up must not fail on it.
 
     Safe because no run of the previous process can still be alive: ddp-sync is one uvicorn process per host bound to its port
     (a second cannot start while the first holds it, and launchd's `kickstart -k` / systemd stop the old one first), and this
@@ -472,7 +618,7 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
 
     store = get_redis_store()
     client = store._client
-    counts = {"runs": 0, "locks": 0}
+    counts = {"runs": 0, "locks": 0, "resumed": 0}
     if client is None:
         return counts
     try:
@@ -482,7 +628,11 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
         counts["locks"] = len(locks)
     except Exception as e:  # noqa: BLE001 -- startup must not fail on this
         logger.error("legbot_session_locks_startup_release_failed", error=str(e))
+    to_start: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    capped: list[dict[str, Any]] = []
     try:
+        cap = get_settings().legbot_session_resume_max
+        marker = await _read_no_resume_marker(client)
         now = datetime.now(timezone.utc).isoformat()
         async for key in client.scan_iter(match=f"{RedisStore.LEGBOT_SESSION_RUN_PREFIX}*", count=1000):
             raw = await client.get(key)
@@ -493,11 +643,54 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
             if record.get("status") not in ("queued", "running"):
                 continue
             key_text = key.decode() if isinstance(key, bytes) else str(key)
+            run_id = record.get("run_id") or key_text.removeprefix(RedisStore.LEGBOT_SESSION_RUN_PREFIX)
+            refusal = _resume_refusal(record, cap, marker)
+            kwargs: dict[str, Any] = {}
+            if refusal is None:
+                try:
+                    kwargs = _resume_kwargs(record["request"])
+                except Exception as e:  # noqa: BLE001 -- e.g. the prod broker target is not configured on this host
+                    refusal = f"cannot_resume: {getattr(e, 'detail', None) or e}"[:200]
+            if refusal is None:
+                record.update(status="running", resume_count=int(record.get("resume_count") or 0) + 1, resumed_at=now,
+                              updated_at=now, finished_at=None, error=None, result=None)
+                await store.set_legbot_session_run(run_id, record)
+                to_start.append((run_id, record, kwargs))
+                counts["resumed"] += 1
+                continue
             record.update(status="lost", error=RESTART_STOPPED_ERROR, finished_at=now, updated_at=now)
-            await store.set_legbot_session_run(
-                record.get("run_id") or key_text.removeprefix(RedisStore.LEGBOT_SESSION_RUN_PREFIX), record)
+            if refusal != "no_saved_request":
+                record["resume_refused"] = refusal
+            if refusal == "resume_cap_reached":
+                capped.append(record)
+            await store.set_legbot_session_run(run_id, record)
             counts["runs"] += 1
+        if marker:
+            await _consume_no_resume_marker(client)  # only after every record was dealt with: a failure above keeps it
     except Exception as e:  # noqa: BLE001 -- startup must not fail on this
         logger.error("legbot_session_runs_startup_cleanup_failed", error=str(e))
+    for run_id, record, kwargs in to_start:
+        coro = None
+        try:
+            coro = run_session_pipeline_in_background(
+                run_id, record["jurisdiction_iso2"], record["session_code"], record=record, **kwargs)
+            task = asyncio.create_task(coro)
+        except Exception as e:  # noqa: BLE001 -- start-up never raises; the record must not keep saying `running` with no run
+            if coro is not None:
+                coro.close()
+            logger.error("legbot_session_run_resume_failed", run_id=run_id, error=str(e))
+            failed_at = datetime.now(timezone.utc).isoformat()
+            record.update(status="lost", error=RESTART_STOPPED_ERROR, finished_at=failed_at, updated_at=failed_at,
+                          resume_refused=f"cannot_start: {e}"[:200])
+            await store.set_legbot_session_run(run_id, record)
+            counts["resumed"] -= 1
+            counts["runs"] += 1
+            continue
+        _RESUMED_RUN_TASKS.add(task)
+        task.add_done_callback(_RESUMED_RUN_TASKS.discard)
+        logger.info("legbot_session_run_resumed", run_id=run_id, jurisdiction_iso2=record["jurisdiction_iso2"],
+                    session_code=record["session_code"], resume_count=record["resume_count"])
+    for record in capped:
+        await _alert_resume_cap(record, get_settings().legbot_session_resume_max)
     logger.info("legbot_session_runs_stopped_at_startup", **counts)
     return counts
