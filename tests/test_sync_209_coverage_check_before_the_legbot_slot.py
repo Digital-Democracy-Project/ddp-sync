@@ -300,3 +300,153 @@ async def test_the_status_register_counts_skips_and_lists_only_bills_holding_a_s
         await _run("fl")
     assert started == []  # nothing was "in flight": no bill had model work
     assert sorted(finished) == [(f"HB {i}", "skipped") for i in range(4)]  # every bill still counted, as skipped
+
+
+# --- every model-work site takes the slot, once, right before its model call ---------------------------------------------------
+# Review Tickets (11-29, comment 25160): the tests above only drove the artifact path. Three more sites (org research, concept
+# statements, policy_statement) take the slot too, and removing any of them left every test green. These pin them, on the REAL
+# lines: only the model calls and the broker reads are faked, and each fake records what the lines looked like when it ran.
+
+
+class ModelWorld(World):
+    """`World` plus the other three model-work sites, all faked. Each fake model call records the state of both real lines at the
+    moment it runs, so a test fails when the hold is missing, taken before the skip checks, or taken twice."""
+
+    def __init__(self, *, concept_statuses=(), org_has_rows=False, call_delay=0.01, **kwargs):
+        super().__init__(**kwargs)
+        self.concept_statuses = list(concept_statuses)
+        self.org_has_rows = org_has_rows
+        self.call_delay = call_delay
+        self.calls: list[dict] = []  # one entry per model call, in the order they ran
+        self.policy_dry_run_flags: list[bool] = []
+        self.in_model = 0
+        self.max_in_model = 0
+
+    async def _model_call(self, site):
+        self.calls.append({"site": site, "legbot_free": spr.get_legbot_line()._free,
+                           "check_free": spr.get_check_line()._free, "holders": spr._session_pipeline_active_holders})
+        self.in_model += 1
+        self.max_in_model = max(self.max_in_model, self.in_model)
+        await asyncio.sleep(self.call_delay)
+        self.in_model -= 1
+
+    async def generate(self, **kwargs):
+        await self._model_call("artifact")
+        return await super().generate(**kwargs)
+
+    async def concept_status(self, **kwargs):
+        return list(self.concept_statuses)
+
+    async def concept(self, **kwargs):
+        await self._model_call("concept")
+        return {"id": 1}
+
+    async def policy(self, **kwargs):
+        self.policy_dry_run_flags.append(kwargs["dry_run"])
+        await self._model_call("policy")
+        return {"skipped_reason": None, "statements": 3}
+
+    async def org_status(self, **kwargs):
+        return {"has_rows": self.org_has_rows}
+
+    async def org(self, **kwargs):
+        await self._model_call("org")
+        return {}
+
+    def __enter__(self):
+        super().__enter__()
+        extra = [
+            patch(f"{_RUNNER}.get_concept_statement_statuses", new=self.concept_status),
+            patch(f"{_RUNNER}.dispatch_and_store_concept_statements", new=self.concept),
+            patch(f"{_RUNNER}.dispatch_and_store_policy_statements", new=self.policy),
+            patch(f"{_RUNNER}.get_bill_organization_positions_status", new=self.org_status),
+            patch(f"{_RUNNER}.generate_and_store_bill_organization_positions", new=self.org),
+        ]
+        for p in extra:
+            p.start()
+        self._patches += extra  # World.__exit__ stops every patch in this list
+        return self
+
+
+_SITE_OPTIONS = {"policy": {"policy": True}, "concept": {"concept": True}, "org": {"org": True}}
+
+
+async def _drive(world, *, dry_run=False, artifacts=("bill_summary",), org=False, concept=False, policy=False):
+    """One run of state FL under 2 LegBot slots and 4 check places. The timeout turns a hold that never returns into a failure."""
+    with world, patch(f"{_RUNNER}.get_settings", return_value=_settings(slots=2, checks=4)), patch(f"{_RUNNER}.logger") as log:
+        result = await asyncio.wait_for(
+            run_legbot_pipeline("fl", "2026", list(artifacts), org, None, include_concept_statements=concept,
+                                include_policy_statement=policy, retry_failed=False, dry_run=dry_run),
+            timeout=10)
+    return result, log
+
+
+def _lines_whole():
+    return (spr._session_pipeline_active_holders, spr.get_legbot_line()._free, spr.get_check_line()._free)
+
+
+@pytest.mark.parametrize("site", ["policy", "concept", "org"])
+@pytest.mark.asyncio
+async def test_each_model_work_site_takes_one_legbot_slot_per_bill_and_never_more_than_the_slots_run_at_once(site):
+    """Six bills whose artifacts are all covered, so the ONLY model work is this site. With 2 slots and 4 check places, no slot
+    taken means up to 4 model calls at once; the slot is what holds it at 2."""
+    world = ModelWorld(covered_prefixes=("HB",), candidates_by_state={"FL": _candidates("HB", 6)}, call_delay=0.02)
+    result, log = await _drive(world, **_SITE_OPTIONS[site])
+    assert [c["site"] for c in world.calls] == [site] * 6  # the site ran for every bill, and nothing else did
+    assert len(_holder_logs(log)) == 6  # one LegBot slot per working bill (SYNC-79's log event kept)
+    assert world.max_in_model == 2  # the LegBot slots (2), not the check line (4)
+    assert _lines_whole() == (0, 2, 4)
+
+
+@pytest.mark.parametrize("site", ["policy", "concept", "org"])
+@pytest.mark.asyncio
+async def test_when_the_model_call_runs_the_bill_holds_one_slot_and_has_given_its_check_place_back(site):
+    world = ModelWorld(covered_prefixes=("HB",), candidates_by_state={"FL": _candidates("HB", 1)})
+    await _drive(world, **_SITE_OPTIONS[site])
+    assert world.calls == [{"site": site, "legbot_free": 1, "check_free": 4, "holders": 1}]
+    assert _lines_whole() == (0, 2, 4)
+
+
+@pytest.mark.parametrize("site", ["policy", "concept", "org"])
+@pytest.mark.asyncio
+async def test_a_dry_run_takes_no_legbot_slot_at_any_model_work_site(site):
+    world = ModelWorld(covered_prefixes=("HB",), candidates_by_state={"FL": _candidates("HB", 3)})
+    result, log = await _drive(world, dry_run=True, **_SITE_OPTIONS[site])
+    assert _holder_logs(log) == []
+    if site == "policy":
+        # a policy_statement dry run still reads the work list (the dispatcher is called with dry_run) but holds nothing
+        assert world.policy_dry_run_flags == [True] * 3
+        assert [(c["legbot_free"], c["holders"]) for c in world.calls] == [(2, 0)] * 3
+    else:
+        assert world.calls == []  # a concept or org dry run makes no model call at all
+    assert _lines_whole() == (0, 2, 4)
+
+
+@pytest.mark.parametrize(
+    "world_kwargs,options",
+    [
+        ({"concept_statuses": ["published"]}, {"concept": True}),
+        ({"concept_statuses": ["pending"]}, {"concept": True}),
+        ({"org_has_rows": True}, {"org": True}),
+    ],
+    ids=["concept-already-published", "concept-already-pending", "org-already-researched"],
+)
+@pytest.mark.asyncio
+async def test_a_bill_whose_model_work_is_skipped_takes_no_slot(world_kwargs, options):
+    """The slot comes after the skip decision, not before it."""
+    world = ModelWorld(covered_prefixes=("HB",), candidates_by_state={"FL": _candidates("HB", 3)}, **world_kwargs)
+    result, log = await _drive(world, **options)
+    assert world.calls == []
+    assert _holder_logs(log) == []
+    assert _lines_whole() == (0, 2, 4)
+
+
+@pytest.mark.asyncio
+async def test_a_bill_with_work_at_every_site_takes_one_slot_in_total():
+    """Artifact, org research, concept statements and policy_statement for one bill: the slot is taken once and kept to the end."""
+    world = ModelWorld(candidates_by_state={"FL": _candidates("HB", 1)})  # nothing covered: the artifact is dispatched too
+    result, log = await _drive(world, org=True, concept=True, policy=True)
+    assert sorted(c["site"] for c in world.calls) == ["artifact", "concept", "org", "policy"]
+    assert len(_holder_logs(log)) == 1
+    assert all(c["holders"] == 1 and c["legbot_free"] == 1 and c["check_free"] == 4 for c in world.calls)
+    assert _lines_whole() == (0, 2, 4)
