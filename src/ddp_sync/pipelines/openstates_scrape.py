@@ -1550,11 +1550,29 @@ async def _check_sustained_blocking(
         # which should_alert_quiet skips rather than counting as a zero.
         if result["success"]:
             key = scrape_key_for(result.get("jurisdiction", jurisdiction))
-            counts = read_filing_counts(openstates_root, key)
+            if result.get("load_on_fargate"):
+                # SYNC-213: a Fargate load writes no `.imported` marker; the cloud scrape read the figures from the
+                # tasks' own logs and put them on the result. Never the marker for this run: a state that moved to the
+                # Fargate load may still have an older EC2-path run's marker, which is not a measurement of this one.
+                counts = result.get("filing_figures")
+            else:
+                counts = read_filing_counts(openstates_root, key)
             if counts is not None:
                 record["bills_new"] = counts["bills_new"]
                 record["bills_updated"] = counts["bills_updated"]
-                record["scrape_mode"] = counts["mode"]
+                if "bills_noop" in counts:
+                    record["bills_noop"] = counts["bills_noop"]
+                if counts.get("mode"):  # a Fargate run whose collection record could not be read has counts, no mode
+                    record["scrape_mode"] = counts["mode"]
+            elif result.get("load_on_fargate"):
+                # A real mismatch, and the only case a Fargate load warns: the load succeeded and its log gave no
+                # `bill:` line (or could not be read). Says why, so an operator can read the load task's log by hand.
+                logger.warning(
+                    "openstates_scrape: no usable filing figures for a successful Fargate load — "
+                    + str(result.get("filing_figures_unreadable") or "the load's figures were not read"),
+                    jurisdiction=jurisdiction,
+                    scrape_key=key,
+                )
             else:
                 # A run that SUCCEEDED and still has no usable marker is the one case worth
                 # saying out loud. Before the producing half of OPEN-139 ships this is expected

@@ -103,6 +103,24 @@ def _no_polled_bill_lookup(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_cloudwatch_logs(monkeypatch):
+    """SYNC-213: a successful Fargate load now reads the load and collection tasks' logs for the run's filing figures, so a
+    test that runs one without injecting a logs client would build a real boto3 CloudWatch Logs client and, on a machine with
+    AWS credentials, read a real log group. Building one fails here, which the code already treats as an unreadable log
+    (`_logs_client` -> `_UnreadableLogs`). A test that patches `boto3.client` itself still wins."""
+    import boto3
+
+    real_client = boto3.client
+
+    def _guarded(service_name, *args, **kwargs):
+        if service_name == "logs":
+            raise RuntimeError("tests never build a real CloudWatch Logs client (SYNC-213)")
+        return real_client(service_name, *args, **kwargs)
+
+    monkeypatch.setattr(boto3, "client", _guarded)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_inflight_redis(monkeypatch):
     """SYNC-192: a Fargate archive now writes its in-flight record, so a test that runs one without faking the store would
     reach the developer's real Redis (localhost:6379 is up on the Mac) and leave records a ddp-sync restart would try to

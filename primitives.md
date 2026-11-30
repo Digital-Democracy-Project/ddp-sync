@@ -519,6 +519,23 @@ task definition carries the RDS secret) stops passing `DATABASE_URL` to the load
 set rather than falling back. The backfill launchers (`openstates_backfill`, `vote_person_backfill`) still run on
 `ddp-scrapers` with a passed `DATABASE_URL`, unchanged.
 
+**Filing figures of a Fargate load (SYNC-213, `cloud_scrape_trigger._read_fargate_filing_figures`).** The `.imported`
+marker `read_filing_counts` reads (OPEN-139) is written by `run-scrape.sh` / `import-summary.sh`, so a Fargate load never
+leaves one. After a SUCCESSFUL Fargate load, `_finish_after_launch` reads the figures from the tasks' own CloudWatch logs
+through `openstates_backfill._fetch_task_output` (the one best-effort log reader; no second one): the counts from the
+LOAD task's `bill: N new N updated N noop` line (`parse_load_counts`: the same anchored line `import-summary.sh` reads;
+`cloud_loader.py`'s own completion record carries no counts, on purpose) and the mode (`full` / `incremental`) from the
+COLLECTION task's `status: ok` completion record (`parse_collection_mode`). They go on the run's result as
+`filing_figures` (the shape `read_filing_counts` returns; `mode` is None when the collection's record could not be read),
+or `filing_figures_unreadable` (a reason) when they could not be told, next to `load_on_fargate: true`.
+`_check_sustained_blocking` records them in the history record like the marker's, and for a `load_on_fargate` result
+**never falls back to the marker**: a state that moved to the Fargate load can still have an older EC2-path run's marker
+on the host, which is not a measurement of this run. Its "no usable filing figures" warning now fires for a Fargate load
+only when the load succeeded and its log gave no `bill:` line (or could not be read), and says why. A replayed load
+(`bill: 0 new 0 updated 335 noop`) records 0 new, a measurement; a missing line is "not measured", never a zero. The log
+line shapes were taken from `import-summary.sh` and the prod agent's Wyoming canary note (4db5fec); they have not been read
+from a live CloudWatch stream by this code. Do not add a second reader of the task logs or a marker written from here.
+
 ## A running archive survives a ddp-sync restart (`openstates_archive`, `inflight_fargate_jobs`, SYNC-192)
 
 The Fargate archive's task is in the **same** Redis in-flight hash as the scrape and load (`ddp:inflight_fargate_jobs`; **do
