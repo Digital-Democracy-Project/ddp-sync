@@ -233,10 +233,45 @@ def _fargate_config(config: dict | None, jurisdiction: str | None = None) -> dic
         root = _get_root(config)
         # A copy: the caller's config dict is shared across jurisdictions and must not change.
         cfg = {**cfg, "load_on_fargate": state_loads_on_fargate(jurisdiction, root)}
+        family = state_task_family(jurisdiction, root)
+        if family is not None:
+            if _family_name(family) == _family_name(cfg.get("task_definition_db")):
+                raise ValueError(  # noqa: TRY004 -- see the note above: config problems are ValueErrors
+                    f"scrape.task_family {family!r} is the database task definition; a collection task never runs on it"
+                )
+            cfg["task_definition"] = family  # SYNC-217: this state's collection runs on its own task family
         own = state_max_wait_s(jurisdiction, root)
         if own is not None:
             cfg["max_wait_seconds"] = own
     return cfg
+
+
+def _family_name(task_definition) -> str | None:
+    """The family of a task-definition reference: `family`, `family:revision` or a task-definition ARN (any form the
+    config may use), so the database family is recognised under every spelling."""
+    if not isinstance(task_definition, str) or not task_definition:
+        return None
+    return task_definition.rsplit("/", 1)[-1].split(":", 1)[0]
+
+
+_TASK_FAMILY = re.compile(r"[A-Za-z0-9_-]{1,255}(:[0-9]{1,6})?")
+
+
+def state_task_family(jurisdiction: str, root: str) -> str | None:
+    """SYNC-217: the manifest's `scrape.task_family` for one state, or None (the shared `cloud_path.fargate.
+    task_definition`, byte for byte today's behaviour). A generic pass-through: ddp-sync names no family and no state;
+    the manifest names the ECS task-definition family (or `family:revision`) its collection runs on, and the same
+    manifest value is read by the image build (OPEN-1131). Raises ValueError for anything that is not such a name (a
+    number, an empty string, a name with a path or a space), which `_fargate_config`'s caller reports as a config error
+    before any AWS call. An unknown family fails at ECS's own `run_task` (nothing starts)."""
+    from ddp_sync.services.jurisdiction_enrollment import manifest_value
+
+    value = manifest_value(jurisdiction, ("scrape", "task_family"), root, optional=True)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _TASK_FAMILY.fullmatch(value):
+        raise ValueError(f"scrape.task_family must be an ECS task-definition family name, got {value!r}")
+    return value
 
 
 def state_loads_on_fargate(jurisdiction: str, root: str) -> bool:
