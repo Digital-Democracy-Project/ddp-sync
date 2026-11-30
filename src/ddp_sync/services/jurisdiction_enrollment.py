@@ -166,15 +166,16 @@ def manifest_codes(feature: str, root: str) -> list[str] | None:
     return sorted("usa" if (uses_usa and c == "us") else c for c in codes)
 
 
-def manifest_value(code: str, path: tuple[str, ...], root: str):
+def manifest_value(code: str, path: tuple[str, ...], root: str, *, optional: bool = False):
     """One per-state value from the manifest (e.g. ("scrape", "fargate_max_wait_s")), or None when the manifest, the
-    state or the field is missing (logged once). `usa` is read as `us`."""
+    state or the field is missing (logged once, unless `optional`: a field most states never carry, SYNC-217's
+    `scrape.task_family`, is not "unusable" when it is absent). `usa` is read as `us`."""
     manifest = load_manifest(root)
     key = "us" if str(code).strip().lower() == "usa" else str(code).strip().lower()
     value = (manifest or {}).get(key)
     for part in path:
         if not isinstance(value, dict) or part not in value:
-            if manifest is not None and key in manifest:
+            if manifest is not None and key in manifest and not optional:
                 _log_once(("value", root, path), "jurisdiction_manifest_unusable", field=".".join(path),
                           error="missing field (SYNC-157)")
             return None

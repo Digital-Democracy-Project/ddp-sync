@@ -8,6 +8,8 @@ Do not add behaviour that varies by state here (code, per-state table, manifest 
 
 Why and where it lives instead: [PLAN-state-specific-handling.md](https://github.com/Digital-Democracy-Project/ddp-infra/blob/main/PLAN-state-specific-handling.md) (ddp-infra); the same rule is the BINDING note in `primitives.md`.
 
+**Named exception (Ramon, 2026-11-30, /ask-me on SYNC-217, "In the state list"): ONE generic manifest value, `scrape.task_family`.** It names the ECS task-definition family a state's *collection* task runs on; the image build / ETL (OPEN-1131) and ddp-sync's collection launcher both read it, and ddp-sync passes it through as the task definition. ddp-sync names no state and no family (a state with no value gets the shared `cloud_path.fargate.task_definition`, byte for byte as before); load, archive and the backfills stay on their own definitions. Closest precedent: `scrape.load_on_fargate`. This is the only exception: it does not open the door to any other per-state manifest key read here (`tests/test_sync_157_no_state_lists.py` still applies). See primitives.md, "A state's own collection task family (SYNC-217)".
+
 ## ⚠️ WEBFLOW IS BEING DEPRECATED SOON ⚠️
 
 **DO NOT design, build, or extend any new mechanism around Webflow** (the CMS sync
