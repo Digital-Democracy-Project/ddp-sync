@@ -490,6 +490,13 @@ class SyncSettings:
     # contention -- both remain open, tracked on AGENTS-37.
     session_pipeline_concurrency: int = 1
 
+    # SYNC-209: how many bills of ALL runs together may be in their light phase at once: the coverage reads, the freshness and
+    # version lookups, the status reads. Only a bill that then has real model work takes a LegBot slot
+    # (`session_pipeline_concurrency`), so a bill that is already covered, and every bill of a dry run, never waits for one.
+    # Small on purpose: this is what keeps the broker and api-v3 from being hit by thousands of bills at once. 4 means about
+    # 4 bills' reads at a time (each bill is a handful of GETs); raise it only if a long mostly-skipping run is too slow.
+    session_pipeline_check_concurrency: int = 4
+
     # OPEN-275: independent enable flag for the pre-dispatch replica-freshness check
     # (services/replica_freshness.py, ddp-infra PLAN-rds-local-postgres-replication.md §5/§7.7).
     # Defaults to disabled: this check requires a live RDS logical-replication subscription and a
@@ -867,6 +874,7 @@ def _load_from_env() -> dict:
             else "off"
         ),
         "session_pipeline_concurrency": int(os.getenv("SESSION_PIPELINE_CONCURRENCY", "1")),
+        "session_pipeline_check_concurrency": int(os.getenv("SESSION_PIPELINE_CHECK_CONCURRENCY", "4")),
         "replica_freshness_check_enabled": (
             os.getenv("REPLICA_FRESHNESS_CHECK_ENABLED", "false").lower() == "true"
         ),

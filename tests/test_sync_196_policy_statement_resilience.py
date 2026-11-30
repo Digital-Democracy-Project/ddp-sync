@@ -117,6 +117,7 @@ def run_policy(monkeypatch, legbot_stand_in_manifest):
     """run(replies, n=bills, **kw): bills go one at a time; `replies` are the policy step's answers in order (a dict, or an
     exception to raise). Returns (summary, step mock, alert mock)."""
     spr._legbot_line = None
+    spr._check_line = None
     step = AsyncMock()
     alerts = []
     monkeypatch.setattr(spr, "dispatch_and_store_policy_statements", step)
@@ -127,13 +128,15 @@ def run_policy(monkeypatch, legbot_stand_in_manifest):
     monkeypatch.setattr(spr, "list_current_session_bill_candidates", AsyncMock(side_effect=AssertionError("no scan")))
     state = {"stop_after": 3, "concurrency": 1}
     monkeypatch.setattr(spr, "get_settings", lambda: SimpleNamespace(
-        session_pipeline_concurrency=state["concurrency"], replica_freshness_check_enabled=False,
+        session_pipeline_concurrency=state["concurrency"], session_pipeline_check_concurrency=state["concurrency"],
+        replica_freshness_check_enabled=False,
         policy_statement_stop_after_failures=state["stop_after"]))
 
     async def run(replies, n=None, stop_after=3, concurrency=1, **kw):
         """`replies` is a list of answers in order, or an async function (then `n` bills is required)."""
         state["stop_after"], state["concurrency"] = stop_after, concurrency
         spr._legbot_line = None  # the line is process-wide: rebuilt so it takes this run's concurrency
+        spr._check_line = None
         step.side_effect = replies if callable(replies) else list(replies)
         summary = await run_legbot_pipeline("fl", "2026F", [], False, 10, include_concept_statements=False, retry_failed=False,
                                             bill_candidates=_cands(n or len(replies)), include_policy_statement=True, **kw)

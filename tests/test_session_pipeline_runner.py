@@ -40,9 +40,11 @@ def _reset_session_pipeline_semaphore():
     teardown ordering relative to other fixtures ever changes.
     """
     session_pipeline_runner._legbot_line = None
+    session_pipeline_runner._check_line = None
     session_pipeline_runner._session_pipeline_active_holders = 0
     yield
     session_pipeline_runner._legbot_line = None
+    session_pipeline_runner._check_line = None
     session_pipeline_runner._session_pipeline_active_holders = 0
 
 _CANDIDATE = {
@@ -915,6 +917,7 @@ def _patch_freshness_enabled(
             # below for content_check_enabled=False.
             replica_freshness_content_check_enabled=content_check_enabled,
             session_pipeline_concurrency=1,
+            session_pipeline_check_concurrency=1,
         ),
     ))
     return stack
@@ -2175,6 +2178,9 @@ def _patch_settings(concurrency: int):
         "ddp_sync.pipelines.session_pipeline_runner.get_settings",
         return_value=SimpleNamespace(
             session_pipeline_concurrency=concurrency,
+            # SYNC-209: the light phase (the coverage check these tests count) stands in the check line, so its size is the
+            # cap these tests measure; the LegBot slot itself is covered by test_sync_209_coverage_check_before_the_legbot_slot.py
+            session_pipeline_check_concurrency=concurrency,
             # OPEN-275: these concurrency tests don't exercise the freshness check at all --
             # keep it off so _process_bill_inner takes its pre-existing path unchanged.
             replica_freshness_check_enabled=False,
@@ -2251,14 +2257,16 @@ async def test_semaphore_acquire_and_release_log_real_concurrent_holder_count():
     range-only assertion."""
     candidates = _make_candidates(6)
 
-    async def _tracking_coverage(*, jurisdiction, session_code, gov_id, broker_api_base=None, broker_api_token=None):
+    async def _bill_with_model_work(candidate, **kwargs):
+        # SYNC-209: the holder count is about LegBot slots, which a bill takes only when it has model work: this fake bill
+        # asks for one the way _process_bill_inner does right before a real dispatch.
+        await kwargs["bill_slot"].hold()
         await asyncio.sleep(0.05)
-        return None
+        return {"gov_id": candidate["gov_id"], "bill_openstates_id": candidate["bill_openstates_id"]}
 
     with _patch_lister(candidates), patch(
-        "ddp_sync.pipelines.session_pipeline_runner.get_bill_artifacts",
-        new=AsyncMock(side_effect=_tracking_coverage),
-    ), _patch_version(), _patch_settings(2), patch(
+        "ddp_sync.pipelines.session_pipeline_runner._process_bill", new=_bill_with_model_work,
+    ), _patch_settings(2), patch(
         "ddp_sync.pipelines.session_pipeline_runner.logger"
     ) as mock_logger:
         await run_legbot_pipeline(

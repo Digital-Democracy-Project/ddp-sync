@@ -193,6 +193,7 @@ def _runner_settings(freshness_on: bool):
             replica_freshness_check_enabled=freshness_on,
             replica_freshness_content_check_enabled=False,
             session_pipeline_concurrency=1,
+            session_pipeline_check_concurrency=1,
         ),
     )
 

@@ -567,6 +567,7 @@ def pipeline(monkeypatch, legbot_stand_in_manifest):
     from ddp_sync.pipelines import session_pipeline_runner as spr
 
     spr._legbot_line = None
+    spr._check_line = None
     step = AsyncMock(return_value={"statements": 2, "matched": 1, "created": 1, "excluded": 0, "skipped_reason": None})
     monkeypatch.setattr(spr, "dispatch_and_store_policy_statements", step)
     monkeypatch.setattr(spr, "get_archived_bill_text", AsyncMock(return_value=None))
@@ -701,7 +702,7 @@ async def test_through_run_legbot_pipeline_a_policy_created_for_one_bill_is_matc
 
     run, _ = pipeline
     monkeypatch.setattr(spr, "dispatch_and_store_policy_statements", psd.dispatch_and_store_policy_statements)
-    monkeypatch.setattr(spr, "get_settings", lambda: SimpleNamespace(session_pipeline_concurrency=1, replica_freshness_check_enabled=False,
+    monkeypatch.setattr(spr, "get_settings", lambda: SimpleNamespace(session_pipeline_concurrency=1, session_pipeline_check_concurrency=1, replica_freshness_check_enabled=False,
                                                                   policy_statement_stop_after_failures=3))
     monkeypatch.setattr(psd, "get_settings", lambda: SyncSettings())
     events: list[str] = []

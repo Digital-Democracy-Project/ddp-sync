@@ -23,8 +23,10 @@ _RUNNER = "ddp_sync.pipelines.session_pipeline_runner"
 @pytest.fixture(autouse=True)
 def _fresh_line():
     session_pipeline_runner._legbot_line = None
+    session_pipeline_runner._check_line = None
     yield
     session_pipeline_runner._legbot_line = None
+    session_pipeline_runner._check_line = None
 
 
 class _Bills:
@@ -140,7 +142,9 @@ def _candidates(prefix, n):
 
 
 def _settings():
-    return SimpleNamespace(session_pipeline_concurrency=2, replica_freshness_check_enabled=False)
+    # SYNC-209: dry-run fakes below only pass through the check line (same class, same fairness), sized like the old cap
+    return SimpleNamespace(session_pipeline_concurrency=2, session_pipeline_check_concurrency=2,
+                           replica_freshness_check_enabled=False)
 
 
 def _run(state, candidates):

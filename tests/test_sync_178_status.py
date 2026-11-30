@@ -101,13 +101,15 @@ async def test_a_running_session_pipeline_shows_with_its_progress_and_makes_a_re
                                                                                           monkeypatch):
     """The 2026-11-18 gap: US 119 walked two bills at a time, most skipped, CAMS idle, nothing on any status screen."""
     session_pipeline_runner._legbot_line = None
+    session_pipeline_runner._check_line = None
     monkeypatch.setattr(session_pipeline_runner, "get_settings",
-                        lambda: SimpleNamespace(session_pipeline_concurrency=1))
+                        lambda: SimpleNamespace(session_pipeline_concurrency=1, session_pipeline_check_concurrency=1))
     candidates = [{"gov_id": f"HR {n}", "bill_openstates_id": f"ocd-bill/{n}"} for n in (1, 2, 3)]
     release_third = asyncio.Event()
     results = {"HR 1": {"artifacts_generated": ["bill_summary"]}, "HR 2": {}, "HR 3": {"error": "boom"}}
 
     async def fake_process_bill(candidate, **kwargs):
+        await kwargs["bill_slot"].hold()  # SYNC-209: a bill with model work takes its LegBot slot; "on now" lists those
         if candidate["gov_id"] == "HR 3":
             await release_third.wait()
         return {"gov_id": candidate["gov_id"], "artifacts_generated": [], "artifacts_failed": [], "error": None,
@@ -276,6 +278,7 @@ def test_the_scheduler_listens_for_job_starts_and_ends():
 @pytest.mark.asyncio
 async def test_a_pipeline_that_fails_before_its_first_bill_does_not_stay_running(redis, monkeypatch):
     session_pipeline_runner._legbot_line = None
+    session_pipeline_runner._check_line = None
     with patch.object(session_pipeline_runner, "list_current_session_bill_candidates",
                       new=AsyncMock(side_effect=RuntimeError("replica down"))), pytest.raises(RuntimeError):
         await session_pipeline_runner.run_legbot_pipeline(
