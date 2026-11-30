@@ -318,6 +318,12 @@ class SyncSettings:
     # dependency (Jev, the broker or LegBot), marks itself partial and alerts once. 0 turns the stop off. A re-run
     # offers exactly the statements that have no match row.
     policy_statement_stop_after_failures: int = 3
+    # SYNC-211: how many times ddp-sync may start the SAME background LegBot session run again after a restart. A restart
+    # used to mark every such run `lost`; now a run whose request is saved in its Redis record is started again from that
+    # request (the broker's coverage and work list skip what is done). After this many restarts of one run it is marked
+    # `lost` as before and one alert goes out, so a run that keeps taking ddp-sync down is not brought back forever.
+    # 0 turns resuming off (every run is marked `lost` at a restart, as under SYNC-179).
+    legbot_session_resume_max: int = 2
     # SYNC-199: a draft under the cutoff whose closest Policies score at least the floor goes to LegBot's resolve_policy with
     # the top `shortlist` of them (at most 5). 0 (the default) = the judge is off and the step is exactly as before: it is
     # turned on in the production .env at the SYNC-184 rollout, after AGENTS-272 (LegBot) and BROKER-610 (broker) are
@@ -734,6 +740,23 @@ def _stop_after_failures(raw: str | None) -> int:
     return value
 
 
+def _resume_max(raw: str | None) -> int:
+    """LEGBOT_SESSION_RESUME_MAX (SYNC-211): fails safe like POLICY_STATEMENT_STOP_AFTER_FAILURES. Unset, blank, not a whole
+    number or negative uses the default 2 (with a warning); only an explicit 0 turns resuming off."""
+    default = 2
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logging.getLogger(__name__).warning("LEGBOT_SESSION_RESUME_MAX=%r is not a whole number; using %s", raw, default)
+        return default
+    if value < 0:
+        logging.getLogger(__name__).warning("LEGBOT_SESSION_RESUME_MAX=%r is negative; using %s (0 turns it off)", raw, default)
+        return default
+    return value
+
+
 def _parse_trigger_limit(raw: str | None) -> int | None:
     """LEGBOT_SCRAPE_COMPLETION_TRIGGER_LIMIT (SYNC-103): unset or blank = no limit, a positive
     integer = that cap. Anything else raises, so a typo fails at startup instead of quietly
@@ -828,6 +851,7 @@ def _load_from_env() -> dict:
             os.getenv("POLICY_STATEMENT_MATCH_CUTOFF"), default=0.7, name="POLICY_STATEMENT_MATCH_CUTOFF"
         ),
         "policy_statement_stop_after_failures": _stop_after_failures(os.getenv("POLICY_STATEMENT_STOP_AFTER_FAILURES")),
+        "legbot_session_resume_max": _resume_max(os.getenv("LEGBOT_SESSION_RESUME_MAX")),
         "policy_statement_judge_shortlist": _judge_shortlist(os.getenv("POLICY_STATEMENT_JUDGE_SHORTLIST")),
         "policy_statement_judge_floor": _unit_interval(
             os.getenv("POLICY_STATEMENT_JUDGE_FLOOR"), default=0.30, name="POLICY_STATEMENT_JUDGE_FLOOR"
