@@ -4,7 +4,7 @@ Instructions for Claude Code sessions working in this repository.
 
 ## BINDING RULE: no state-varying behaviour in this repo (Ramon, 2026-11-30)
 
-Do not add behaviour that varies by state here (code, per-state table, manifest key read only for one state, prompt text, database rows, a flag that is only true for some states). State-specific handling lives in ONE place: the ETL (openstates-core `ddp_states` / `motion_classification.yaml` / `classify_motion`) or a manifest value that the ETL reads. Our own product decisions are keyed on standard fields, never on a state code. If a ticket seems to need a state-varying change here, stop and ask State Specific Handling.
+Do not add behaviour that varies by state here (code, per-state table, manifest key read only for one state, prompt text, database rows, a flag that is only true for some states). State-specific handling lives in ONE place: the ETL (openstates-core `ddp_states` / `motion_classification.yaml` / `classify_motion`) or a manifest value that the ETL reads. A manifest value is allowed only if the ETL reads it; no downstream repo (agents, sync, broker, ddp-next, votebot) may read a manifest key to branch its own behaviour by state. Our own product decisions are keyed on standard fields, never on a state code. If a ticket seems to need a state-varying change here, stop and ask Ramon (owner of PLAN-state-specific-handling.md, epic OPEN-536).
 
 Why and where it lives instead: [PLAN-state-specific-handling.md](https://github.com/Digital-Democracy-Project/ddp-infra/blob/main/PLAN-state-specific-handling.md) (ddp-infra); the same rule is the BINDING note in `primitives.md`.
 
