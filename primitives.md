@@ -846,6 +846,7 @@ Monthly job (Ramon, 2026-11-02: the fetch lives here, not in the broker's beat):
   is the code's "this host is the Mac" signal (`_mac_capable()`, replica routing), so EC2 would start behaving like
   the Mac. **Direct post:** the alerts channel
   (`HEALTH_ALERT_SLACK_CHANNEL`, default `#automation-errors`) with `SLACK_BOT_TOKEN`, 15s timeout, **as CodeBot**.
+  **`dedupe_key` is made safe where it is sent (SYNC-221):** CAMS refuses a key outside `^[A-Za-z0-9:._-]{1,120}$` with a 422, and the Mac has no direct post, so the alert was lost (the paused-run alert's key carried the `+00:00` of a UTC timestamp: staff never got "LegBot runs have been paused"). `slack_alerts.safe_dedupe_key` replaces every other character with `-` and cuts to 120 inside `_post_to_route`, deterministically (the same alert keeps the same key, so CAMS's once-a-day dedupe still works). **Callers pass any text; do not sanitize at the call site or add a second rule** (a test scans every literal key, and one goes through `run_pause.alert_if_stale` to the route's body).
   Never raises; returns whether CAMS queued it or Slack accepted it. Via the route the channel comes from CAMS's own map. `source` (e.g. `"openstates_scrape.scrape_failure"`) names the
   caller in the log line. A missing token or a refused post logs `slack_alert_not_sent_no_token` /
   `slack_alert_failed` / `slack_alert_error` (with `source`) instead of a per-site event.
