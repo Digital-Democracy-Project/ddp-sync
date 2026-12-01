@@ -20,6 +20,7 @@ any other module posts to Slack directly, so a new alert can't bypass this.
 from __future__ import annotations
 
 import os
+import re
 
 import requests
 import structlog
@@ -31,6 +32,19 @@ logger = structlog.get_logger()
 DEFAULT_ALERT_CHANNEL = "#automation-errors"
 _SLACK_POST_URL = "https://slack.com/api/chat.postMessage"
 _ROUTE_TIMEOUT_S = 5
+
+
+# What CAMS's route accepts for `dedupe_key` (ddp-agents `cams.api.routes`: `^[A-Za-z0-9:._-]{1,120}$`). A key outside it is a 422 and the alert is
+# lost (SYNC-221: the paused-run alert's key carried the "+00:00" of a UTC timestamp and staff never got it).
+_UNSAFE_KEY_CHARS = re.compile(r"[^A-Za-z0-9:._-]")
+_MAX_KEY_LENGTH = 120
+
+
+def safe_dedupe_key(key: str) -> str:
+    """`key` in a form CAMS's route accepts: every character outside `[A-Za-z0-9:._-]` becomes "-" and the key is cut to 120 characters.
+    Deterministic, so the same alert still gets the same key (CAMS's once-a-day dedupe keeps working); a key already in the pattern is
+    returned unchanged. Applied once, where the key is sent, so no caller can have its alert refused for its key again."""
+    return _UNSAFE_KEY_CHARS.sub("-", key)[:_MAX_KEY_LENGTH]
 
 
 def post_alert(text: str, *, source: str, channel: str | None = None, dedupe_key: str | None = None) -> bool:
@@ -77,7 +91,7 @@ def _post_to_route(text: str, *, source: str, channel: str | None, dedupe_key: s
     if channel:
         body["channel"] = channel
     if dedupe_key:
-        body["dedupe_key"] = dedupe_key
+        body["dedupe_key"] = safe_dedupe_key(dedupe_key)
     try:
         resp = requests.post(
             url, headers={"Authorization": f"Bearer {token}"}, json=body, timeout=_ROUTE_TIMEOUT_S,
