@@ -558,6 +558,37 @@ async def dispatch_resolve_policy(
     )
 
 
+async def dispatch_policy_concepts(
+    statement: str,
+    draft: dict,
+    bill: dict,
+    concepts: list[dict],
+    *,
+    timeout_seconds: float | None = None,
+) -> dict:
+    """Dispatch a policy_concepts task to LegBot and return its reply (SYNC-218; the question type is AGENTS-299).
+
+    `statement` is the poll statement, `draft` the writer's whole draft, `bill` {title, topics: [names]} and `concepts` the
+    Concepts to rank, each {id, topic (name), label, definition}. No jurisdiction, session or bill number is sent (state data
+    stays out of the prompt). The reply's "answer" is {"concepts": [up to 8 distinct ids, best first], ...}.
+
+    Raises:
+        LegBotDispatchError: task failed, timed out, or its result couldn't be read from disk.
+    """
+    return await _dispatch_and_await(
+        {
+            "question_type": "policy_concepts",
+            "caller": "ddp_sync",
+            "statement": statement,
+            "draft": draft,
+            "bill": bill,
+            "concepts": concepts,
+        },
+        question_type="policy_concepts",
+        timeout_seconds=timeout_seconds,
+    )
+
+
 # AGENTS-268: who is asking and for which bill, told to CAMS in every LegBot task's payload so `cams status` can show it.
 # The runners set the bill and how the run started (`legbot_requester`); `requested_by` is this instance's own label.
 _REQUESTER: contextvars.ContextVar[dict] = contextvars.ContextVar("legbot_requester", default={})
