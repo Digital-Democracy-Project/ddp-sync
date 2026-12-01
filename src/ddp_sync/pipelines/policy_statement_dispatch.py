@@ -25,6 +25,13 @@ Per bill:
    so the bill's later drafts are judged against it. The judge is OFF by default (shortlist 0): the production `.env` turns it on at
    the SYNC-184 rollout, after LegBot's `resolve_policy` (AGENTS-272) and the broker's write (BROKER-610) are deployed.
 
+7. **Concept shortlist (SYNC-218; AGENTS-299, PLAN 5.4.13; off with `POLICY_STATEMENT_CONCEPT_SHORTLIST=0`).** With it on, a draft that
+   is a position first asks LegBot's `policy_concepts` for the top Concepts (the writer's whole draft, the bill's title and topic
+   names from the broker's work row, and the broker's Concept list); Jev then scores only the Policies under them (the broker's
+   `concept_ids` read, BROKER-674) and a new Policy's Concept is picked from the same Concepts. ANY failure of that (LegBot, the
+   broker, an unusable or empty answer, a broker that ignored `concept_ids`) falls back to the whole lists for that draft, so it
+   is never skipped and never matched against a wrong subset. The judge, the cutoff and every write are unchanged.
+
 Not here, on purpose (Ramon, 2026-11-24, amended 2026-11-26): no duplicate backstop (no `policy:` documents, no embeddings), no
 merge (the broker merges, BROKER-610), no shadow mode, no second lock, queue, gate or run record. A failure raises; the caller
 counts it per bill.
@@ -43,11 +50,17 @@ from ddp_sync.services.broker_client import (
     BrokerClientError,
     list_policy_matching_concepts,
     list_policy_matching_policies,
+    list_policy_matching_topics,
     list_policy_statement_work,
     write_policy_statement_match,
 )
 from ddp_sync.services.jev_client import JevScorer
-from ddp_sync.services.legbot_client import LegBotDispatchError, dispatch_bill_question, dispatch_resolve_policy
+from ddp_sync.services.legbot_client import (
+    LegBotDispatchError,
+    dispatch_bill_question,
+    dispatch_policy_concepts,
+    dispatch_resolve_policy,
+)
 
 logger = structlog.get_logger()
 
@@ -59,6 +72,10 @@ CHUNK_SIZE = 200  # Policies per Jev call (AGENTS-261)
 # tells one prompt from another, so a cut would make a changed prompt look unchanged: fail before writing anything instead.
 BROKER_PROMPT_HASH_MAX = 64
 BROKER_LABEL_MAX = 200
+# SYNC-218: how long one `policy_concepts` call may run before it is given up and the draft falls back to the whole lists. The call is
+# about 1 s of work, or 35 to 46 s when a worker has to read the Concept list first (AGENTS-299); the default LegBot timeout is 1,200 s, far
+# too long to wait for an optional narrowing. A LegBot failure also stops the shortlist for the rest of that bill (below).
+POLICY_CONCEPTS_TIMEOUT_SECONDS = 120.0
 WRITER_BATCH_MAX = 40  # LegBot's _DRAFT_BATCH_MAX: statements per writer call (a bill has far fewer)
 
 
@@ -169,6 +186,60 @@ def _created_policy_id(response: dict | None) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+class _Unusable(Exception):
+    """A `policy_concepts` answer with no usable Concept id (this statement only: the next one may be fine)."""
+
+
+class LegBotDown:
+    """`_shortlisted`'s answer when LegBot's own call failed or timed out: the draft falls back, and so does every later draft of the
+    same bill without another call (each would wait out its own timeout). The next bill asks again."""
+
+
+def _shortlist_ids(reply: dict, concepts: list[dict], limit: int) -> list[int]:
+    """The Concept ids to keep from a `policy_concepts` reply: distinct, in the list the question was shown, best first, at most
+    `limit`. LegBot checks its own answer, and this repeats the check because a wrong id here would hide the right Policy from Jev.
+    No usable id raises (never read as "no Concept fits": that would file a new Policy)."""
+    answer = reply.get("answer") if isinstance(reply, dict) else None
+    raw = answer.get("concepts") if isinstance(answer, dict) else None
+    known = {c["id"] for c in concepts}
+    ids: list[int] = []
+    for ident in raw if isinstance(raw, list) else []:
+        if type(ident) is int and ident in known and ident not in ids:
+            ids.append(ident)
+    if not ids:
+        raise _Unusable(f"policy_concepts answered no usable Concept id: {str(raw)[:200]}")
+    return ids[:limit]
+
+
+async def _shortlisted(*, item: dict, draft: dict, bill: dict, limit: int, concepts_loader, topics_loader, broker: dict):
+    """(the Policies under LegBot's top Concepts, those Concepts) for one draft, or None when anything failed (the caller then
+    uses the whole lists). Only a LegBot or broker failure, or an unusable answer, falls back; Jev's errors and coding errors still
+    raise. A failed or timed-out LegBot CALL (not a bad answer, not the broker) is `LegBotDown`: the caller stops asking for the rest
+    of the bill."""
+    try:
+        concepts = await concepts_loader()
+        topic_names = {t.get("id"): t.get("name") or "" for t in await topics_loader()}
+        shown = [{"id": c["id"], "topic": topic_names.get(c.get("topic_id"), ""), "label": c["label"],
+                  "definition": c.get("definition") or ""} for c in concepts]
+        try:
+            reply = await dispatch_policy_concepts(item["statement_text"], draft, bill, shown,
+                                                   timeout_seconds=POLICY_CONCEPTS_TIMEOUT_SECONDS)
+        except LegBotDispatchError as exc:
+            logger.warning("policy_statement_concept_shortlist_fallback", set_id=item["concept_statement_set_id"],
+                           statement_index=item["statement_index"], error=str(exc)[:300], legbot_down=True)
+            return LegBotDown
+        ids = _shortlist_ids(reply, concepts, limit)
+        policies = await list_policy_matching_policies(concept_ids=ids, **broker)
+        if any(p.get("concept_id") not in ids for p in policies):
+            # A broker from before BROKER-674 ignores concept_ids and answers every Policy: more than asked for is not a shortlist.
+            raise BrokerClientError("the broker did not honour concept_ids: it listed Policies under other Concepts")
+        return policies, [c for c in concepts if c["id"] in ids]
+    except (_Unusable, BrokerClientError) as exc:
+        logger.warning("policy_statement_concept_shortlist_fallback", set_id=item["concept_statement_set_id"],
+                       statement_index=item["statement_index"], error=str(exc)[:300])
+        return None
+
+
 async def _write_drafts(
     *,
     work: list[dict],
@@ -183,10 +254,35 @@ async def _write_drafts(
     counts: dict,
     judge_shortlist: int = 0,
     judge_floor: float = 0.30,
+    concept_shortlist: int = 0,
+    bill: dict | None = None,
+    policies_loader=None,
+    topics_loader=None,
 ) -> None:
+    whole = policies  # the whole Policy list when it has been read (with the Concept shortlist on it is read only on a fallback)
+    legbot_down = False
     for position, item in enumerate(work, start=1):
         draft = drafts[position]
-        scores = {"policy": 0.0, "best_policy_id": None, "concept": None, "cutoff": cutoff, "list_size": len(policies)}
+        candidates, shortlist_concepts, shortlist_seconds = whole, None, None  # None = the whole Concept list
+        if concept_shortlist > 0 and not draft["not_a_position"]:
+            if legbot_down:
+                narrowed = None  # LegBot's call failed earlier in this bill: no new call, no new wait
+            else:
+                asked = time.monotonic()
+                narrowed = await _shortlisted(item=item, draft=draft, bill=bill or {}, limit=concept_shortlist,
+                                              concepts_loader=concepts_loader, topics_loader=topics_loader,
+                                              broker={"broker_api_base": broker_api_base, "broker_api_token": broker_api_token})
+                shortlist_seconds = round(time.monotonic() - asked, 1)
+                if narrowed is LegBotDown:
+                    legbot_down, narrowed = True, None
+            if narrowed is None:
+                counts["shortlist_fallback"] += 1
+            else:
+                counts["shortlisted"] += 1
+                candidates, shortlist_concepts = narrowed
+        if candidates is None:  # the shortlist is on and this draft fell back: the whole list, read once; an excluded draft is never compared
+            candidates = [] if draft["not_a_position"] else (whole := await policies_loader())
+        scores = {"policy": 0.0, "best_policy_id": None, "concept": None, "cutoff": cutoff, "list_size": len(candidates)}
         payload = {
             "concept_statement_set_id": item["concept_statement_set_id"],
             "statement_index": item["statement_index"],
@@ -200,10 +296,10 @@ async def _write_drafts(
             "prompt_hash": answer["judge_id"],
             "rubric_version": RUBRIC_VERSION,
         }
-        resolution, best_id, best_score, ranked = await match_draft_ranked(jev, draft, policies, cutoff)
+        resolution, best_id, best_score, ranked = await match_draft_ranked(jev, draft, candidates, cutoff)
         judged = None
         if resolution == "created" and judge_shortlist > 0:
-            shown = _judge_candidates(ranked, policies, judge_shortlist, judge_floor)
+            shown = _judge_candidates(ranked, candidates, judge_shortlist, judge_floor)
             if shown:
                 # A failed call raises LegBotDispatchError: nothing is written for this draft, the bill's step fails (source
                 # "legbot" for the run's breaker) and the draft is offered again. It is never read as "the judge said none".
@@ -223,7 +319,7 @@ async def _write_drafts(
         elif resolution == "matched":
             payload.update(resolution="matched", policy_id=best_id, created=None, reason="")
         else:
-            concepts = await concepts_loader()
+            concepts = shortlist_concepts if shortlist_concepts is not None else await concepts_loader()
             concept_id, concept_score = await best_of(jev, draft_query(draft), concepts, concept_text)
             if concept_id is None:
                 raise BrokerClientError("the broker's Concept list is empty: a new Policy has no Concept to go under")
@@ -256,7 +352,9 @@ async def _write_drafts(
             concept_id=(payload["created"] or {}).get("concept_id"),
             concept_score=scores["concept"],
             cutoff=cutoff,
-            list_size=len(policies),
+            list_size=len(candidates),
+            **({"shortlist_concepts": len(shortlist_concepts)} if shortlist_concepts is not None else {}),
+            **({"shortlist_seconds": shortlist_seconds} if shortlist_seconds is not None else {}),
             **({"judge_choice": judged["choice"], "judge_survivor": judged["survivor"], "judge_reason": judged["reason"],
                 "judge_id": judged["judge_id"], "judge_prompt_version": judged["prompt_version"],
                 "judge_unusable": judged["unusable"], "judge_candidates": judged["candidates"]} if judged else {}),
@@ -269,15 +367,15 @@ async def _write_drafts(
             # merges a replaced Policy only in act mode and says so with `merged_policy_id` (BROKER-610): only then does it
             # leave the list; otherwise it is still a real Policy a later draft may be filed under.
             merged = response.get("merged_policy_id") if isinstance(response, dict) else None
-            if isinstance(merged, int) and not isinstance(merged, bool):
-                policies[:] = [p for p in policies if p["id"] != merged]
+            if isinstance(merged, int) and not isinstance(merged, bool) and whole is not None:
+                whole[:] = [p for p in whole if p["id"] != merged]
             new_id = _created_policy_id(response)
             if new_id is None:
                 logger.warning("policy_statement_created_id_missing", set_id=item["concept_statement_set_id"],
                                statement_index=item["statement_index"])
-            else:
+            elif whole is not None:  # a list not read yet is read fresh, with this Policy, when it is needed
                 created = payload["created"]
-                policies.append({"id": new_id, **{k: created.get(k) or "" for k in ("label", "canonical_statement", "definition", "exclusions")},
+                whole.append({"id": new_id, **{k: created.get(k) or "" for k in ("label", "canonical_statement", "definition", "exclusions")},
                                  "concept_id": created["concept_id"]})
 
 
@@ -306,10 +404,13 @@ async def dispatch_and_store_policy_statements(
     settings = get_settings()
     cutoff = settings.policy_statement_match_cutoff
     judge_shortlist = settings.policy_statement_judge_shortlist
+    concept_shortlist = settings.policy_statement_concept_shortlist
     broker = {"broker_api_base": broker_api_base, "broker_api_token": broker_api_token}
     counts = {"matched": 0, "created": 0, "excluded": 0}
     if judge_shortlist > 0:  # SYNC-199: the judge's counts exist only when it is on, so the judge-off result is unchanged
         counts.update(judged=0, judge_filed=0, judge_replaced=0, judge_none=0)
+    if concept_shortlist > 0:  # SYNC-218: likewise, the shortlist's counts exist only when it is on
+        counts.update(shortlisted=0, shortlist_fallback=0)
 
     work = await list_policy_statement_work(
         gov_id=gov_id, jurisdiction_iso2=jurisdiction_iso2, session_code=session_code, rubric_version=RUBRIC_VERSION,
@@ -368,8 +469,18 @@ async def dispatch_and_store_policy_statements(
                 f"refuses. Nothing was written."
             )
 
-        policies = await list_policy_matching_policies(**broker)
+        # With the Concept shortlist on, the whole Policy list is read only when a draft falls back to it; with it off it is read
+        # here, as before.
+        policies: list[dict] | None = None if concept_shortlist > 0 else await list_policy_matching_policies(**broker)
+
+        async def policies_loader() -> list[dict]:
+            nonlocal policies
+            if policies is None:
+                policies = await list_policy_matching_policies(**broker)
+            return policies
+
         concepts: list[dict] | None = None
+        topics: list[dict] | None = None
 
         async def concepts_loader() -> list[dict]:
             nonlocal concepts
@@ -377,11 +488,22 @@ async def dispatch_and_store_policy_statements(
                 concepts = await list_policy_matching_concepts(**broker)
             return concepts
 
+        async def topics_loader() -> list[dict]:
+            nonlocal topics
+            if topics is None:
+                topics = await list_policy_matching_topics(**broker)
+            return topics
+
+        # What LegBot's policy_concepts is told about the bill: the broker's work row carries them (BROKER-674); a broker that
+        # predates it gives nothing, which the question allows.
+        bill = {"title": work[0].get("bill_title") or "", "topics": work[0].get("bill_topics") or []}
+
         try:
             await _write_drafts(
                 work=work, drafts=drafts, answer=answers[0], jev=jev, policies=policies, concepts_loader=concepts_loader,
                 cutoff=cutoff, broker_api_base=broker_api_base, broker_api_token=broker_api_token, counts=counts,
                 judge_shortlist=judge_shortlist, judge_floor=settings.policy_statement_judge_floor,
+                concept_shortlist=concept_shortlist, bill=bill, policies_loader=policies_loader, topics_loader=topics_loader,
             )
         finally:
             logger.info(

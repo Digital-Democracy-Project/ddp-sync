@@ -1597,14 +1597,30 @@ async def list_policy_statement_work(
 
 
 async def list_policy_matching_policies(
-    *, broker_api_base: str | None = None, broker_api_token: str | None = None
+    *, concept_ids: list[int] | None = None, broker_api_base: str | None = None, broker_api_token: str | None = None
 ) -> list[dict]:
     """Every non-merged Policy, public or not, as {id, label, canonical_statement, definition, exclusions, concept_id,
     definition_version}, ordered by id (BROKER-598 `GET /api/policy-matching/policies/`). Read again for each bill, so a
-    Policy created for the previous bill is a candidate."""
+    Policy created for the previous bill is a candidate. `concept_ids` (SYNC-218, BROKER-674: 1 to 50 ids) keeps only the
+    Policies under those Concepts; None is the whole list as before."""
     return await _policy_matching_pages(
-        "policies/", what="policy list", broker_api_base=broker_api_base, broker_api_token=broker_api_token
+        "policies/", what="policy list", params=None if concept_ids is None else {"concept_ids": ",".join(str(i) for i in concept_ids)},
+        broker_api_base=broker_api_base, broker_api_token=broker_api_token
     )
+
+
+async def list_policy_matching_topics(
+    *, broker_api_base: str | None = None, broker_api_token: str | None = None
+) -> list[dict]:
+    """Every active topic as {id, name, slug} (BROKER-573 `GET /api/policy-matching/topics/`, one unpaged answer), the names
+    LegBot's `policy_concepts` shows beside each Concept (SYNC-218)."""
+    body = await _policy_matching_call(
+        "GET", "topics/", what="topic list", broker_api_base=broker_api_base, broker_api_token=broker_api_token
+    )
+    results = body.get("results")
+    if not isinstance(results, list):
+        raise BrokerClientError(f"ddp-broker-py returned an unusable topic list answer: {str(body)[:200]}")
+    return results
 
 
 async def list_policy_matching_concepts(

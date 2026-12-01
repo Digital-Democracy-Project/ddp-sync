@@ -330,6 +330,9 @@ class SyncSettings:
     # deployed. 0.30 is the flag threshold AGENTS-269 measured.
     policy_statement_judge_shortlist: int = 0
     policy_statement_judge_floor: float = 0.30
+    # SYNC-218 (AGENTS-299, PLAN-bill-concept-polling 5.4.13): how many of LegBot's `policy_concepts` Concepts Jev is limited to
+    # for a draft. 0 (the default) = off: the step is exactly as before (Jev over every Policy, no `policy_concepts` call).
+    policy_statement_concept_shortlist: int = 0
 
     # SYNC-39: how often _dispatch_and_await asks CAMS whether a task has
     # finished. It was a module constant of 5 in legbot_client.py.
@@ -726,6 +729,23 @@ def _judge_shortlist(raw: str | None) -> int:
     return min(value, top)
 
 
+def _concept_shortlist(raw: str | None) -> int:
+    """POLICY_STATEMENT_CONCEPT_SHORTLIST (SYNC-218): 0 (the default) keeps the Concept shortlist off, 1 to 8 turns it on and is how
+    many of LegBot's ranked Concepts Jev is limited to (the question answers at most 8). Unset or blank uses 0; a value that is not
+    a whole number or is negative uses 0 with a warning (a typo never switches it on); above 8 is cut to 8."""
+    default, top = 0, 8
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        logging.getLogger(__name__).warning("POLICY_STATEMENT_CONCEPT_SHORTLIST=%r is not a whole number from 0 to 8; using %s (the shortlist stays off)", raw, default)
+        return default
+    return min(value, top)
+
+
 def _stop_after_failures(raw: str | None) -> int:
     """POLICY_STATEMENT_STOP_AFTER_FAILURES (SYNC-196): fails safe. Unset, blank, not a whole number or negative uses the
     default 3 (with a warning), so a typo can neither stop the service starting nor silently switch the protection off;
@@ -857,6 +877,7 @@ def _load_from_env() -> dict:
         "policy_statement_stop_after_failures": _stop_after_failures(os.getenv("POLICY_STATEMENT_STOP_AFTER_FAILURES")),
         "legbot_session_resume_max": _resume_max(os.getenv("LEGBOT_SESSION_RESUME_MAX")),
         "policy_statement_judge_shortlist": _judge_shortlist(os.getenv("POLICY_STATEMENT_JUDGE_SHORTLIST")),
+        "policy_statement_concept_shortlist": _concept_shortlist(os.getenv("POLICY_STATEMENT_CONCEPT_SHORTLIST")),
         "policy_statement_judge_floor": _unit_interval(
             os.getenv("POLICY_STATEMENT_JUDGE_FLOOR"), default=0.30, name="POLICY_STATEMENT_JUDGE_FLOOR"
         ),
