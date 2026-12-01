@@ -376,7 +376,7 @@ async def test_matched_excluded_and_new_are_written_with_the_scores_and_the_writ
         assert w["statement_text"] in ("s one", "s two", "s three") and w["draft"]["n"] in (1, 2, 3)
     assert broker.work_kwargs["rubric_version"] == "policy_statement:v1" and "prompt_hash" not in broker.work_kwargs
     assert (broker.work_kwargs["gov_id"], broker.work_kwargs["jurisdiction_iso2"], broker.work_kwargs["session_code"]) == (
-        "HB 1", "FL", "2026")
+        "HB1", "FL", "2026")  # SYNC-220: the run was asked for "HB 1"; the broker stores (and is asked for) the normalized id
 
 
 @pytest.mark.asyncio

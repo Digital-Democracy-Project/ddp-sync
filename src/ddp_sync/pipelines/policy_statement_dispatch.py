@@ -79,6 +79,11 @@ POLICY_CONCEPTS_TIMEOUT_SECONDS = 120.0
 WRITER_BATCH_MAX = 40  # LegBot's _DRAFT_BATCH_MAX: statements per writer call (a bill has far fewer)
 
 
+def normalize_gov_id(gov_id: str) -> str:
+    """The broker's bill-id rule (`Bill.normalize_gov_id`): spaces and hyphens removed, upper case. "SB 119", "sb-119" and "SB119" are one bill."""
+    return gov_id.replace(" ", "").replace("-", "").upper()
+
+
 def draft_query(draft: dict) -> str:
     """What Jev compares with each Policy: `label: statement definition`, plus ` (subject: <subject>)` (AGENTS-261's
     `exclusions` variant, which used the draft's subject only)."""
@@ -412,11 +417,15 @@ async def dispatch_and_store_policy_statements(
     if concept_shortlist > 0:  # SYNC-218: likewise, the shortlist's counts exist only when it is on
         counts.update(shortlisted=0, shortlist_fallback=0)
 
+    # The broker STORES a bill under the normalized id ("SB119"), so that is the id to ask for: a request sent as "SB 119" (the OpenStates
+    # identifier) matched nothing on a broker that filters the raw string (the 12-01 trial: nothing_to_do for all eight bills). Sending the
+    # normalized id fixes that against an old broker too, so this does not wait for BROKER-675; the log and the result keep the id as given.
+    asked_gov_id = normalize_gov_id(gov_id)
     work = await list_policy_statement_work(
-        gov_id=gov_id, jurisdiction_iso2=jurisdiction_iso2, session_code=session_code, rubric_version=RUBRIC_VERSION,
+        gov_id=asked_gov_id, jurisdiction_iso2=jurisdiction_iso2, session_code=session_code, rubric_version=RUBRIC_VERSION,
         **broker
     )
-    if any(w.get("gov_id") != gov_id or w.get("session") != session_code for w in work):
+    if any(normalize_gov_id(w.get("gov_id") or "") != asked_gov_id or w.get("session") != session_code for w in work):
         raise BrokerClientError("the broker's work list holds another bill's statements: it did not honour gov_id= and session=")
     work.sort(key=lambda w: (w["concept_statement_set_id"], w["statement_index"]))
     result = {"statements": len(work), **counts, "skipped_reason": None}
