@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time as time_module
 from dataclasses import dataclass
@@ -211,6 +212,52 @@ def test_write_cookie_cache_duplicate_name_last_one_wins(tmp_path):
     # Matches CookieProvider._warm_up_and_cache()'s own identical last-one-wins
     # behavior on a name collision -- not new dedup/disambiguation logic.
     assert data["x-bni-fpc"]["value"] == "second"
+
+
+@pytest.mark.asyncio
+async def test_a_hung_result_read_fails_the_mint_and_leaves_the_event_loop_running(tmp_path):
+    """SYNC-224: a stalled artifacts drive fails this one read; it must not freeze the whole process."""
+    import pathlib
+    import threading
+    import time
+
+    from ddp_sync.services import loop_guard
+
+    task_id = "mi-task-1"
+    artifacts_dir = tmp_path / "artifacts"
+    (artifacts_dir / task_id).mkdir(parents=True)
+    real_read_text = pathlib.Path.read_text
+    release = threading.Event()
+
+    def hung_read_text(self, *a, **kw):
+        if self.name == "task_result.json":
+            release.wait(5)
+        return real_read_text(self, *a, **kw)
+
+    ticks = []
+
+    async def ticker():
+        while True:
+            ticks.append(1)
+            await asyncio.sleep(0.02)
+
+    mock_client = _mock_client(statuses=["completed"], task_id=task_id)
+    t = asyncio.create_task(ticker())
+    t0 = time.monotonic()
+    try:
+        with patch(
+            "ddp_sync.services.scrapebot_client.get_settings",
+            return_value=_FakeSettings(cams_artifacts_dir=str(artifacts_dir)),
+        ), _patch_async_client(mock_client), patch.object(
+            pathlib.Path, "read_text", hung_read_text
+        ), patch.object(loop_guard, "DISK_READ_TIMEOUT_SECONDS", 0.3):
+            with pytest.raises(ScrapeBotDispatchError, match="Could not read task_result.json"):
+                await dispatch_mint_cookies("mi")
+    finally:
+        release.set()
+        t.cancel()
+    assert time.monotonic() - t0 < 2.0
+    assert len(ticks) >= 8, len(ticks)
 
 
 @pytest.mark.asyncio

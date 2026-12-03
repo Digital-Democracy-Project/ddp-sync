@@ -118,6 +118,10 @@ def test_the_trigger_starts_a_one_off_publish_with_the_given_prefix():
     "/trigger/cookie-publish/ks",                              # no prefix: there is no default for a one-off
     "/trigger/cookie-publish/ks?prefix=",
     "/trigger/cookie-publish/ks?prefix=a/b",
+    "/trigger/cookie-publish/ks?prefix=prod",                  # a production prefix is refused
+    "/trigger/cookie-publish/ks?prefix=dev",                   # so is any prefix that is not a probe's
+    "/trigger/cookie-publish/ks?prefix=prod-dev-probe-1",      # must START with dev-probe-
+    "/trigger/cookie-publish/ks?prefix=dev-probe-",            # and name something after it
     "/trigger/cookie-publish/ks?prefix=..%2Fprod",
     "/trigger/cookie-publish/kansas?prefix=dev-probe-ks-1203",
     "/trigger/cookie-publish/k1?prefix=dev-probe-ks-1203",
@@ -126,5 +130,15 @@ def test_the_trigger_refuses_a_missing_or_unsafe_prefix_or_jurisdiction_and_runs
     run = AsyncMock()
     with patch("ddp_sync.pipelines.mi_cookie_publish.run_cookie_publish_job", run):
         resp = _post(path)
+    assert resp.status_code == 422
+    run.assert_not_awaited()
+
+
+def test_the_hosts_own_prefix_is_refused_whatever_it_is(monkeypatch):
+    """The rule is not a list of names: whatever SCRAPER_MEMORY_PREFIX this host runs with, a one-off cannot use it."""
+    monkeypatch.setenv("SCRAPER_MEMORY_PREFIX", "some-real-prefix")
+    run = AsyncMock()
+    with patch("ddp_sync.pipelines.mi_cookie_publish.run_cookie_publish_job", run):
+        resp = _post("/trigger/cookie-publish/ks?prefix=some-real-prefix")
     assert resp.status_code == 422
     run.assert_not_awaited()

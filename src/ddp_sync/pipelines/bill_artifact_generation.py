@@ -84,6 +84,7 @@ from ddp_sync.services.local_openstates_client import (
     get_archived_bill_text,
     get_archived_version_transitions,
 )
+from ddp_sync.services.loop_guard import DiskReadTimeout, run_disk_read
 from ddp_sync.services.redis_store import get_redis_store
 
 logger = structlog.get_logger()
@@ -1009,7 +1010,15 @@ async def recover_stale_legbot_dispatches(
         status = status_body.get("status")
         if status == "completed":
             try:
-                result = read_task_result(task_id)
+                result = await run_disk_read(read_task_result, task_id)
+            except DiskReadTimeout as exc:
+                # SYNC-224: a stalled drive is not a lost result: leave the dispatch as it is and look again next sweep.
+                logger.warning(
+                    "recover_stale_legbot_dispatches: the result read timed out -- "
+                    "will retry on the next sweep",
+                    task_id=task_id, error=str(exc),
+                )
+                continue
             except LegBotDispatchError as exc:
                 logger.warning(
                     "recover_stale_legbot_dispatches: CAMS reports completed "

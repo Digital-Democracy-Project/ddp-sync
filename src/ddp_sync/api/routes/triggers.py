@@ -1636,7 +1636,9 @@ async def trigger_openstates_archive(
     return {"status": "started", "target": code}
 
 
-_COOKIE_PUBLISH_PREFIX = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+# A one-off publish may only write under a probe prefix (`dev-probe-...`, the read-only probes' own space); the host's own
+# prefix, `prod`, or any other is refused, so a person's one-off can never overwrite what a real run reads.
+_COOKIE_PUBLISH_PREFIX = re.compile(r"^dev-probe-[A-Za-z0-9._-]{1,70}$")
 _COOKIE_PUBLISH_JURISDICTION = re.compile(r"^[a-z]{2}$")
 
 
@@ -1662,8 +1664,9 @@ async def trigger_cookie_publish(
     `<prefix>/<jurisdiction>/_cache/<jurisdiction>_waf_cookies.json` in the scraper-memory bucket (a person's one-off,
     for example Kansas's first publish for the read-only Fargate probe).
 
-    `prefix` is REQUIRED and has no default, so a one-off never lands under a prefix by accident (the scheduled Michigan
-    job is separate and uses the host's SCRAPER_MEMORY_PREFIX). Which jurisdictions can be minted is ScrapeBot's registry
+    `prefix` is REQUIRED, has no default, and must start with `dev-probe-` (422 otherwise): a one-off only ever writes
+    into a probe's own space, never under the host's SCRAPER_MEMORY_PREFIX or `prod` (the scheduled Michigan job is
+    separate and uses the host's prefix). Which jurisdictions can be minted is ScrapeBot's registry
     (an unknown one fails the mint and nothing is uploaded); ddp-sync keeps no list. Returns 202; the result (the key, or
     the reason it failed: names only, never a cookie value) is in the log.
     """
@@ -1671,7 +1674,7 @@ async def trigger_cookie_publish(
     if not _COOKIE_PUBLISH_JURISDICTION.match(jurisdiction):
         raise HTTPException(status_code=422, detail="jurisdiction must be a two-letter code")
     if not _COOKIE_PUBLISH_PREFIX.match(prefix):
-        raise HTTPException(status_code=422, detail="prefix must be 1-80 letters, digits, '.', '_' or '-'")
+        raise HTTPException(status_code=422, detail="prefix must start with 'dev-probe-' and use only letters, digits, '.', '_' or '-'")
     background_tasks.add_task(_run_cookie_publish_in_background, jurisdiction, prefix)
     return {"status": "started", "jurisdiction": jurisdiction, "prefix": prefix}
 

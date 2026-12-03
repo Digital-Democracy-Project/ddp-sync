@@ -33,6 +33,7 @@ import httpx
 import structlog
 
 from ddp_sync.config import get_settings
+from ddp_sync.services.loop_guard import DiskReadTimeout, run_disk_read
 
 logger = structlog.get_logger()
 
@@ -820,12 +821,20 @@ async def _dispatch_and_await(
 
     if status != "completed":
         if question_type == "judge_logo" and status == "failed":
-            code = _logo_judge_unavailable_code(task_id)
+            try:
+                code = await run_disk_read(_logo_judge_unavailable_code, task_id)
+            except DiskReadTimeout:
+                code = None     # an unreadable record is a plain failure, as before SYNC-166
             if code is not None:
                 raise LegBotUnavailable(f"LegBot task {task_id} could not judge the logo now ({code})", code)
         raise LegBotDispatchError(f"LegBot task {task_id} ended with status={status}")
 
-    result = read_task_result(task_id)
+    # SYNC-224: the artifacts folder is on an external drive; a read that hangs there must fail this one dispatch, not freeze
+    # the whole process (it did, for 6 h 15 min, on 2026-12-02), so it never runs on the event loop.
+    try:
+        result = await run_disk_read(read_task_result, task_id)
+    except DiskReadTimeout as exc:
+        raise LegBotDispatchError(f"Could not read task_result.json for {task_id}: {exc}") from exc
     if request_id is not None and result.get("request_id") != request_id:
         # SYNC-140: a result for some other request (or from a CAMS that predates AGENTS-201 and does not
         # echo the id, so it also did not make the request repeat-safe) is ignored, never written.
