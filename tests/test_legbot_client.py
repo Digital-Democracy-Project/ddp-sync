@@ -894,7 +894,8 @@ class TestAgents42TwoPhaseTimeout:
             # call5 (reset point, 9.5) -> new deadline = 9.5+5.0 = 14.5
             # call6 (iter4 check, 13.0<14.5 True) -> poll "completed", done
             side_effect=[0.0, 2.0, 8.0, 9.5, 9.5, 13.0],
-        ):
+        ), patch("ddp_sync.services.legbot_client.run_disk_read", new=_read_inline):
+            # SYNC-224: the real run_disk_read starts an asyncio timer, which also reads the (here scripted) clock
             result = await dispatch_bill_question("https://example.com/bill.pdf", "pros_cons")
 
         assert result == {"answer": answer, "backend": "mlx"}
@@ -1291,3 +1292,48 @@ async def test_unavailable_is_only_for_judge_logo(tmp_path):
     error = await _failed_logo_task(tmp_path, {"answer": None, "logo_judge_unavailable": "memory_full"},
                                     question_type="pros_cons", task_id="abc123")
     assert not isinstance(error, LegBotUnavailable)
+
+
+# --- SYNC-224: a stalled artifacts drive fails one dispatch; it must not freeze the process --------------------------------
+
+@pytest.mark.asyncio
+async def test_a_hung_result_read_fails_the_dispatch_and_leaves_the_event_loop_running(tmp_path):
+    import threading
+    import time
+
+    from ddp_sync.services import loop_guard
+
+    release = threading.Event()
+    ticks = []
+
+    def hung_read(task_id):
+        release.wait(5)
+        return {"answer": {"text": "late"}, "backend": "mlx"}
+
+    async def ticker():
+        while True:
+            ticks.append(1)
+            await asyncio.sleep(0.02)
+
+    mock_client = _mock_client(statuses=["completed"], task_id="abc123")
+    t = asyncio.create_task(ticker())
+    t0 = time.monotonic()
+    try:
+        with patch(
+            "ddp_sync.services.legbot_client.get_settings",
+            return_value=_FakeSettings(cams_artifacts_dir=str(tmp_path)),
+        ), _patch_async_client(mock_client), patch(
+            "ddp_sync.services.legbot_client.read_task_result", new=hung_read
+        ), patch.object(loop_guard, "DISK_READ_TIMEOUT_SECONDS", 0.3):
+            with pytest.raises(LegBotDispatchError, match="Could not read task_result.json for abc123"):
+                await dispatch_bill_question("https://example.com/bill.pdf", "summary_500char")
+    finally:
+        release.set()
+        t.cancel()
+    assert time.monotonic() - t0 < 2.0
+    assert len(ticks) >= 8, len(ticks)         # on the event loop the read would have blocked everything for 5 s
+
+
+async def _read_inline(fn, *args, timeout=None):
+    """Stand-in for run_disk_read in a test that scripts time.monotonic call by call."""
+    return fn(*args)

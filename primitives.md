@@ -830,6 +830,21 @@ Monthly job (Ramon, 2026-11-02: the fetch lives here, not in the broker's beat):
   - `METRIC_UNKNOWN_YAML_KEY = "votebot_eval.unknown_yaml_key"`
 - Redis lock keys: `LOCK_KEY = "votebot:eval:running"`, `LAST_RUN_KEY = "votebot:eval:last_run"`
 
+## Event-loop guard (`services/loop_guard.py`, SYNC-224)
+
+On 2026-12-02 the whole process (scheduler included) stood still for 6 h 15 min; the likely cause is a plain `Path.read_text()` of
+`task_result.json` on the event loop, from the artifacts folder on the external drive (the hang itself is not proven).
+
+- **`run_disk_read(fn, *args, timeout=None)`** — any blocking read of the artifacts folder (`CAMS_ARTIFACTS_DIR`) goes through this: it runs on its
+  own 4-thread pool (`disk-read`, never the default pool) and raises `DiskReadTimeout` (a `TimeoutError`, so an `OSError`) after
+  `DISK_READ_TIMEOUT_SECONDS` (60). Used by `legbot_client` (result and logo-judge reads), the stale-dispatch sweep
+  (`recover_stale_legbot_dispatches`: a timed-out read **leaves the dispatch recorded and retries next sweep**, never marks it failed) and
+  `scrapebot_client`. **A new read of that folder on the loop goes through it; do not add `asyncio.to_thread` or a second pool for it.**
+- **`LoopMonitor`** — started in `app.py`'s lifespan. A ticker on the loop writes a timestamp every 5 s; a daemon thread (`loop-monitor`) reads it and,
+  when the loop has been quiet over 60 s, logs `event_loop_stalled` (every thread's stack, the loop's first) and sends ONE alert per stall
+  (`post_alert(..., source="loop_monitor.stall")`, from that thread, never from the loop); the loop logs `event_loop_stall_recovered` when it is back.
+  It does not replace AGENTS-271's `session_pipeline_no_progress` (a bill that makes no progress).
+
 ## Slack alerts (`slack_alerts.py`, `slack_identity.py`, SYNC-99)
 
 **Every alert posted to Slack with `chat.postMessage` goes through one function. Don't write another `requests.post` to it.**
