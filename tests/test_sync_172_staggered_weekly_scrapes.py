@@ -88,6 +88,7 @@ EXPECTED = {
     "al": ("fri", "12", "0"), "ga": ("fri", "12", "0"),
     "nv": ("sat", "12", "0"), "or": ("sat", "12", "0"),
     "fl": ("sun", "2", "0"), "mi": ("sun", "2", "0"),
+    "ar": ("tue", "12", "0"),  # SYNC-231
     # SYNC-223: the explicit approvals of the states at `scraping` on 2026-12-03, kept on the default day and hour
     "ak": ("sun", "2", "0"), "ia": ("sun", "2", "0"), "md": ("sun", "2", "0"), "mn": ("sun", "2", "0"),
     "mt": ("sun", "2", "0"), "ok": ("sun", "2", "0"), "sd": ("sun", "2", "0"),
