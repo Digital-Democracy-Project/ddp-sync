@@ -21,7 +21,7 @@ from ddp_sync.services import jurisdiction_enrollment as je
 REAL = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())["openstates_scrape"]
 SCRAPING_ON_2026_12_03 = ["ak", "ga", "ia", "md", "mn", "mt", "nv", "ok", "sd"]
 NEWLY_APPROVED = ["ak", "ia", "md", "mn", "mt", "ok", "sd"]  # ga and nv already had theirs
-NOT_YET_SCRAPING = ["ar", "de", "oh", "tx"]  # their entries come when they go to `scraping`
+RUNNING_ON_2026_12_03 = ["fl", "wa", "usa", "pa", "ma", "va", "ut", "az", "nc", "la", "ne", "al", "ga", "nv", "or", "mi", *NEWLY_APPROVED]
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "scheduled_state_jobs.py"
 _spec = importlib.util.spec_from_file_location("scheduled_state_jobs", _SCRIPT)
@@ -41,8 +41,13 @@ def test_the_new_entries_keep_exactly_what_the_default_gave_them():
         assert REAL["timing"][state] == {"floor": "weekly", "day": "sunday", "start_utc": "02:00"}
 
 
-def test_the_states_that_are_not_scraping_yet_have_no_entry_so_they_stay_unscheduled():
-    assert [s for s in NOT_YET_SCRAPING if s in REAL["timing"]] == []
+def test_a_state_with_an_entry_that_is_still_probing_is_not_scheduled(tmp_path, monkeypatch):
+    """SYNC-231: a timing entry alone schedules nothing; the manifest's `scraping` status does (WHO is the manifest's)."""
+    not_yet = [s for s in REAL["timing"] if s not in RUNNING_ON_2026_12_03]
+    _manifest(tmp_path, monkeypatch, **{s: "probing" for s in not_yet})
+    lines, unexpected = job_report.report()
+    assert not any(x.startswith("scheduled ") and x.split()[1] in not_yet for x in lines)
+    assert unexpected == []
 
 
 def test_the_real_manifest_checkout_has_no_scraping_state_without_an_entry():
