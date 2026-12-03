@@ -145,7 +145,10 @@ async def dispatch_mint_cookies(
     if not cookies or not user_agent:
         raise ScrapeBotDispatchError(
             f"task_result.json for {task_id} is missing cookies/user_agent "
-            f"(got cookies={cookies!r}, user_agent={user_agent!r})"
+            # SYNC-225: counts and names only. This used to print the cookie list itself, and a published cookie's value is a secret.
+            f"(got {len(cookies or [])} cookies"
+            f"{' named ' + str(sorted({c.get('name') for c in cookies if isinstance(c, dict)})) if cookies else ''}, "
+            f"user_agent {'present' if user_agent else 'missing'})"
         )
 
     logger.info(

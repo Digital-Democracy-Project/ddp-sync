@@ -1636,6 +1636,46 @@ async def trigger_openstates_archive(
     return {"status": "started", "target": code}
 
 
+_COOKIE_PUBLISH_PREFIX = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+_COOKIE_PUBLISH_JURISDICTION = re.compile(r"^[a-z]{2}$")
+
+
+async def _run_cookie_publish_in_background(jurisdiction: str, prefix: str) -> None:
+    """The one-off cookie publish's background task: the outcome is the log line, never the HTTP answer."""
+    from ddp_sync.pipelines.mi_cookie_publish import run_cookie_publish_job
+
+    try:
+        result = await run_cookie_publish_job(jurisdiction, prefix=prefix)
+        logger.info("manual cookie publish for %s finished: %s", jurisdiction, result)
+    except Exception:  # a background task has no caller left to raise to
+        logger.exception("manual cookie publish for %s raised", jurisdiction)
+
+
+@router.post("/trigger/cookie-publish/{jurisdiction}", status_code=202)
+async def trigger_cookie_publish(
+    jurisdiction: str,
+    prefix: str,
+    background_tasks: BackgroundTasks,
+    token: str = Depends(api_key_auth),
+):
+    """SYNC-225: mint one jurisdiction's WAF cookies through ScrapeBot now and publish them to
+    `<prefix>/<jurisdiction>/_cache/<jurisdiction>_waf_cookies.json` in the scraper-memory bucket (a person's one-off,
+    for example Kansas's first publish for the read-only Fargate probe).
+
+    `prefix` is REQUIRED and has no default, so a one-off never lands under a prefix by accident (the scheduled Michigan
+    job is separate and uses the host's SCRAPER_MEMORY_PREFIX). Which jurisdictions can be minted is ScrapeBot's registry
+    (an unknown one fails the mint and nothing is uploaded); ddp-sync keeps no list. Returns 202; the result (the key, or
+    the reason it failed: names only, never a cookie value) is in the log.
+    """
+    jurisdiction = jurisdiction.strip().lower()
+    if not _COOKIE_PUBLISH_JURISDICTION.match(jurisdiction):
+        raise HTTPException(status_code=422, detail="jurisdiction must be a two-letter code")
+    if not _COOKIE_PUBLISH_PREFIX.match(prefix):
+        raise HTTPException(status_code=422, detail="prefix must be 1-80 letters, digits, '.', '_' or '-'")
+    background_tasks.add_task(_run_cookie_publish_in_background, jurisdiction, prefix)
+    return {"status": "started", "jurisdiction": jurisdiction, "prefix": prefix}
+
+
 @router.post("/trigger/openstates-backfill/{jurisdiction}", status_code=202)
 async def trigger_openstates_backfill(
     jurisdiction: str,
