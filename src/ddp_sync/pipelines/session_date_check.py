@@ -17,6 +17,7 @@ the alert and in the status file for the person who records candidates (OPEN-126
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -145,11 +146,13 @@ async def run_session_date_check_job(config: dict | None = None) -> dict[str, An
         run_failed = f"{SCRIPT_NAME} is not in {root}"
         status: dict[str, Any] = {}
     else:
-        before = os.path.getmtime(status_path) if os.path.exists(status_path) else None
+        # The old file is removed first: a file that exists afterwards was written by THIS run, whatever the clocks say.
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(status_path)
         cmd = [sys.executable, script, "--out", status_path, "--candidates", os.path.join(logs, CANDIDATES_FILENAME)]
         rc, _out, err, timed_out, _ = await asyncio.to_thread(_run_with_group_kill, cmd, dict(os.environ), RUN_TIMEOUT_SECONDS, cwd=root)
         status = _load(status_path)
-        fresh = os.path.exists(status_path) and os.path.getmtime(status_path) != before
+        fresh = os.path.exists(status_path)
         if timed_out:
             run_failed = f"timed out after {RUN_TIMEOUT_SECONDS}s"
         elif rc not in (0, 3):

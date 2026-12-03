@@ -82,6 +82,14 @@ def test_a_failed_state_does_not_make_the_reported_differences_forgotten():
     assert "oh|136|end_date_differs|2026-12-31|2026-12-15" in m2["reported_keys"]
 
 
+def test_a_difference_is_not_re_alerted_as_new_when_its_state_failed_one_night_and_recovered():
+    st = status({"oh": [diff("oh", "136")]})
+    _, m1 = sdc.build_alerts(st, {}, NOW, 7, None)
+    _, m2 = sdc.build_alerts(status({}, failed=["oh"]), m1, NOW, 7, None)  # a transient read failure
+    alerts, _ = sdc.build_alerts(st, m2, NOW, 7, None)  # recovered, same difference
+    assert alerts == []
+
+
 def test_a_recovered_run_resets_the_failure_streak():
     _, m1 = sdc.build_alerts(status({}, failed=["tx"]), {}, NOW, 7, None)
     _, m2 = sdc.build_alerts(status({}), m1, NOW, 7, None)
@@ -227,3 +235,13 @@ async def test_a_running_scheduler_picks_up_the_row_without_a_restart(env):
     write_cfg(env, {"enabled": False})  # and switched off again
     await s._reload_sync_schedule()
     assert job_time(s) is None
+
+
+async def test_repeated_reloads_leave_exactly_one_job_with_the_latest_row(env):
+    write_cfg(env, {"enabled": True, "sync_time_utc": "13:30"})
+    s = sched(env, True)
+    for hh in ("10:00", "11:00", "12:00", "13:00"):
+        write_cfg(env, {"enabled": True, "sync_time_utc": hh})
+        await s._reload_sync_schedule()
+    assert [j.id for j in s.scheduler.get_jobs() if j.id == "session_date_check"] == ["session_date_check"]
+    assert job_time(s) == ("13", "0")
