@@ -1671,9 +1671,9 @@ async def trigger_cookie_publish(
     the reason it failed: names only, never a cookie value) is in the log.
     """
     jurisdiction = jurisdiction.strip().lower()
-    if not _COOKIE_PUBLISH_JURISDICTION.match(jurisdiction):
+    if not _COOKIE_PUBLISH_JURISDICTION.fullmatch(jurisdiction):
         raise HTTPException(status_code=422, detail="jurisdiction must be a two-letter code")
-    if not _COOKIE_PUBLISH_PREFIX.match(prefix):
+    if not _COOKIE_PUBLISH_PREFIX.fullmatch(prefix):
         raise HTTPException(status_code=422, detail="prefix must start with 'dev-probe-' and use only letters, digits, '.', '_' or '-'")
     background_tasks.add_task(_run_cookie_publish_in_background, jurisdiction, prefix)
     return {"status": "started", "jurisdiction": jurisdiction, "prefix": prefix}
