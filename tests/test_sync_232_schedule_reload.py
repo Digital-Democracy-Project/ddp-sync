@@ -197,3 +197,30 @@ async def test_a_failed_registration_is_retried_at_the_next_tick(env):
     assert _trigger(sched, "aa") == ("sun", "2", "0") and sched._reload_pending  # nothing lost, nothing marked done
     await sched._reload_sync_schedule()
     assert _trigger(sched, "aa") == ("fri", "5", "30") and not sched._reload_pending
+
+
+async def test_a_parse_error_caused_by_a_rewrite_in_progress_is_not_logged_or_committed(env):
+    sched = _sched(env)
+    final = {"aa": {"floor": "weekly", "day": "friday", "start_utc": "05:30"}}
+    _write(env, {})
+
+    def raise_during_a_rewrite(stream):
+        _write(env, final)  # the stamp moves while the parser chokes on the half file
+        raise yaml.YAMLError("half a file")
+
+    with patch("ddp_sync.scheduler.yaml.safe_load", raise_during_a_rewrite), patch("ddp_sync.scheduler.logger") as log:
+        await sched._reload_sync_schedule()
+    log.error.assert_not_called()
+    assert _trigger(sched, "aa") == ("sun", "2", "0") and sched._config_stamp_loaded != sched._config_stamp()
+    await sched._reload_sync_schedule()
+    assert _trigger(sched, "aa") == ("fri", "5", "30")
+
+
+async def test_an_unreadable_manifest_keeps_the_reload_pending_until_it_can_be_read(env):
+    sched = _sched(env)
+    _write(env, {"aa": {"floor": "weekly", "day": "friday", "start_utc": "05:30"}})
+    with patch("ddp_sync.pipelines.openstates_scrape.enrolled_scrape_states", return_value=None):
+        await sched._reload_sync_schedule()
+    assert sched._reload_pending and _trigger(sched, "aa") == ("sun", "2", "0")
+    await sched._reload_sync_schedule()
+    assert not sched._reload_pending and _trigger(sched, "aa") == ("fri", "5", "30")
