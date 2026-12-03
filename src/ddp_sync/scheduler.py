@@ -25,6 +25,12 @@ logger = structlog.get_logger()
 # each CronTrigger below must also pass timezone=_UTC explicitly, not just the scheduler tz.
 _UTC = ZoneInfo("UTC")
 
+# SYNC-232: the reload job's id and period, and the only top-level blocks a reload applies (the scrape jobs are the only
+# ones registered from them again; every other block is read at start-up).
+SCHEDULE_RELOAD_JOB_ID = "sync_schedule_reload"
+SCHEDULE_RELOAD_INTERVAL_S = 60
+_RELOADED_BLOCKS = ("openstates_scrape", "openstates_archive")
+
 # Default config path — try package-relative first (editable install),
 # then CWD-relative (non-editable install / systemd WorkingDirectory)
 _pkg_config = Path(__file__).parent.parent.parent / "config" / "sync_schedule.yaml"
@@ -104,6 +110,7 @@ class UpdateScheduler:
         self._is_running = False
         self._update_callbacks: list[Callable] = []
         self._sync_config = self._load_sync_config()
+        self._config_stamp_loaded = self._config_stamp()  # SYNC-232: what the reload job compares against
         # OPEN-140: the effective scrape cadence per jurisdiction as last registered.
         # Populated by _register_openstates_scrape_jobs and surfaced on /schedule,
         # because the floor rule puts the live cadence in Redis and so takes it out of
@@ -374,6 +381,7 @@ class UpdateScheduler:
 
         # --- OpenStates jurisdiction scrapes ---
         self._register_openstates_scrape_jobs()
+        self._register_sync_schedule_reload_job()
 
         # --- Fork upstream check (independent of whether this host runs scrapes) ---
         self._register_people_pull_job()
@@ -1117,7 +1125,83 @@ class UpdateScheduler:
             "jobs_synced": jobs_synced,
         }
 
-    def _sync_state_jobs_with_manifest(self, config: dict) -> list[str]:
+    def _config_stamp(self) -> tuple[int, int] | None:
+        """SYNC-232: (mtime in ns, size) of sync_schedule.yaml, None when it cannot be read."""
+        try:
+            st = self.config_path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _register_sync_schedule_reload_job(self) -> None:
+        """SYNC-232: the one job that keeps the scrape schedule current without a restart: every minute it re-reads
+        sync_schedule.yaml when the file changed, and re-runs the scrape registration when its scrape or archive block
+        did or when the manifest's scheduled set no longer matches the jobs (`_sync_state_jobs_with_manifest`)."""
+        self._add_job_replacing(
+            self._reload_sync_schedule,
+            trigger=IntervalTrigger(seconds=SCHEDULE_RELOAD_INTERVAL_S),
+            id=SCHEDULE_RELOAD_JOB_ID,
+            name="OpenStates: reload sync_schedule.yaml and the scraped set",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=SCHEDULE_RELOAD_INTERVAL_S,
+        )
+
+    def _read_reloadable_blocks(self) -> dict[str, Any] | None:
+        """The file as it is now, or None (logged once per change) when it must not be applied: unreadable or not a
+        mapping, a per-state list SYNC-157 moved to the manifest, or no `openstates_scrape` block. The old schedule then
+        stays whole."""
+        from ddp_sync.services.jurisdiction_enrollment import check_removed_keys
+
+        try:
+            with open(self.config_path) as f:
+                new = yaml.safe_load(f)
+            if not isinstance(new, dict):
+                raise TypeError("the file is not a YAML mapping")
+            check_removed_keys(new)
+            if not isinstance(new.get("openstates_scrape"), dict) or not new["openstates_scrape"]:
+                raise ValueError("no openstates_scrape block")
+        except Exception as e:  # noqa: BLE001 -- any bad edit means "keep the schedule as it is"
+            logger.error("sync_schedule_reload: the changed file was not applied; the schedule is unchanged",
+                         path=str(self.config_path), error=str(e))
+            return None
+        return new
+
+    def _apply_reloaded_config(self) -> bool:
+        """Swap the scrape and archive blocks for the file's current ones; True when either changed. A change to any
+        other top-level block is only logged: those jobs were built from the old values at start-up."""
+        new = self._read_reloadable_blocks()
+        if new is None:
+            return False
+        changed = False
+        for key in _RELOADED_BLOCKS:
+            if new.get(key) != self._sync_config.get(key):
+                self._sync_config[key] = new.get(key, {})
+                changed = True
+        others = sorted(k for k in set(new) | set(self._sync_config)
+                        if k not in _RELOADED_BLOCKS and new.get(k) != self._sync_config.get(k))
+        if others:
+            logger.warning("sync_schedule_reload: these blocks changed and need a ddp-sync restart to apply", blocks=others)
+        return changed
+
+    async def _reload_sync_schedule(self) -> list[str]:
+        """SYNC-232: one tick of the reload job. Never raises; a failure leaves the schedule as it was. Re-registration
+        replaces jobs in place and never touches a pipeline that is running, so it is safe during a load."""
+        try:
+            stamp = self._config_stamp()
+            changed_blocks = False
+            if stamp is not None and stamp != self._config_stamp_loaded:
+                self._config_stamp_loaded = stamp  # a refused file is not re-read (and re-logged) until it changes again
+                changed_blocks = self._apply_reloaded_config()
+            return self._sync_state_jobs_with_manifest(
+                self._sync_config.get("openstates_scrape", {}), force=changed_blocks
+            )
+        except Exception as e:  # noqa: BLE001 -- same promise as the cadence review
+            logger.error("sync_schedule_reload: tick failed; the schedule is unchanged", error=str(e))
+            return []
+
+    def _sync_state_jobs_with_manifest(self, config: dict, force: bool = False) -> list[str]:
         """SYNC-156: re-run the scrape job registration when the manifest's scraped set no longer matches the
         `openstates_scrape_<state>` jobs, and return the job ids actually added or removed ([] for none or a failure).
 
@@ -1127,14 +1211,19 @@ class UpdateScheduler:
         back in), so a state already scheduled keeps its trigger. Nothing happens when the sets agree or the manifest
         cannot be read (the review below logs that). Never raises: a failure leaves the schedule as it was.
         """
-        from ddp_sync.pipelines.openstates_scrape import enrolled_scrape_states
+        from ddp_sync.pipelines.openstates_scrape import (
+            enrolled_scrape_states,
+            scheduled_start_refusal,
+        )
 
         try:
             states = enrolled_scrape_states(config)
             if states is None:
                 return []
+            # SYNC-223: a state held for want of a timing entry has no job on purpose, so it is not "missing" here
+            states = [j for j in states if not scheduled_start_refusal(config, j)]
             have = set(self._job_ids_with_prefix((SCRAPE_JOB_PREFIX,)))
-            if {f"{SCRAPE_JOB_PREFIX}{j}" for j in states} == have:
+            if not force and {f"{SCRAPE_JOB_PREFIX}{j}" for j in states} == have:
                 return []
             self._register_openstates_scrape_jobs(dict(self._openstates_cadence))
             # What was applied, read back from the scheduler (registration reads the manifest again), not what was asked.
@@ -1143,7 +1232,7 @@ class UpdateScheduler:
             logger.error("openstates_scrape: could not re-register after a manifest change; retried at the next review",
                          error=str(e))
             return []
-        logger.info("openstates_scrape: jobs re-registered after a manifest change",
+        logger.info("openstates_scrape: jobs re-registered after a manifest or sync_schedule.yaml change",
                     added=sorted(after - have), removed=sorted(have - after))
         return sorted(after ^ have)
 

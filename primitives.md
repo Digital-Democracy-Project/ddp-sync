@@ -19,7 +19,7 @@ grep -rn "class <Name>\|def <name>" src/ddp_sync/
 ---
 
 ## A state's own load time limit (`cloud_scrape_trigger.state_load_timeout_s`, SYNC-228)
-The load of one run is bounded by the manifest's optional `scrape.load_timeout_s` (a positive whole number of seconds; null/absent = the shared `cloud_path.fargate.load_timeout_seconds`, 7200). It applies to the local `cloud_loader.py` child and to the Fargate load task's wait, and is read **when the load starts** (`_load_timeout_s`), from the manifest the file's mtime keeps current, not from the fargate_cfg a resumed run persisted at launch: a value set while a collect is running therefore reaches that run's load. A value that is not a positive whole number is ignored with a warning (the ddp-open-states validator refuses it). It needs one ddp-sync restart onto this code, which must not happen during a local load (a restart kills the child; the resume releases its lock and re-runs the load). Do not add a per-state yaml map: sync_schedule.yaml is read once at start and is never re-read.
+The load of one run is bounded by the manifest's optional `scrape.load_timeout_s` (a positive whole number of seconds; null/absent = the shared `cloud_path.fargate.load_timeout_seconds`, 7200). It applies to the local `cloud_loader.py` child and to the Fargate load task's wait, and is read **when the load starts** (`_load_timeout_s`), from the manifest the file's mtime keeps current, not from the fargate_cfg a resumed run persisted at launch: a value set while a collect is running therefore reaches that run's load. A value that is not a positive whole number is ignored with a warning (the ddp-open-states validator refuses it). It needs one ddp-sync restart onto this code, which must not happen during a local load (a restart kills the child; the resume releases its lock and re-runs the load). Do not add a per-state yaml map. (Since SYNC-232 `sync_schedule.yaml`'s `openstates_scrape` and `openstates_archive` blocks ARE re-read while running, see Registration below; every other block is still read once at start.)
 
 ## Pinecone layer (`services/vector_store.py`)
 
@@ -761,7 +761,16 @@ PLAN-push-button-onboarding.md, "2026-11-10: One pipeline per state". There is n
   manifest's scraped set differs from the `openstates_scrape_<state>` jobs, it re-runs this same registration with the
   current effective cadences, so a resumed state gets its job and a paused one loses it by the next review, with no
   restart (before the Redis reads, so a Redis outage does not hold it back). Existing jobs keep their ids and timing.
-  **Do not add a second watcher job for this.**
+  **SYNC-232: the one watcher is the `sync_schedule_reload` job (every 60 s, `scheduler._reload_sync_schedule`).** It stats
+  `sync_schedule.yaml`; when the file changed it re-reads it and, if the `openstates_scrape` or `openstates_archive` block
+  differs, swaps those two blocks into the scheduler's config and calls the SAME `_sync_state_jobs_with_manifest` with
+  `force=True` (the registration above, jobs replaced in place; a running pipeline is never cancelled: a replaced or removed
+  APScheduler job leaves the running coroutine alone). A change to any other top-level block is only logged ("needs a
+  restart"). A bad edit (not YAML, not a mapping, no `openstates_scrape` block, a key SYNC-157 refuses) changes nothing, logs
+  one error and is not re-read until the file changes again. The set comparison there now ignores a state held for want of a
+  timing entry (SYNC-223), so a held state does not trigger a re-registration every minute. **Do not add a second watcher job
+  and do not copy the re-registration: extend this one.** The first deploy of this code still needs one ddp-sync restart
+  (never during a running load); after it a timing entry (SYNC-231) needs none.
 - **Cadence review** covers every scraped state, reading `openstates_scrape:<state>` and, while that is empty, the retired
   `openstates_secondary_scrapes:<state>` (no longer written; expires within 30 days).
 - `openstates_scrape.escalation` and `openstates_scrape.scrapebot_fallback` moved out of the retired `secondary` block.
