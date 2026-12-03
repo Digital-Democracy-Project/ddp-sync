@@ -296,6 +296,28 @@ def state_max_wait_s(jurisdiction: str, root: str) -> int | None:
     return seconds
 
 
+def state_load_timeout_s(jurisdiction: str, root: str) -> int | None:
+    """SYNC-228: the manifest's optional `scrape.load_timeout_s` for one state, or None (use `cloud_path.fargate.
+    load_timeout_seconds`). Read at LOAD time, from the manifest the file's mtime keeps current, so it also reaches a run that was
+    launched (and persisted its fargate_cfg) before the value was set. A value that is not a positive whole number is ignored with
+    a warning (the ddp-open-states validator refuses it anyway)."""
+    from ddp_sync.services.jurisdiction_enrollment import manifest_value
+
+    seconds = manifest_value(jurisdiction, ("scrape", "load_timeout_s"), root, optional=True)
+    if seconds is None:
+        return None
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
+        logger.warning("load_timeout_s_invalid_ignored", jurisdiction=jurisdiction, value=seconds)
+        return None
+    return seconds
+
+
+def _load_timeout_s(jurisdiction: str, root: str | None, fargate_cfg: dict) -> int:
+    """The wall-clock limit of one load: the state's own manifest value, else the shared `load_timeout_seconds`, else 2 h."""
+    own = state_load_timeout_s(jurisdiction, root) if root else None
+    return own or fargate_cfg.get("load_timeout_seconds", _DEFAULT_LOAD_TIMEOUT_S)
+
+
 def _stop_orphaned_task(
     ecs_client, cluster: str, task_arn: str, reason: str = "ddp-sync: max_wait_seconds exceeded"
 ) -> str:
@@ -711,6 +733,7 @@ def _run_load_on_fargate(
     ecs_client,
     load_task_arn: str | None = None,
     report: dict | None = None,
+    openstates_root: str | None = None,
 ) -> tuple[bool, str]:
     """OPEN-633: run cloud_loader.py as a Fargate task of the scrapers image (`RUNNER_SCRIPT=cloud_loader.py`) instead
     of in this container. Launched through the archive's launcher; the load task's ARN goes into the in-flight record
@@ -741,7 +764,7 @@ def _run_load_on_fargate(
         logger.info("cloud_scrape: load task started", jurisdiction=jurisdiction, run_id=run_id,
                     load_task_arn=load_task_arn)
 
-    load_cfg = {**fargate_cfg, "max_wait_seconds": fargate_cfg.get("load_timeout_seconds", _DEFAULT_LOAD_TIMEOUT_S)}
+    load_cfg = {**fargate_cfg, "max_wait_seconds": _load_timeout_s(jurisdiction, openstates_root, fargate_cfg)}  # SYNC-228
     exit_code, detail = _wait_for_task_stop(
         load_task_arn,
         load_cfg,
@@ -796,7 +819,8 @@ def _run_load(
     """
     if fargate_cfg.get("load_on_fargate"):
         return _run_load_on_fargate(
-            jurisdiction, session_arg, run_id, fargate_cfg, ecs_client or boto3.client("ecs"), load_task_arn, report
+            jurisdiction, session_arg, run_id, fargate_cfg, ecs_client or boto3.client("ecs"), load_task_arn, report,
+            openstates_root=openstates_root,
         )
 
     if resumed:  # before anything that can fail: the killed loader is gone either way
@@ -823,7 +847,7 @@ def _run_load(
     }
 
     runner = subprocess_runner or _default_subprocess_runner(
-        fargate_cfg.get("load_timeout_seconds", _DEFAULT_LOAD_TIMEOUT_S)
+        _load_timeout_s(jurisdiction, openstates_root, fargate_cfg)  # SYNC-228: the state's own limit, read now
     )
 
     try:
