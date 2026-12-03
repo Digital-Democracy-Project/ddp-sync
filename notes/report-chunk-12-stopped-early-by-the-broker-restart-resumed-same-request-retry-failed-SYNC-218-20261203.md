@@ -1,0 +1,8 @@
+# Report: policy chunk 12 was stopped early by the broker restart (3 bills failed) and resumed with the same request plus `retry_failed` (SYNC-218)
+
+12-03 08:08 to 08:19 UTC. Voatz untouched. Ramon's own word (my pop-up): "Yes, start chunk 12 now; restart overlaps; I re-run dropped bills".
+**What happened:** chunk 12 (Louisiana part 2, 866 bills), run `legbot-session-ab440b931fc5`, started 06:44:46 UTC. The broker restart (web recreated 08:08:01 to :04, healthy 08:08:35; checkpoints 6db7e6b on the broker branch) made three policy requests fail with **502** at 08:08:02 to :03; the Mac's rule `broker failed 3 bills in a row` ended the run **`partial` at 08:08:32: 866 considered, 155 processed, 3 failed, 711 not started, duration 5,026 s.**
+**Resume:** my old driver (which would have waited forever on a `partial` run) was stopped; I sent chunk 12's request again with `retry_failed: true` (trial `legbot-session-fe9cc5c356aa`: 866 considered, 866 processed, 0 failed, 203 s; **real `legbot-session-c374f576449a`, accepted 08:15 UTC**). The Mac status shows it **skipping the 152 bills already done, re-running the failed ones (3 generated) and continuing** (155 of 866 passed at 08:18, 0 failed). New driver `ps_driver17.py` (saved on the host): waits for that resume run, requires `completed` with no failure above 1 percent and nothing not started, then runs chunks 13 to 18 one at a time; it treats `partial` as an end state.
+**For next time (your decision):** a restart that overlaps a chunk costs 3 failed bills and an early stop; the retry form recovers it with no loss. The data loads Ramon approved wait while chunks run.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
