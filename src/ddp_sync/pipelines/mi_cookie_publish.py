@@ -54,6 +54,11 @@ logger = structlog.get_logger()
 JURISDICTION = "mi"
 CACHE_FILENAME = "mi_waf_cookies.json"
 
+
+def cache_filename(jurisdiction: str) -> str:
+    """`<jurisdiction>_waf_cookies.json`: the file name core's CookieProvider cache and the Fargate readers use (SYNC-225)."""
+    return f"{jurisdiction}_waf_cookies.json"
+
 # SYNC-53: the bucket cloud_collector.py's own S3Memory already reads MI's published cookie
 # from -- see this module's own docstring for why the old sudo-gated wrapper's default no
 # longer belongs here.
@@ -67,15 +72,24 @@ DEFAULT_SCRAPER_MEMORY_S3_BUCKET = "ddp-openstates-scraper-memory"
 _S3_CLIENT_CONFIG = Config(retries={"max_attempts": 1})
 
 
-def _publish_key(prefix: str) -> str:
+def _publish_key(prefix: str, jurisdiction: str = JURISDICTION) -> str:
     """Matches scraper_memory_cache_key's own formula (scraper-memory.sh) and
     S3Memory.cache_key's (cloud_collector.py) exactly -- all three have to agree on this
     string or the publisher and the two readers are talking about different objects."""
-    return f"{prefix}/{JURISDICTION}/_cache/{CACHE_FILENAME}"
+    return f"{prefix}/{jurisdiction}/_cache/{cache_filename(jurisdiction)}"
 
 
 async def run_mi_cookie_publish_job(config: dict | None = None) -> dict:
-    """Mint fresh Michigan WAF cookies and publish them to the shared S3 memory store.
+    """The scheduled Michigan job (OPEN-188): `run_cookie_publish_job("mi")`."""
+    return await run_cookie_publish_job(JURISDICTION, config)
+
+
+async def run_cookie_publish_job(jurisdiction: str, config: dict | None = None, prefix: str | None = None) -> dict:
+    """Mint fresh WAF cookies for `jurisdiction` and publish them to the shared S3 memory store.
+
+    SYNC-225: the one publish path for every jurisdiction ScrapeBot can mint (its registry, in ddp-agents, decides which; an
+    unknown one fails the mint and nothing is uploaded). ddp-sync keeps no list of its own. `prefix` (default: the host's
+    SCRAPER_MEMORY_PREFIX) lets a person's one-off publish name another prefix; the scheduled Michigan job never passes it.
 
     Best-effort, matching _maybe_preseed_scrapebot_cookies' own established philosophy: a
     failed mint or publish on one scheduled tick must not raise or crash the scheduler --
@@ -84,7 +98,7 @@ async def run_mi_cookie_publish_job(config: dict | None = None) -> dict:
     not by this job succeeding on every single tick.
     """
     bucket = os.environ.get("SCRAPER_MEMORY_S3_BUCKET", DEFAULT_SCRAPER_MEMORY_S3_BUCKET)
-    prefix = os.environ.get("SCRAPER_MEMORY_PREFIX")
+    prefix = prefix or os.environ.get("SCRAPER_MEMORY_PREFIX")
     if not prefix:
         # Matches SourceLock/S3Memory's own refusal (cloud_collector.py) and
         # scraper-memory.sh's SCRAPER_MEMORY_PREFIX requirement -- an unnamespaced key
@@ -96,7 +110,7 @@ async def run_mi_cookie_publish_job(config: dict | None = None) -> dict:
         return {"success": False, "reason": "missing_scraper_memory_prefix"}
 
     try:
-        mint_result = await scrapebot_client.dispatch_mint_cookies(JURISDICTION)
+        mint_result = await scrapebot_client.dispatch_mint_cookies(jurisdiction)
     except scrapebot_client.ScrapeBotDispatchError as e:
         logger.warning(
             "mi_cookie_publish: mint failed, leaving the previously published cookie "
@@ -117,10 +131,10 @@ async def run_mi_cookie_publish_job(config: dict | None = None) -> dict:
     # "unexpected_error" branch below instead of "publish_failed". See _S3_CLIENT_CONFIG's own
     # comment for why retries are disabled to keep this call's worst-case wall time close to
     # the old subprocess `timeout=60` ceiling.
-    key = _publish_key(prefix)
+    key = _publish_key(prefix, jurisdiction)
     try:
         with tempfile.TemporaryDirectory(prefix="mi-cookie-publish-") as tmp:
-            local_path = os.path.join(tmp, CACHE_FILENAME)
+            local_path = os.path.join(tmp, cache_filename(jurisdiction))
             scrapebot_client.write_cookie_cache(
                 local_path, cookies=mint_result["cookies"], user_agent=mint_result["user_agent"]
             )
@@ -142,5 +156,5 @@ async def run_mi_cookie_publish_job(config: dict | None = None) -> dict:
         )
         return {"success": False, "reason": "unexpected_error", "error": str(e)}
 
-    logger.info("mi_cookie_publish: published fresh Michigan WAF cookies", bucket=bucket, key=key)
+    logger.info("mi_cookie_publish: published fresh WAF cookies", jurisdiction=jurisdiction, bucket=bucket, key=key)
     return {"success": True, "key": key}

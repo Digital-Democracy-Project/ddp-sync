@@ -258,3 +258,25 @@ async def test_a_hung_result_read_fails_the_mint_and_leaves_the_event_loop_runni
         t.cancel()
     assert time.monotonic() - t0 < 2.0
     assert len(ticks) >= 8, len(ticks)
+
+
+@pytest.mark.asyncio
+async def test_the_missing_user_agent_error_names_the_cookies_but_never_shows_a_value(tmp_path):
+    """SYNC-225: this message used to print the whole cookie list; a cookie's value is a secret (a fake one here)."""
+    task_id = "ks-task-1"
+    artifacts_dir = tmp_path / "artifacts"
+    (artifacts_dir / task_id).mkdir(parents=True)
+    (artifacts_dir / task_id / "task_result.json").write_text(
+        json.dumps({"cookies": [{"name": "cf_clearance", "value": "FAKE-SECRET-VALUE-42", "expires": 1}], "user_agent": ""})
+    )
+    mock_client = _mock_client(statuses=["queued", "completed"], task_id=task_id)
+    with patch(
+        "ddp_sync.services.scrapebot_client.get_settings",
+        return_value=_FakeSettings(cams_artifacts_dir=str(artifacts_dir)),
+    ), _patch_async_client(mock_client), patch(
+        "ddp_sync.services.scrapebot_client.asyncio.sleep", new_callable=AsyncMock
+    ):
+        with pytest.raises(ScrapeBotDispatchError) as exc:
+            await dispatch_mint_cookies("ks")
+    assert "FAKE-SECRET-VALUE-42" not in str(exc.value)
+    assert "cf_clearance" in str(exc.value) and "user_agent missing" in str(exc.value)
