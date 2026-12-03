@@ -1822,6 +1822,31 @@ def state_timing(config: dict | None, jurisdiction: str) -> dict[str, Any]:
     }
 
 
+# SYNC-223: a state at status `scraping` (onboarded, not live yet) is started by the SCHEDULER only once someone has given it an
+# explicit `openstates_scrape.timing.<state>` entry. Without one, the weekly default would start its first full run (Alaska: a
+# first walk of every bill) at Sunday 02:00 UTC with nobody having chosen the time. A live state keeps running on the default
+# without an entry, exactly as before; a manual trigger is never affected (it is a person choosing to run it).
+_STATES_THAT_NEED_A_TIMING_ENTRY = ("scraping",)
+
+
+def scheduled_start_refusal(config: dict | None, jurisdiction: str) -> str | None:
+    """Why the scheduler must not register this state's job yet, in plain words, else None. Only a manifest status of
+    `scraping` with no (or an empty) `timing` entry is held back. A manifest that cannot be read, an unknown state, and every other
+    status (live, validating, archived, probing, paused) are not judged here: SYNC-152's enrollment already decides who is
+    scraped at all, and this must never remove a state that runs today."""
+    status = enrollment.manifest_value(jurisdiction, ("status",), _get_root(config), optional=True)
+    if status not in _STATES_THAT_NEED_A_TIMING_ENTRY:
+        return None
+    entry = ((config or {}).get("timing") or {}).get(jurisdiction)
+    if isinstance(entry, dict) and entry:
+        return None
+    return (
+        f"{jurisdiction} is at status '{status}' with no openstates_scrape.timing entry, so the scheduler does not start it: "
+        f"its first run needs an explicit approval (add a timing entry in sync_schedule.yaml when its first run is approved, "
+        f"or trigger it by hand; SYNC-223)."
+    )
+
+
 async def _logged(step: str, jurisdiction: str, coro) -> None:
     """Await one bookkeeping step (history, broker signal, status) and log any exception instead of raising: a Redis or
     broker hiccup must never stop a successful scrape from being archived, nor hide the run's real outcome."""
