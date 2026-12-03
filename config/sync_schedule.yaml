@@ -696,6 +696,17 @@ openstates_scrape:
     # 08:00) and the cloud run only refuses a missing or expiring cookie; it is kept where it is so its WAF history
     # (OPEN-22 escalation) is not mixed with a day change.
     mi: {floor: weekly, day: sunday, start_utc: "02:00"}
+    # SYNC-223 (2026-12-03): a state at manifest status `scraping` is started by the scheduler only with an explicit entry here (the entry is
+    # the approval; live states need none). These are the states at `scraping` on that date, each kept on Sunday 02:00 UTC, which is exactly
+    # what the default gave them, so nothing moves. They can be spread across the week later (SYNC-172). ar, de, oh and tx get theirs when
+    # they go to `scraping`: until then they are not scraped at all (probing), and the guard test names any scraping state without one.
+    ak: {floor: weekly, day: sunday, start_utc: "02:00"}
+    ia: {floor: weekly, day: sunday, start_utc: "02:00"}
+    md: {floor: weekly, day: sunday, start_utc: "02:00"}
+    mn: {floor: weekly, day: sunday, start_utc: "02:00"}
+    mt: {floor: weekly, day: sunday, start_utc: "02:00"}
+    ok: {floor: weekly, day: sunday, start_utc: "02:00"}
+    sd: {floor: weekly, day: sunday, start_utc: "02:00"}
 
   # Sustained-blocking escalation (OPEN-22). Nothing before this distinguished a first-time
   # WAF block from MI having been blocked for a month straight -- every weekly failure got
