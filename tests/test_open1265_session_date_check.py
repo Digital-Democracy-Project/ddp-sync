@@ -269,3 +269,39 @@ async def test_the_script_is_told_which_repos_and_every_alert_goes_with_a_cams_s
     assert "--fork-repo Digital-Democracy-Project/openstates-scrapers" in argv and "--upstream-repo openstates/openstates-scrapers" in argv
     assert len(posted) == 1 and len(posted_keys) == 1
     assert posted_keys[0].startswith("session_date_check:") and sdc.safe_dedupe_key(posted_keys[0]) == posted_keys[0]
+
+
+@pytest.mark.parametrize("repos, why", [
+    ([{"name": "people", "fork": "https://github.com/a/p.git", "upstream": "https://github.com/b/p.git"}], "has 0"),
+    ([{"name": "openstates-scrapers", "fork": "https://github.com/a/s.git", "upstream": "https://github.com/b/s.git"}] * 2, "has 2"),
+    ([{"name": "openstates-scrapers", "fork": "https://github.com/a/s.git"}], "needs both"),
+])
+def test_a_fork_check_list_without_exactly_one_usable_scrapers_entry_is_refused(repos, why):
+    with pytest.raises(ValueError, match=why):
+        sdc.scrapers_repos({"fork_upstream_check": {"repos": repos}})
+
+
+def test_a_reordered_list_still_finds_the_scrapers_entry():
+    repos = [{"name": "api-v3", "fork": "https://github.com/a/api.git", "upstream": "https://github.com/b/api.git"},
+             {"name": "openstates-scrapers", "fork": "https://github.com/a/s.git", "upstream": "https://github.com/b/s.git"}]
+    assert sdc.scrapers_repos({"fork_upstream_check": {"repos": repos}}) == ("a/s", "b/s")
+
+
+async def test_a_bad_fork_check_list_is_a_reported_failure_and_the_script_is_not_run(tmp_path):
+    root = make_root(tmp_path, "raise SystemExit('must not run')\n")
+    posted = []
+    with patch.object(sdc, "post_alert", lambda text, source=None, dedupe_key=None: posted.append(text)), \
+            patch.object(sdc, "_write_flow_status", new=MagicMock(side_effect=lambda *a, **k: _noop())), \
+            patch.object(sdc, "_get_root", return_value=str(root)):
+        result = await sdc.run_session_date_check_job({"fork_upstream_check": {"repos": [{"name": "people"}]}})
+    assert not result["success"] and len(posted) == 1 and "exactly one openstates-scrapers entry" in posted[0]
+    assert not (root / "logs" / sdc.STATUS_FILENAME).exists()  # the script never ran
+
+
+async def test_the_dedupe_key_is_stable_for_a_retry_and_changes_with_a_new_difference(tmp_path):
+    keys = []
+    for diffs in ([diff("oh", "136")], [diff("oh", "136")], [diff("oh", "136"), diff("tx", "90", up="2027-05-31")]):
+        root = make_root(tmp_path / str(len(keys)), writes_status(status({"oh": diffs[:1], "tx": diffs[1:]})))
+        await run_job(root)
+        keys.append(posted_keys[0])
+    assert keys[0] == keys[1] and keys[1] != keys[2]  # a retry of the same state coalesces; a new difference is a new alert

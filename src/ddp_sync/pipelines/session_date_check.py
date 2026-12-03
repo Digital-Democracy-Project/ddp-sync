@@ -51,9 +51,16 @@ _LISTED = 8  # differences named in one alert; the count is always the full numb
 
 def scrapers_repos(config: dict | None) -> tuple[str, str]:
     """(fork, upstream) as GitHub `owner/name` for openstates-scrapers, from the SAME list the fork-upstream check uses
-    (`fork_upstream_check.repos` in the yaml, else its defaults), so the two checks can never look at different repositories."""
+    (`fork_upstream_check.repos` in the yaml, else its defaults), so the two checks can never look at different repositories.
+    Raises ValueError with an actionable message when that list has no openstates-scrapers entry, more than one, or an entry
+    without both names: the job then reports a failure and does not run the script with guessed repositories."""
     cfgs = ((config or {}).get("fork_upstream_check") or {}).get("repos") or _default_repo_cfgs()
-    cfg = next(c for c in cfgs if c["name"] == "openstates-scrapers")
+    found = [c for c in cfgs if isinstance(c, dict) and c.get("name") == "openstates-scrapers"]
+    if len(found) != 1:
+        raise ValueError(f"fork_upstream_check.repos must have exactly one openstates-scrapers entry, has {len(found)}")
+    cfg = found[0]
+    if not cfg.get("fork") or not cfg.get("upstream"):
+        raise ValueError("fork_upstream_check.repos: the openstates-scrapers entry needs both `fork` and `upstream`")
 
     def owner_name(url: str) -> str:
         return url.removeprefix("https://github.com/").removesuffix(".git").strip("/")
@@ -156,14 +163,19 @@ async def run_session_date_check_job(config: dict | None = None) -> dict[str, An
     logger.info("session_date_check: starting")
 
     run_failed: str | None = None
-    if not os.path.exists(script):
+    status: dict[str, Any] = {}
+    try:
+        fork_repo, upstream_repo = scrapers_repos(config)
+    except ValueError as e:
+        run_failed = str(e)
+    if run_failed:
+        pass  # the script is not run with guessed repositories
+    elif not os.path.exists(script):
         run_failed = f"{SCRIPT_NAME} is not in {root}"
-        status: dict[str, Any] = {}
     else:
         # The old file is removed first: a file that exists afterwards was written by THIS run, whatever the clocks say.
         with contextlib.suppress(FileNotFoundError):
             os.remove(status_path)
-        fork_repo, upstream_repo = scrapers_repos(config)
         cmd = [sys.executable, script, "--out", status_path, "--candidates", os.path.join(logs, CANDIDATES_FILENAME),
                "--fork-repo", fork_repo, "--upstream-repo", upstream_repo]
         rc, _out, err, timed_out, _ = await asyncio.to_thread(_run_with_group_kill, cmd, dict(os.environ), RUN_TIMEOUT_SECONDS, cwd=root)
