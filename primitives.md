@@ -18,6 +18,9 @@ grep -rn "class <Name>\|def <name>" src/ddp_sync/
 
 ---
 
+## A state's own load time limit (`cloud_scrape_trigger.state_load_timeout_s`, SYNC-228)
+The load of one run is bounded by the manifest's optional `scrape.load_timeout_s` (a positive whole number of seconds; null/absent = the shared `cloud_path.fargate.load_timeout_seconds`, 7200). It applies to the local `cloud_loader.py` child and to the Fargate load task's wait, and is read **when the load starts** (`_load_timeout_s`), from the manifest the file's mtime keeps current, not from the fargate_cfg a resumed run persisted at launch: a value set while a collect is running therefore reaches that run's load. A value that is not a positive whole number is ignored with a warning (the ddp-open-states validator refuses it). It needs one ddp-sync restart onto this code, which must not happen during a local load (a restart kills the child; the resume releases its lock and re-runs the load). Do not add a per-state yaml map: sync_schedule.yaml is read once at start and is never re-read.
+
 ## Pinecone layer (`services/vector_store.py`)
 
 - **`VectorStoreService`** — Pinecone client. Lazy-initialized. Methods:
