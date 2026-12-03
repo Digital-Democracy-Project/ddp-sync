@@ -111,6 +111,8 @@ class UpdateScheduler:
         self._update_callbacks: list[Callable] = []
         self._sync_config = self._load_sync_config()
         self._config_stamp_loaded = self._config_stamp()  # SYNC-232: what the reload job compares against
+        self._reload_pending = False  # SYNC-232: blocks swapped in but the jobs not yet re-registered (retried each tick)
+        self._jobs_sync_failed = False
         # OPEN-140: the effective scrape cadence per jurisdiction as last registered.
         # Populated by _register_openstates_scrape_jobs and surfaced on /schedule,
         # because the floor rule puts the live cadence in Redis and so takes it out of
@@ -1148,55 +1150,66 @@ class UpdateScheduler:
             misfire_grace_time=SCHEDULE_RELOAD_INTERVAL_S,
         )
 
-    def _read_reloadable_blocks(self) -> dict[str, Any] | None:
-        """The file as it is now, or None (logged once per change) when it must not be applied: unreadable or not a
-        mapping, a per-state list SYNC-157 moved to the manifest, or no `openstates_scrape` block. The old schedule then
-        stays whole."""
+    def _read_reloadable_blocks(self, stamp: tuple[int, int]) -> dict[str, Any] | None | bool:
+        """The file as it is now; None (logged once per change) when it must not be applied (unreadable or not a mapping,
+        a per-state list SYNC-157 moved to the manifest, no `openstates_scrape` block); False when the file changed while
+        it was being read (a rewrite in progress: try again at the next tick, nothing is logged or committed)."""
         from ddp_sync.services.jurisdiction_enrollment import check_removed_keys
 
         try:
             with open(self.config_path) as f:
                 new = yaml.safe_load(f)
+            if self._config_stamp() != stamp:
+                return False
             if not isinstance(new, dict):
                 raise TypeError("the file is not a YAML mapping")
             check_removed_keys(new)
             if not isinstance(new.get("openstates_scrape"), dict) or not new["openstates_scrape"]:
                 raise ValueError("no openstates_scrape block")
         except Exception as e:  # noqa: BLE001 -- any bad edit means "keep the schedule as it is"
+            if self._config_stamp() != stamp:
+                return False  # a half-written file fails to parse too: not an error yet
             logger.error("sync_schedule_reload: the changed file was not applied; the schedule is unchanged",
                          path=str(self.config_path), error=str(e))
             return None
         return new
 
-    def _apply_reloaded_config(self) -> bool:
-        """Swap the scrape and archive blocks for the file's current ones; True when either changed. A change to any
-        other top-level block is only logged: those jobs were built from the old values at start-up."""
-        new = self._read_reloadable_blocks()
-        if new is None:
+    def _apply_reloaded_config(self, stamp: tuple[int, int]) -> bool:
+        """Swap the scrape and archive blocks for the file's current ones. Returns True when this version of the file is
+        settled (applied, or refused for good) and False when it must be read again at the next tick. A change to any other
+        top-level block is only logged: those jobs were built from the old values at start-up."""
+        new = self._read_reloadable_blocks(stamp)
+        if new is False:
             return False
-        changed = False
+        if new is None:
+            return True  # refused: not re-read (or re-logged) until the file changes again
         for key in _RELOADED_BLOCKS:
             if new.get(key) != self._sync_config.get(key):
                 self._sync_config[key] = new.get(key, {})
-                changed = True
+                self._reload_pending = True  # cleared only when the jobs were re-registered from them
         others = sorted(k for k in set(new) | set(self._sync_config)
                         if k not in _RELOADED_BLOCKS and new.get(k) != self._sync_config.get(k))
         if others:
             logger.warning("sync_schedule_reload: these blocks changed and need a ddp-sync restart to apply", blocks=others)
-        return changed
+        return True
 
     async def _reload_sync_schedule(self) -> list[str]:
         """SYNC-232: one tick of the reload job. Never raises; a failure leaves the schedule as it was. Re-registration
-        replaces jobs in place and never touches a pipeline that is running, so it is safe during a load."""
+        replaces jobs in place by id (APScheduler counts running instances per job id, so `max_instances=1` still holds)
+        and never touches a pipeline that is running, so it is safe during a load. The file's stamp is committed only when
+        its content was settled, and `_reload_pending` stays set until the jobs were re-registered, so a failed
+        registration is retried at the next tick rather than lost."""
         try:
             stamp = self._config_stamp()
-            changed_blocks = False
-            if stamp is not None and stamp != self._config_stamp_loaded:
-                self._config_stamp_loaded = stamp  # a refused file is not re-read (and re-logged) until it changes again
-                changed_blocks = self._apply_reloaded_config()
-            return self._sync_state_jobs_with_manifest(
-                self._sync_config.get("openstates_scrape", {}), force=changed_blocks
+            if stamp is not None and stamp != self._config_stamp_loaded and self._apply_reloaded_config(stamp):
+                self._config_stamp_loaded = stamp
+            self._jobs_sync_failed = False
+            changed = self._sync_state_jobs_with_manifest(
+                self._sync_config.get("openstates_scrape", {}), force=self._reload_pending
             )
+            if self._reload_pending and not self._jobs_sync_failed:
+                self._reload_pending = False
+            return changed
         except Exception as e:  # noqa: BLE001 -- same promise as the cadence review
             logger.error("sync_schedule_reload: tick failed; the schedule is unchanged", error=str(e))
             return []
@@ -1219,6 +1232,7 @@ class UpdateScheduler:
         try:
             states = enrolled_scrape_states(config)
             if states is None:
+                self._jobs_sync_failed = force  # SYNC-232: an unreadable manifest cannot re-register; a forced one retries
                 return []
             # SYNC-223: a state held for want of a timing entry has no job on purpose, so it is not "missing" here
             states = [j for j in states if not scheduled_start_refusal(config, j)]
@@ -1229,6 +1243,7 @@ class UpdateScheduler:
             # What was applied, read back from the scheduler (registration reads the manifest again), not what was asked.
             after = set(self._job_ids_with_prefix((SCRAPE_JOB_PREFIX,)))
         except Exception as e:  # noqa: BLE001 — same promise as the review: never raise, keep the schedule
+            self._jobs_sync_failed = True  # SYNC-232: the reload job retries a forced registration at its next tick
             logger.error("openstates_scrape: could not re-register after a manifest change; retried at the next review",
                          error=str(e))
             return []

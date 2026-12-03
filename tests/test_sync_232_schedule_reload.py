@@ -129,9 +129,10 @@ async def test_a_change_to_another_block_is_not_applied(env):
 
 
 async def test_a_pipeline_that_is_running_is_not_cancelled_by_a_reload(env):
-    started, release, finished = asyncio.Event(), asyncio.Event(), []
+    started, release, finished, calls = asyncio.Event(), asyncio.Event(), [], []
 
     async def fake_pipeline(jurisdiction, config, archive_config):
+        calls.append(jurisdiction)
         started.set()
         await release.wait()
         finished.append(jurisdiction)
@@ -148,9 +149,15 @@ async def test_a_pipeline_that_is_running_is_not_cancelled_by_a_reload(env):
             await sched._reload_sync_schedule()
             assert _trigger(sched, "aa") == ("fri", "5", "30")
             assert finished == []  # still running
+            # the replaced job comes due again while the first run is still going: it must not start a second one
+            sched.scheduler.get_job("openstates_scrape_aa").modify(next_run_time=datetime.now(UTC))
+            await asyncio.sleep(1.2)
+            assert calls == ["aa"]  # one invocation only: max_instances is counted by job id, not by job object
             release.set()
             await asyncio.sleep(0.2)
             assert finished == ["aa"]  # it ran to the end, uncancelled
+            assert _trigger(sched, "aa") == ("fri", "5", "30")  # and its future schedule is the new one
+            assert [j.id for j in sched.scheduler.get_jobs() if j.id == "openstates_scrape_aa"] == ["openstates_scrape_aa"]
         finally:
             sched.scheduler.shutdown(wait=False)
 
@@ -160,3 +167,33 @@ async def test_the_reload_job_is_registered_by_start_with_its_own_id(env):
     sched._register_sync_schedule_reload_job()
     job = sched.scheduler.get_job(SCHEDULE_RELOAD_JOB_ID)
     assert job is not None and job.max_instances == 1
+
+
+async def test_a_file_that_changes_while_it_is_read_is_not_applied_and_the_final_version_is(env):
+    sched = _sched(env)
+    half = {"openstates_scrape": {"enabled": True, "timing": {}}}  # valid YAML, but a rewrite in progress: no entry for aa
+    final = {"aa": {"floor": "weekly", "day": "friday", "start_utc": "05:30"}}
+    real_load = yaml.safe_load
+    _write(env, {})  # the writer has begun: the file now holds the half version
+
+    def load_during_a_rewrite(stream):
+        _write(env, final)  # the writer finishes while we read: the stamp moves under us
+        return half
+
+    with patch("ddp_sync.scheduler.yaml.safe_load", load_during_a_rewrite):
+        await sched._reload_sync_schedule()
+    assert _trigger(sched, "aa") == ("sun", "2", "0")  # the half-written content was NOT applied
+    assert sched._config_stamp_loaded != sched._config_stamp()  # and the version was not marked done
+    assert yaml.safe_load is real_load
+    await sched._reload_sync_schedule()  # next tick reads the settled file
+    assert _trigger(sched, "aa") == ("fri", "5", "30")
+
+
+async def test_a_failed_registration_is_retried_at_the_next_tick(env):
+    sched = _sched(env)
+    _write(env, {"aa": {"floor": "weekly", "day": "friday", "start_utc": "05:30"}})
+    with patch.object(sched, "_register_openstates_scrape_jobs", side_effect=RuntimeError("boom")):
+        assert await sched._reload_sync_schedule() == []
+    assert _trigger(sched, "aa") == ("sun", "2", "0") and sched._reload_pending  # nothing lost, nothing marked done
+    await sched._reload_sync_schedule()
+    assert _trigger(sched, "aa") == ("fri", "5", "30") and not sched._reload_pending
