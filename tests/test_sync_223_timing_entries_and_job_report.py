@@ -1,0 +1,81 @@
+"""SYNC-223 deploy prerequisite: every state at `scraping` today has its explicit timing entry, and the before/after report works.
+
+The entries are the approval the new scheduler gate asks for; each is kept on Sunday 02:00 UTC, the day and hour the default gave them,
+so nothing moves. The guard reads the REAL manifest checkout (OPENSTATES_ROOT or ddp-sync's default root) and skips without one.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from ddp_sync.pipelines import openstates_scrape as scrape
+from ddp_sync.scheduler import DEFAULT_CONFIG_PATH
+from ddp_sync.services import jurisdiction_enrollment as je
+
+REAL = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())["openstates_scrape"]
+SCRAPING_ON_2026_12_03 = ["ak", "ga", "ia", "md", "mn", "mt", "nv", "ok", "sd"]
+NEWLY_APPROVED = ["ak", "ia", "md", "mn", "mt", "ok", "sd"]  # ga and nv already had theirs
+NOT_YET_SCRAPING = ["ar", "de", "oh", "tx"]  # their entries come when they go to `scraping`
+
+_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "scheduled_state_jobs.py"
+_spec = importlib.util.spec_from_file_location("scheduled_state_jobs", _SCRIPT)
+job_report = importlib.util.module_from_spec(_spec)
+sys.modules["scheduled_state_jobs"] = job_report
+_spec.loader.exec_module(job_report)
+
+
+def test_every_state_at_scraping_on_2026_12_03_has_an_explicit_entry():
+    assert [s for s in SCRAPING_ON_2026_12_03 if not REAL["timing"].get(s)] == []
+
+
+def test_the_new_entries_keep_exactly_what_the_default_gave_them():
+    """Same floor, day and time as DEFAULT_TIMING: approving them moves no run."""
+    for state in NEWLY_APPROVED:
+        assert scrape.state_timing(REAL, state) == scrape.state_timing({}, state) | {"sessions": []}, state
+        assert REAL["timing"][state] == {"floor": "weekly", "day": "sunday", "start_utc": "02:00"}
+
+
+def test_the_states_that_are_not_scraping_yet_have_no_entry_so_they_stay_unscheduled():
+    assert [s for s in NOT_YET_SCRAPING if s in REAL["timing"]] == []
+
+
+def test_the_real_manifest_checkout_has_no_scraping_state_without_an_entry():
+    root = os.environ.get("OPENSTATES_ROOT") or je.default_root()
+    if not os.path.exists(os.path.join(root, "jurisdictions.yaml")):
+        pytest.skip("set OPENSTATES_ROOT to a ddp-open-states checkout to run this")
+    je._cache.clear()
+    manifest = yaml.safe_load(Path(root, "jurisdictions.yaml").read_text())
+    held = [c for c, e in manifest.items() if isinstance(e, dict) and e.get("status") == "scraping"
+            and scrape.scheduled_start_refusal(REAL, "usa" if c == "us" else c)]
+    assert held == [], f"these states are at scraping with no timing entry and would stop being scheduled: {held}"
+
+
+def _manifest(tmp_path, monkeypatch, **statuses):
+    je._cache.clear()
+    je._logged.clear()
+    monkeypatch.delenv(je.MODE_ENV, raising=False)
+    entry = lambda s: {"status": s, "archive": {"enabled": True}, "enrollment": {"cloud_path": True}}
+    (tmp_path / "jurisdictions.yaml").write_text(yaml.safe_dump({c: entry(s) for c, s in statuses.items()}))
+    monkeypatch.setenv("OPENSTATES_ROOT", str(tmp_path))
+
+
+def test_the_report_lists_scheduled_states_and_names_a_held_one(tmp_path, monkeypatch):
+    _manifest(tmp_path, monkeypatch, ak="scraping", zz="scraping", wa="live")
+    lines, unexpected = job_report.report()
+    assert "scheduled ak sun 02:00" in lines and "scheduled wa * 02:30" in lines
+    assert any(x.startswith("held zz ") and "SYNC-223" in x for x in lines)
+    assert unexpected == ["zz"]
+    assert not any(x.startswith("scheduled zz") for x in lines)
+
+
+def test_the_report_exits_non_zero_for_an_unexpected_held_state_and_zero_when_it_is_allowed(tmp_path, monkeypatch, capsys):
+    _manifest(tmp_path, monkeypatch, ak="scraping", zz="scraping")
+    assert job_report.main([]) == 1
+    assert job_report.main(["--allow-held", "zz"]) == 0
+    assert "held zz" in capsys.readouterr().out
