@@ -2387,6 +2387,41 @@ async def test_completed_but_unreadable_result_falls_through_to_failed():
 
 
 @pytest.mark.asyncio
+async def test_completed_but_the_result_read_times_out_is_left_for_the_next_sweep():
+    """SYNC-224: a stalled drive is not a lost result. The dispatch is neither marked failed nor written: it stays recorded,
+    and the next sweep looks again."""
+    import threading
+
+    from ddp_sync.services import loop_guard
+
+    release = threading.Event()
+    store = _FakeLegbotTaskStore()
+    await store.set_legbot_task("task-4c", _stale_record())
+
+    with patch(
+        "ddp_sync.pipelines.bill_artifact_generation.get_redis_store",
+        return_value=store,
+    ), patch(
+        "ddp_sync.pipelines.bill_artifact_generation.check_task_status",
+        new=AsyncMock(return_value={"status": "completed"}),
+    ), patch(
+        "ddp_sync.pipelines.bill_artifact_generation.read_task_result",
+        side_effect=lambda task_id: release.wait(5),
+    ), patch(
+        "ddp_sync.pipelines.bill_artifact_generation.write_bill_artifact",
+        new=AsyncMock(return_value={"id": 198773, "created": False}),
+    ) as mock_write, patch.object(loop_guard, "DISK_READ_TIMEOUT_SECONDS", 0.3):
+        try:
+            counts = await recover_stale_legbot_dispatches()
+        finally:
+            release.set()
+
+    mock_write.assert_not_awaited()
+    assert counts == {"checked": 1, "recovered": 0, "marked_failed": 0}
+    assert await store.get_legbot_task("task-4c") is not None
+
+
+@pytest.mark.asyncio
 async def test_completed_but_stored_answer_is_malformed_falls_through_to_failed():
     """Distinct from the unreadable-file case above: read_task_result
     succeeds (the file parses as JSON), but the `answer` field inside it is

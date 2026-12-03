@@ -90,6 +90,12 @@ async def lifespan(app: FastAPI):
     # Start zombie watchdog (simplified — no leader gating)
     watchdog_task = asyncio.create_task(_zombie_sync_watchdog(redis_store))
 
+    # SYNC-224: a stalled event loop (the whole process, scheduler included, stood still for 6 h 15 min on 2026-12-02) is
+    # noticed from a thread outside it: every thread's stack goes to the log and one operator alert names where it is stuck.
+    from ddp_sync.services.loop_guard import LoopMonitor
+    loop_monitor = LoopMonitor()
+    await loop_monitor.start()
+
     # OPEN-251: resume any Fargate scrape+load jobs a previous ddp-sync process left
     # in-flight when it was restarted or crashed mid-wait/mid-load. A normal run always
     # clears its own record when it finishes (success or failure) — see
@@ -102,6 +108,7 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    await loop_monitor.stop()
     watchdog_task.cancel()
     bio_warm_task.cancel()
     redis_reconnect_task.cancel()

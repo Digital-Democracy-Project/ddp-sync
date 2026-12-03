@@ -25,6 +25,7 @@ import httpx
 import structlog
 
 from ddp_sync.config import get_settings
+from ddp_sync.services.loop_guard import run_disk_read
 
 logger = structlog.get_logger()
 
@@ -130,8 +131,9 @@ async def dispatch_mint_cookies(
 
     result_path = Path(settings.cams_artifacts_dir) / task_id / "task_result.json"
     try:
-        snapshot = json.loads(result_path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+        # SYNC-224: off the event loop, with a time limit (a stalled drive must fail this read, not freeze ddp-sync).
+        snapshot = json.loads(await run_disk_read(result_path.read_text))
+    except (OSError, json.JSONDecodeError) as exc:     # DiskReadTimeout is an OSError
         raise ScrapeBotDispatchError(
             f"Could not read task_result.json for {task_id}: {exc}"
         ) from exc
