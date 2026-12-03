@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import sys
@@ -27,12 +28,13 @@ from typing import Any
 
 import structlog
 
+from ddp_sync.pipelines.fork_upstream_check import _default_repo_cfgs
 from ddp_sync.pipelines.openstates_scrape import (
     _get_root,
     _run_with_group_kill,
     _write_flow_status,
 )
-from ddp_sync.slack_alerts import post_alert
+from ddp_sync.slack_alerts import post_alert, safe_dedupe_key
 
 logger = structlog.get_logger()
 
@@ -45,6 +47,18 @@ RUN_TIMEOUT_SECONDS = 1800  # about 90 s for 40 states at 1 s a request
 DEFAULT_REPEAT_DAYS = 7
 _FAILURE_ALERT_STREAKS = (1, 3)
 _LISTED = 8  # differences named in one alert; the count is always the full number
+
+
+def scrapers_repos(config: dict | None) -> tuple[str, str]:
+    """(fork, upstream) as GitHub `owner/name` for openstates-scrapers, from the SAME list the fork-upstream check uses
+    (`fork_upstream_check.repos` in the yaml, else its defaults), so the two checks can never look at different repositories."""
+    cfgs = ((config or {}).get("fork_upstream_check") or {}).get("repos") or _default_repo_cfgs()
+    cfg = next(c for c in cfgs if c["name"] == "openstates-scrapers")
+
+    def owner_name(url: str) -> str:
+        return url.removeprefix("https://github.com/").removesuffix(".git").strip("/")
+
+    return owner_name(cfg["fork"]), owner_name(cfg["upstream"])
 
 
 def _load(path: str) -> dict[str, Any]:
@@ -149,7 +163,9 @@ async def run_session_date_check_job(config: dict | None = None) -> dict[str, An
         # The old file is removed first: a file that exists afterwards was written by THIS run, whatever the clocks say.
         with contextlib.suppress(FileNotFoundError):
             os.remove(status_path)
-        cmd = [sys.executable, script, "--out", status_path, "--candidates", os.path.join(logs, CANDIDATES_FILENAME)]
+        fork_repo, upstream_repo = scrapers_repos(config)
+        cmd = [sys.executable, script, "--out", status_path, "--candidates", os.path.join(logs, CANDIDATES_FILENAME),
+               "--fork-repo", fork_repo, "--upstream-repo", upstream_repo]
         rc, _out, err, timed_out, _ = await asyncio.to_thread(_run_with_group_kill, cmd, dict(os.environ), RUN_TIMEOUT_SECONDS, cwd=root)
         status = _load(status_path)
         fresh = os.path.exists(status_path)
@@ -171,7 +187,10 @@ async def run_session_date_check_job(config: dict | None = None) -> dict[str, An
         logger.error("session_date_check: could not write its alert memory", path=alert_state_path, error=str(e))
         alerts.append(f":x: *session date check could not write its alert memory* ({e}); alerts may repeat.")
     for text in alerts:
-        await asyncio.to_thread(post_alert, text, source="session_date_check")
+        # CAMS's operator-alert route (post_alert tries it first) posts a repeat of the same dedupe_key once a day at most; the
+        # memory above already decides WHAT is new, this keeps a retried run from posting the same text twice in a day.
+        key = safe_dedupe_key("session_date_check:" + hashlib.sha1(text.encode()).hexdigest()[:16])
+        await asyncio.to_thread(post_alert, text, source="session_date_check", dedupe_key=key)
 
     summary = (status.get("summary") or {}) if status else {}
     failed = bool(run_failed or summary.get("states_failed"))

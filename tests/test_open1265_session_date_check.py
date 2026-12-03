@@ -116,9 +116,13 @@ def writes_status(payload, rc=0):
     """)
 
 
+posted_keys: list = []
+
+
 async def run_job(root):
     posted = []
-    with patch.object(sdc, "post_alert", lambda text, source=None: posted.append(text)), \
+    posted_keys.clear()
+    with patch.object(sdc, "post_alert", lambda text, source=None, dedupe_key=None: posted.append(text) or posted_keys.append(dedupe_key)), \
             patch.object(sdc, "_write_flow_status", new=MagicMock(side_effect=lambda *a, **k: _noop())) as flow, \
             patch.object(sdc, "_get_root", return_value=str(root)):
         result = await sdc.run_session_date_check_job({"session_date_check": {}})
@@ -245,3 +249,23 @@ async def test_repeated_reloads_leave_exactly_one_job_with_the_latest_row(env):
         await s._reload_sync_schedule()
     assert [j.id for j in s.scheduler.get_jobs() if j.id == "session_date_check"] == ["session_date_check"]
     assert job_time(s) == ("13", "0")
+
+
+def test_the_scrapers_repos_come_from_the_fork_upstream_check_list():
+    assert sdc.scrapers_repos({}) == ("Digital-Democracy-Project/openstates-scrapers", "openstates/openstates-scrapers")
+    custom = {"fork_upstream_check": {"repos": [
+        {"name": "people", "fork": "https://github.com/a/people.git", "upstream": "https://github.com/b/people.git"},
+        {"name": "openstates-scrapers", "fork": "https://github.com/a/scrapers.git", "upstream": "https://github.com/b/scrapers.git"}]}}
+    assert sdc.scrapers_repos(custom) == ("a/scrapers", "b/scrapers")
+
+
+async def test_the_script_is_told_which_repos_and_every_alert_goes_with_a_cams_safe_dedupe_key(tmp_path):
+    root = make_root(tmp_path, "import json, sys\nout = sys.argv[sys.argv.index('--out') + 1]\n"
+                              "args = ' '.join(sys.argv)\n"
+                              f"d = {status({'oh': [diff('oh', '136')]})!r}\n"
+                              "d['argv'] = args\njson.dump(d, open(out, 'w'))\n")
+    _, posted, _ = await run_job(root)
+    argv = json.loads((root / "logs" / sdc.STATUS_FILENAME).read_text())["argv"]
+    assert "--fork-repo Digital-Democracy-Project/openstates-scrapers" in argv and "--upstream-repo openstates/openstates-scrapers" in argv
+    assert len(posted) == 1 and len(posted_keys) == 1
+    assert posted_keys[0].startswith("session_date_check:") and sdc.safe_dedupe_key(posted_keys[0]) == posted_keys[0]
