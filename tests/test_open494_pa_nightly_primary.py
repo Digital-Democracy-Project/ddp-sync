@@ -20,7 +20,7 @@ from ddp_sync.services import jurisdiction_enrollment as je
 def sched(tmp_path, monkeypatch):
     je._cache.clear()
     (tmp_path / "jurisdictions.yaml").write_text(yaml.safe_dump(
-        {"pa": {"status": "scraping"}, "va": {"status": "live"}, "ne": {"status": "scraping"}, "zz": {"status": "scraping"}}))
+        {"pa": {"status": "scraping"}, "va": {"status": "live"}, "ne": {"status": "scraping"}, "zz": {"status": "live"}}))
     monkeypatch.setenv("OPENSTATES_ROOT", str(tmp_path))
     settings = MagicMock()
     settings.sync_interval_minutes = 30
@@ -41,7 +41,8 @@ def test_the_real_sync_schedule_has_pa_nightly_at_0400(sched):
 
 
 def test_a_state_with_no_timing_entry_runs_weekly_on_sunday_at_0200(sched):
-    f = _fields(sched, "openstates_scrape_zz")  # a newly scraped state nobody has given a day yet
+    # SYNC-223: a LIVE state nobody has given a day keeps the default; a `scraping` one with no entry is held until it has one
+    f = _fields(sched, "openstates_scrape_zz")
     assert (f["hour"], f["minute"], f["day_of_week"]) == ("2", "0", "sun")
 
 

@@ -336,8 +336,10 @@ def _guard_problems(sched: UpdateScheduler) -> list[str]:
     if not scraped:
         problems.append("the manifest gave no scraped states")
     jobs = {i.removeprefix("openstates_scrape_") for i in _scrape_ids(sched)}
-    if jobs != scraped:
-        problems.append(f"jobs != scraped: missing {sorted(scraped - jobs)}, extra {sorted(jobs - scraped)}")
+    # SYNC-223: a `scraping` state with no explicit timing entry is deliberately not scheduled (manual targets below still cover it)
+    held = {j for j in scraped if scrape.scheduled_start_refusal(config, j)}
+    if jobs != scraped - held:
+        problems.append(f"jobs != scraped: missing {sorted(scraped - held - jobs)}, extra {sorted(jobs - scraped)}")
     targets = _single_jurisdiction_targets(config)
     if targets != scraped:
         problems.append(f"manual targets != scraped: missing {sorted(scraped - targets)}, extra {sorted(targets - scraped)}")

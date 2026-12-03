@@ -723,7 +723,12 @@ class UpdateScheduler:
         be read leaves the per-state jobs already registered as they are (logged; the daily drift check alerts on
         an unreadable manifest): dropping every scrape because a file was briefly unreadable would be worse.
         """
-        from ddp_sync.pipelines.openstates_scrape import enrolled_scrape_states, run_state_pipeline, state_timing
+        from ddp_sync.pipelines.openstates_scrape import (
+            enrolled_scrape_states,
+            run_state_pipeline,
+            scheduled_start_refusal,
+            state_timing,
+        )
         from ddp_sync.services.scrape_cadence import resolve_cadence
 
         states = enrolled_scrape_states(config)
@@ -731,6 +736,12 @@ class UpdateScheduler:
             logger.error("openstates_scrape: the manifest cannot say which states to scrape; leaving the scrape jobs "
                          "as they are (none are registered at startup)")
             return
+        # SYNC-223: a state at `scraping` with no explicit timing entry is not scheduled (and a job it already had is removed
+        # below, as for a state that left the list). One warning each time the jobs are registered says why.
+        held = {j: why for j in states if (why := scheduled_start_refusal(config, j))}
+        for j, why in held.items():
+            logger.warning("openstates_scrape: not scheduled, first run not approved", jurisdiction=j, reason=why)
+        states = [j for j in states if j not in held]
         # Every state's timing is read before any job is touched: a malformed entry raises here, with the schedule
         # still whole, rather than half-way through replacing it (pm-review).
         timings = {j: state_timing(config, j) for j in states}
