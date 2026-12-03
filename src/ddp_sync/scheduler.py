@@ -388,6 +388,7 @@ class UpdateScheduler:
         # --- Fork upstream check (independent of whether this host runs scrapes) ---
         self._register_people_pull_job()
         self._register_fork_upstream_check_job()
+        self._register_session_date_check_job()
         self._register_jurisdiction_drift_check_job()
 
         # SYNC-153: no recurring archive job. A state is archived right after its own scrape (inside its
@@ -856,6 +857,35 @@ class UpdateScheduler:
             )
             logger.info("fork_upstream_check: registered", sync_time=fork_time)
 
+    def _register_session_date_check_job(self) -> None:
+        """OPEN-1265: daily upstream-vs-fork session-date check (read-only; alerts only). Like the fork check it is NOT inside
+        `_register_openstates_scrape_jobs` (that returns early where scrapes are off), but the SYNC-232 reload calls this too, so the
+        yaml row's `enabled` and time apply to a running ddp-sync. Off unless this host sets SESSION_DATE_CHECK_ENABLED=true AND the
+        shared yaml row is enabled; when either is off a job registered earlier is removed."""
+        from ddp_sync.pipelines.session_date_check import run_session_date_check_job
+
+        config = self._sync_config.get("openstates_scrape", {})
+        cfg = config.get("session_date_check", {}) or {}
+        if not (self.settings.session_date_check_enabled and cfg.get("enabled", False)):
+            self._remove_job_if_present("session_date_check")
+            return
+        sdh, sdm = map(int, cfg.get("sync_time_utc", "13:30").split(":"))
+
+        async def _session_date_check_wrapper():
+            return await run_session_date_check_job(config)
+
+        self._add_job_replacing(
+            _session_date_check_wrapper,
+            trigger=CronTrigger(hour=sdh, minute=sdm, timezone=_UTC),
+            id="session_date_check",
+            name="OpenStates: session dates, upstream vs our fork",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
+        logger.info("session_date_check: registered", sync_time=f"{sdh:02d}:{sdm:02d}")
+
     def _register_jurisdiction_drift_check_job(self) -> None:
         """OPEN-330: daily check that this host's jurisdiction lists agree with jurisdictions.yaml. Registered
         outside _register_openstates_scrape_jobs for the same reason as the fork check: that method returns early
@@ -1208,6 +1238,7 @@ class UpdateScheduler:
                 self._sync_config.get("openstates_scrape", {}), force=self._reload_pending
             )
             if self._reload_pending and not self._jobs_sync_failed:
+                self._register_session_date_check_job()  # OPEN-1265: its yaml row lives in the same block; a raise leaves the reload pending
                 self._reload_pending = False
             return changed
         except Exception as e:  # noqa: BLE001 -- same promise as the cadence review
