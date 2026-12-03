@@ -29,10 +29,23 @@ def test_the_manifest_value_is_read_per_state(tmp_path, monkeypatch):
     assert cst.state_load_timeout_s("zz", root) is None  # a state not in the manifest
 
 
-@pytest.mark.parametrize("bad", [0, -5, "28800", True, 1.5, []])
+@pytest.mark.parametrize("bad", [0, -5, "28800", True, 1.5, [], 7 * 24 * 3600 + 1, 10**30])
 def test_a_value_that_is_not_a_positive_whole_number_is_ignored(tmp_path, monkeypatch, bad):
     root = _root(tmp_path, monkeypatch, **{"al.scrape.load_timeout_s": bad})
     assert cst.state_load_timeout_s("al", root) is None
+
+
+def test_the_largest_accepted_limit_is_seven_days(tmp_path, monkeypatch):
+    root = _root(tmp_path, monkeypatch, **{"al.scrape.load_timeout_s": 7 * 24 * 3600, "az.scrape.load_timeout_s": 1})
+    assert cst.state_load_timeout_s("al", root) == 604800
+    assert cst.state_load_timeout_s("az", root) == 1  # a short limit is the operator's choice (the validator accepts it too)
+
+
+def test_an_out_of_range_value_falls_back_to_the_shared_limit_on_both_load_paths(tmp_path, monkeypatch):
+    root = _root(tmp_path, monkeypatch, **{"al.scrape.load_timeout_s": 10**30})
+    cfg = {"load_timeout_seconds": 7200, "memory_prefix": "prod"}
+    assert cst._load_timeout_s("al", root, cfg) == 7200
+    assert _local_load(root, "al", cfg) == [7200]
 
 
 def test_the_limit_is_the_states_own_else_the_shared_else_two_hours(tmp_path, monkeypatch):

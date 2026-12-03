@@ -296,17 +296,22 @@ def state_max_wait_s(jurisdiction: str, root: str) -> int | None:
     return seconds
 
 
+# SYNC-228: the longest per-state load limit accepted (7 days). A larger number is a typo, not a limit: it would make the load
+# effectively unbounded, and an enormous int can overflow subprocess's timeout arithmetic. Same bound in the ddp-open-states validator.
+_MAX_LOAD_TIMEOUT_S = 7 * 24 * 3600
+
+
 def state_load_timeout_s(jurisdiction: str, root: str) -> int | None:
     """SYNC-228: the manifest's optional `scrape.load_timeout_s` for one state, or None (use `cloud_path.fargate.
     load_timeout_seconds`). Read at LOAD time, from the manifest the file's mtime keeps current, so it also reaches a run that was
-    launched (and persisted its fargate_cfg) before the value was set. A value that is not a positive whole number is ignored with
-    a warning (the ddp-open-states validator refuses it anyway)."""
+    launched (and persisted its fargate_cfg) before the value was set. A value that is not a positive whole number of at most 7 days is
+    ignored with a warning (the ddp-open-states validator refuses it anyway)."""
     from ddp_sync.services.jurisdiction_enrollment import manifest_value
 
     seconds = manifest_value(jurisdiction, ("scrape", "load_timeout_s"), root, optional=True)
     if seconds is None:
         return None
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 0 < seconds <= _MAX_LOAD_TIMEOUT_S:
         logger.warning("load_timeout_s_invalid_ignored", jurisdiction=jurisdiction, value=seconds)
         return None
     return seconds
