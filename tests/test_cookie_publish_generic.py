@@ -122,6 +122,7 @@ def test_the_trigger_starts_a_one_off_publish_with_the_given_prefix():
     "/trigger/cookie-publish/ks?prefix=dev",                   # so is any prefix that is not a probe's
     "/trigger/cookie-publish/ks?prefix=prod-dev-probe-1",      # must START with dev-probe-
     "/trigger/cookie-publish/ks?prefix=dev-probe-",            # and name something after it
+    "/trigger/cookie-publish/ks?prefix=dev-probe-ks-1203%0A",  # a trailing newline is not a safe character (`$` would allow it)
     "/trigger/cookie-publish/ks?prefix=..%2Fprod",
     "/trigger/cookie-publish/kansas?prefix=dev-probe-ks-1203",
     "/trigger/cookie-publish/k1?prefix=dev-probe-ks-1203",
