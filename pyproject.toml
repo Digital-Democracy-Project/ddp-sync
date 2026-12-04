@@ -10,6 +10,10 @@ requires-python = ">=3.11"
 dependencies = [
     # Web framework
     "fastapi>=0.109.0",
+    # SYNC-235: fastapi pulls in opentelemetry-api and pip took the newest. 1.46.0 broke every request on the
+    # 12-04 image (TypeError: get_logger() takes 1 positional argument but 3 ..., fastapi/telemetry/_asgi.py:332, HTTP 500;
+    # 1.45.3 answers 200). Keep this cap until a fastapi/opentelemetry pair is proven by a GET against a built image.
+    "opentelemetry-api>=1.45.3,<1.46",
     "uvicorn[standard]>=0.27.0",
 
     # Scheduler
