@@ -2208,10 +2208,26 @@ async def run_people_pull_job(config: dict | None = None) -> dict[str, Any]:
         if status == "failed":
             logger.error("openstates_people_pull: failed", error=error, duration_seconds=duration)
             await asyncio.to_thread(_alert_scrape_failure, "people pull", error or "unknown error", duration)
-        return {"success": status == "completed", "error": error, "duration_seconds": duration, **extra}
+        return {"success": status in ("completed", "skipped"), "error": error, "duration_seconds": duration, **extra}
 
     try:
         before = await asyncio.to_thread(_people_head, people_dir)
+        # SYNC-234: a checkout pinned to a commit on purpose (detached HEAD) can never fast-forward, and `git pull` there
+        # fails with "You are not currently on a branch". That is the operator's choice, not a failed scrape: skip it,
+        # say why, and do not alert. (rev-parse --abbrev-ref prints HEAD when detached.)
+        if await asyncio.to_thread(_people_branch, people_dir) == "HEAD":
+            sha = before.get("sha", "unknown")
+            logger.warning("openstates_people_pull: skipped, checkout is on a detached HEAD", head_sha=sha)
+            return await _finish(
+                "skipped",
+                skipped=True,
+                reason=(
+                    f"the people checkout is on a detached HEAD at {sha[:8]} (pinned to a commit), so it cannot "
+                    "fast-forward; not pulled. Check the branch out again (for example ddp/main) to resume"
+                ),
+                head_sha_before=before.get("sha"),
+                head_commit_date_before=before.get("date"),
+            )
         returncode, stdout_bytes, stderr_bytes, timed_out, _stalled = await asyncio.to_thread(
             _run_with_group_kill,
             ["git", "-C", people_dir, "pull", "--ff-only"],
