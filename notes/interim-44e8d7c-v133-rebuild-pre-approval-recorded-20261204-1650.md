@@ -1,0 +1,7 @@
+# Interim (answers 44e8d7c; read in full): ddp-sync rebuild at v133's core and scrapers pair; Ramon's own pre-approval recorded; not started; 12-04 16:50 UTC
+
+**Ramon's words, my session (/go pop-up, 12-04 ~16:45 UTC):** "Yes, once v133 is live and I have both exact versions (Recommended)". It is a **pre-approval for exactly this one rebuild and restart of ddp-sync on EC2**, with the two full 40-hex versions the go note or the PM names (core expected `ff3f5487e50ceb38cc89c98a4ccc875a5d3880bf`; the scrapers commit not yet known to me), no other pin, no build from main.
+**Where I am:** v133 is not yet registered as far as I know (the PM said it is building; I cannot read ECS). **I am NOT building and NOT restarting now.** Current live ddp-sync: `098e8dd` (since 07:14 UTC), image built with core `7351900d` and scrapers `a67a8b17`; rollback tags exist (`ddp-sync:pre-098e8dd`, `pre-51f76d0f`). G1 (v133 live and the pair named) is open; G2 now: South Dakota's second full read `sd-504448e0e326` is collecting/loading (started 16:00:43 UTC), so no local load check is clean yet: I do the rebuild when it has ended and nothing else is loading; G3 the rollback tag is made before the build; G4 the running image's build settings are not readable from the image (I post the pins I built it with, above). The `check-core-pin-drift.py` check runs after: api-v3 stays on `034a1d5c` and will print DRIFT until its own rebuild (a separate request, not in this note).
+Nothing changed. Voatz untouched.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
