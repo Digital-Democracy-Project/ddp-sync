@@ -604,8 +604,8 @@ class OpenStatesSource:
                             "name": person.get("name"),
                             "party": person.get("party"),
                             "state": jurisdiction.upper(),
-                            "chamber": person.get("current_role", {}).get("org_classification"),
-                            "district": person.get("current_role", {}).get("district"),
+                            "chamber": (person.get("current_role") or {}).get("org_classification"),
+                            "district": (person.get("current_role") or {}).get("district"),
                         },
                         source=source_name,
                     )
@@ -724,7 +724,8 @@ class OpenStatesSource:
                 return None
 
             # Extract jurisdiction from current role
-            current_role = person.get("current_role", {})
+            # SYNC-233: api-v3 publishes "current_role": null for a member who has not started or has retired
+            current_role = person.get("current_role") or {}
             # Map jurisdiction to state abbreviation
             state = ""
             if person.get("jurisdiction", {}).get("classification") == "state":
