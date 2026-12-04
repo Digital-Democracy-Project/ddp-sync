@@ -756,6 +756,17 @@ openstates_scrape:
     alert_tiers_days: [3, 7, 14]
     repeat_days: 7
 
+  # OPEN-1265: daily comparison of upstream openstates' current and upcoming regular-session dates with our fork's (ddp-open-states
+  # check-session-dates.py; read-only: it never writes the session list, the broker or Voatz). A Voatz poll closes on the last day of
+  # its session, so a changed date matters. Alerts (post_alert) only for a NEW difference or a read failure. Off unless the host sets
+  # SESSION_DATE_CHECK_ENABLED=true (one host); this `enabled` is ALSO required, and it and the time are re-read by a running ddp-sync
+  # (SYNC-232), so they need no restart. SHIPPED DISABLED until Ramon's go. Status for reviewers:
+  # <openstates_root>/logs/session-date-status.json; candidates a person records: logs/session-date-candidates.json
+  session_date_check:
+    enabled: false
+    sync_time_utc: "13:30"
+    repeat_days: 7
+
   # OPEN-330 (OPEN-318 slice 5): daily check that THIS host's live copy of this file (only its timing map since SYNC-157)
   # agrees with ddp-open-states' jurisdictions.yaml, and that the manifest on this host can be read and is current enough to check. Alerts through
   # post_alert when the findings change, then every repeat_days. Default off per host: a host sets
