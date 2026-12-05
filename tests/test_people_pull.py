@@ -203,3 +203,48 @@ def test_shipped_yaml_has_people_pull_block():
 
     cfg = yaml.safe_load(Path("config/sync_schedule.yaml").read_text())
     assert cfg["openstates_scrape"]["people_pull"]["sync_time_utc"] == "03:00"
+
+
+@pytest.mark.asyncio
+async def test_detached_head_is_skipped_with_a_clear_reason_and_no_failure_alert():
+    """SYNC-234: a people checkout pinned to a commit (detached HEAD) can never fast-forward. No pull is run, the flow
+    status says `skipped` with the sha and how to resume, and nothing is alerted as a failed scrape."""
+    head, _branch, st, alert = _common()
+    with _run() as run, head, patch(f"{MOD}._people_branch", return_value="HEAD"), st as status, alert as mock_alert:
+        result = await run_people_pull_job(CONFIG)
+    run.assert_not_called()
+    mock_alert.assert_not_called()
+    assert result["success"] is True and result["skipped"] is True
+    rec = status.await_args.args[1]
+    assert rec["status"] == "skipped"
+    assert rec["error"] is None
+    assert "detached HEAD" in rec["reason"] and "abc" in rec["reason"] and "check" in rec["reason"]
+    assert rec["head_sha_before"] == "abc"
+
+
+@pytest.mark.asyncio
+async def test_a_real_detached_checkout_is_skipped_and_left_untouched(tmp_path):
+    """No mocks on git: pin a real clone to a commit; the job skips it and the checkout does not move."""
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(tmp_path)}
+
+    def git(*a, cwd):
+        return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+    origin, root = tmp_path / "origin", tmp_path / "root"
+    origin.mkdir()
+    root.mkdir()
+    git("init", "-q", "-b", "main", cwd=origin)
+    (origin / "f").write_text("1")
+    git("add", "f", cwd=origin)
+    git("commit", "-q", "-m", "one", cwd=origin)
+    git("clone", "-q", str(origin), str(root / "people"), cwd=tmp_path)
+    pinned = git("rev-parse", "HEAD", cwd=root / "people")
+    git("checkout", "-q", "--detach", pinned, cwd=root / "people")
+    (origin / "f").write_text("2")
+    git("commit", "-q", "-am", "two", cwd=origin)
+    with patch(f"{MOD}._write_flow_status", new=AsyncMock()) as status, patch(f"{MOD}._alert_scrape_failure") as mock_alert:
+        result = await run_people_pull_job({"openstates_root": str(root)})
+    assert result["success"] is True and result["skipped"] is True
+    assert status.await_args.args[1]["status"] == "skipped"
+    mock_alert.assert_not_called()
+    assert git("rev-parse", "HEAD", cwd=root / "people") == pinned
