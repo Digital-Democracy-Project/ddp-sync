@@ -1285,16 +1285,17 @@ async def test_the_named_document_wins_even_where_the_old_inference_would_differ
 
 
 @pytest.mark.asyncio
-async def test_an_empty_diff_makes_no_transition_but_can_be_a_baseline():
-    """`""` means the text was identical to its baseline: nothing to say, so no changelog;
-    the next version's diff can still name it."""
+async def test_an_empty_diff_is_a_transition_and_can_be_a_baseline():
+    """`""` means the text was identical to its baseline (SYNC-240, reversing SYNC-110's "nothing to say"): a real hop,
+    whose changelog says plainly that the law text did not change; the next version's diff can still name it."""
     result = await _transitions_for([
         _ver("Introduced"),
         _ver("Substitute #1", diff="", base="Introduced"),
         _ver("House Amendment 1"),
         _ver("Substitute #2", diff=_DIFF, base="Substitute #1"),
     ])
-    assert result == [("Substitute #1", "Substitute #2", "text of Substitute #1")]
+    assert result == [("Introduced", "Substitute #1", "text of Introduced"),
+                      ("Substitute #1", "Substitute #2", "text of Substitute #1")]
 
 
 @pytest.mark.asyncio
