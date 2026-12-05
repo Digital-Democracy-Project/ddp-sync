@@ -530,8 +530,9 @@ async def get_archived_version_transitions(bill_openstates_id: str) -> dict | No
 
     Returns:
         {"transitions": [...], "versions": versions} if at least one
-        transition's old_bill_source + diff_source are both archived and
-        non-empty, else None -- covering every "not available" case
+        transition's old_bill_source and diff_source are both archived (a
+        diff_source of "" is a computed comparison of unchanged text, SYNC-240),
+        else None -- covering every "not available" case
         identically (no versions at all, exactly one version, no version
         pair with a computed diff yet, local api-v3 unreachable/rejecting/
         non-JSON, or the bill not found), same never-abort, pre-check-not-
@@ -591,11 +592,17 @@ async def get_archived_version_transitions(bill_openstates_id: str) -> dict | No
     transitions: list[dict] = []
     for newer in versions:
         diff_source = newer.get("diff_from_previous_version")
-        if not diff_source:
+        if diff_source is None:
             # Either `newer` is itself unclassifiable (api-v3 never attaches
             # a diff to a STAGE_UNKNOWN version) or its true diff-lineage
             # predecessor's text simply isn't archived yet -- either way,
             # nothing to generate for this hop right now.
+            #
+            # SYNC-240: only None (or the key absent) means "not computed". An
+            # empty string is a computed comparison: the text is the same as
+            # the baseline's after cleaning (ddp-open-states stores it as ""),
+            # a real hop whose changelog says plainly that the law text did
+            # not change. It used to be dropped here like None (SYNC-110).
             continue
         older = _baseline_version(versions, newer)
         if older is None:

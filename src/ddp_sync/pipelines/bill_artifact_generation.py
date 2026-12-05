@@ -869,6 +869,24 @@ async def _dispatch_and_write_changelog(
             diff_source=diff_source,
             on_task_created=_track,
         )
+        # SYNC-240: an unchanged-text hop ("" diff) is handed to LegBot so it can answer "no change to the law text". A
+        # LegBot that does not know that answer yet declines an empty diff as `diff_unavailable` (AGENTS-311 is the fix).
+        # That decline is not a real failure of this hop: writing a failed row would count as "present" under the
+        # never-regenerate rule (AC2/BROKER-130) and keep the later, correct row from ever being written. So nothing is
+        # written, exactly as before this ticket, until LegBot answers.
+        declined = dispatch_result.get("answer")
+        if (
+            diff_source == ""
+            and isinstance(declined, dict)
+            and declined.get("insufficient_information")
+            and declined.get("reason") == "diff_unavailable"
+        ):
+            logger.info(
+                "bill_changelog_empty_diff_declined_by_legbot_nothing_written",
+                bill_openstates_id=bill_openstates_id,
+                version_note=version_note,
+            )
+            return {"status": "not_applicable"}
         try:
             return await _write_changelog_answer(
                 answer=dispatch_result["answer"],
