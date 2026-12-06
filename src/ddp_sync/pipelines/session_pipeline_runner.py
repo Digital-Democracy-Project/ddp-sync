@@ -76,7 +76,7 @@ from ddp_sync.pipelines.concept_statement_dispatch import (
 from ddp_sync.pipelines.policy_statement_dispatch import dispatch_and_store_policy_statements
 from ddp_sync.services import activity, run_pause
 from ddp_sync.services.jev_client import JevError
-from ddp_sync.services.legbot_client import LegBotDispatchError, legbot_requester
+from ddp_sync.services.legbot_client import EmptyBillTextError, LegBotDispatchError, legbot_requester
 from ddp_sync.slack_alerts import post_alert
 from ddp_sync.services.broker_client import (
     BrokerClientError,
@@ -92,6 +92,7 @@ from ddp_sync.services.jurisdiction_enrollment import default_root, enrolled
 from ddp_sync.services.local_openstates_client import (
     get_archived_bill_text,
     get_current_version_identity,
+    get_empty_bill_reason,
     list_current_session_bill_candidates,
 )
 from ddp_sync.services.replica_freshness import check_bill_version_freshness
@@ -763,6 +764,7 @@ async def _process_bill_inner(
         "policy_statement_judge_none": 0,
         "policy_statement_shortlisted": 0,  # SYNC-218: drafts narrowed by LegBot's policy_concepts, and drafts that fell back to the whole list
         "policy_statement_shortlist_fallback": 0,
+        "skipped_empty_bill": None,  # SYNC-241: "no_version", "no_text" or "text_too_short" when the bill was skipped as an empty shell
         "dependency_failure": None,  # SYNC-196: "jev", "broker", "legbot" or "other" when a dependency failed this bill
         "duration_seconds": None,
         "error": None,
@@ -831,6 +833,20 @@ async def _process_bill_inner(
                 jurisdiction_iso2=jurisdiction_iso2.upper(),
             )
             result["replica_freshness_content_check_bypassed"] = True
+
+    # SYNC-241: an empty bill shell (no version, no text, or text under the readable minimum) is skipped here, before the
+    # broker read, the version read and any dispatch. Nothing is written (no failed row, no placeholder), so BROKER-130's
+    # never-regenerate rule is never triggered and the next run offers the bill again once its text has arrived. It is
+    # a skip, not a failure: a no-version bill used to land in `artifacts_failed` through `session_pipeline_no_version_identity`.
+    # One content rule for every state; nothing here reads a label or an enrolment. An api-v3 that cannot answer gives None
+    # and the bill goes on exactly as before.
+    empty_reason = await get_empty_bill_reason(bill_openstates_id)
+    if empty_reason is not None:
+        logger.info("skipped_empty_bill", run_id=run_id, gov_id=gov_id, bill_openstates_id=bill_openstates_id,
+                    reason=empty_reason)
+        result["skipped_empty_bill"] = empty_reason
+        result["duration_seconds"] = time.monotonic() - bill_started
+        return result
 
     try:
         coverage = await get_bill_artifacts(
@@ -1093,6 +1109,9 @@ async def _process_bill_inner(
                 result["artifacts_not_applicable"].append(artifact_type)
             else:
                 result["artifacts_failed"].append(artifact_type)
+        except EmptyBillTextError:
+            # SYNC-241: the dispatch refused unreadable text (already logged there as a bug): nothing was sent or written
+            result["artifacts_not_applicable"].append(artifact_type)
         except Exception as exc:
             # Broad on purpose: LegBotDispatchError, BrokerClientError, and
             # bill_changelog's own ArchivedVersionMismatchError are all
@@ -1678,6 +1697,7 @@ async def run_legbot_pipeline(
         "truncated": truncated,
         "duration_seconds": round(time.monotonic() - run_started, 3),
         "peak_memory_mb": round(_peak_memory_mb(), 1),
+        "bills_skipped_empty": sum(1 for r in results if r.get("skipped_empty_bill")),  # SYNC-241
         "results": results,
     }
     if include_policy_statement:  # SYNC-196: the run-level failure report; other runs' summaries are unchanged
@@ -1691,6 +1711,7 @@ async def run_legbot_pipeline(
         truncated=truncated,
         duration_seconds=summary["duration_seconds"],
         peak_memory_mb=summary["peak_memory_mb"],
+        bills_skipped_empty=summary["bills_skipped_empty"],
     )
     if include_policy_statement:
         logger.info("session_pipeline_policy_statement_run_status", run_id=run_id, status=status, bills_failed=failed_bills,
@@ -1984,6 +2005,8 @@ async def _watch_no_progress(run_id: str, jurisdiction_iso2: str, session_code: 
 def _bill_outcome(bill_result: dict) -> str:
     """SYNC-178: one bill's result as `ddp-sync status` counts it: "failed" (an error or a failed result type),
     "generated" (LegBot wrote at least one result type), else "skipped" (nothing was needed)."""
+    if bill_result.get("skipped_empty_bill"):  # SYNC-241: an empty shell is a skip, whatever else the result holds
+        return "skipped"
     if bill_result.get("error") or bill_result.get("artifacts_failed") or bill_result.get("policy_statement_failed"):
         return "failed"
     if bill_result.get("artifacts_generated") or bill_result.get("policy_statement_statements"):

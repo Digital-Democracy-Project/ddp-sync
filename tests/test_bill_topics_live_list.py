@@ -37,7 +37,7 @@ class _Settings:
 def isolated():
     with patch.dict(gen._bill_topics_cache, clear=True), \
             patch.object(gen, "get_settings", return_value=_Settings()), \
-            patch.object(gen, "get_archived_bill_text", new=AsyncMock(return_value="BILL TEXT")):
+            patch.object(gen, "get_archived_bill_text", new=AsyncMock(return_value="THE FULL TEXT OF THE BILL, LONG ENOUGH TO READ")):
         yield
 
 

@@ -36,7 +36,7 @@ class _Settings:
 
 def _ver(note, *, diff=None, base=None, date=""):
     version = {"note": note, "date": date, "current_document_id": f"doc:{note}",
-               "links": [{"url": f"https://x/{note}", "raw_text": f"text of {note}"}]}
+               "links": [{"url": f"https://x/{note}", "raw_text": f"the full archived text of {note}"}]}
     if diff is not None:
         version["diff_from_previous_version"] = diff
     if base is not None:
@@ -65,7 +65,7 @@ async def test_an_empty_comparison_with_archived_baseline_text_is_a_transition()
     [transition] = result["transitions"]
     assert transition["diff_source"] == ""
     assert (transition["old_version_note"], transition["new_version_note"]) == ("Introduced", "Chapter 55")
-    assert transition["old_bill_source"] == "text of Introduced"
+    assert transition["old_bill_source"] == "the full archived text of Introduced"
 
 
 @pytest.mark.asyncio

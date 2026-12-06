@@ -652,12 +652,12 @@ async def test_archived_bill_text_picks_latest_not_first_with_raw_text():
             {
                 "note": "Introduced",
                 "date": "2026-01-01",
-                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Old text."}],
+                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Old text of the introduced version."}],
             },
             {
                 "note": "Engrossed",
                 "date": "2026-02-01",
-                "links": [{"url": "https://x/engrossed.pdf", "raw_text": "New text."}],
+                "links": [{"url": "https://x/engrossed.pdf", "raw_text": "New text of the engrossed version."}],
             },
         ]
     }
@@ -669,7 +669,7 @@ async def test_archived_bill_text_picks_latest_not_first_with_raw_text():
     ), _patch_async_client(mock_client):
         result = await get_archived_bill_text("some-uuid")
 
-    assert result == "New text."
+    assert result == "New text of the engrossed version."
 
 
 # ---------------------------------------------------------------------------
@@ -689,12 +689,12 @@ async def test_bill_version_document_text_matches_exact_natural_key():
             {
                 "note": "Introduced",
                 "date": "2026-01-01",
-                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Old text."}],
+                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Old text of the introduced version."}],
             },
             {
                 "note": "Engrossed",
                 "date": "2026-02-01",
-                "links": [{"url": "https://x/engrossed.pdf", "raw_text": "New text."}],
+                "links": [{"url": "https://x/engrossed.pdf", "raw_text": "New text of the engrossed version."}],
             },
         ]
     }
@@ -711,7 +711,7 @@ async def test_bill_version_document_text_matches_exact_natural_key():
             source_url="https://x/introduced.pdf",
         )
 
-    assert result == "Old text."
+    assert result == "Old text of the introduced version."
 
 
 @pytest.mark.asyncio
@@ -724,7 +724,7 @@ async def test_bill_version_document_text_none_when_natural_key_not_found():
             {
                 "note": "Introduced",
                 "date": "2026-01-01",
-                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Old text."}],
+                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Old text of the introduced version."}],
             },
         ]
     }
@@ -831,8 +831,8 @@ async def test_changelog_inputs_happy_path():
     response = MagicMock()
     response.status_code = 200
     response.json.return_value = _versions_response(
-        introduced_raw_text="Archived introduced text.",
-        engrossed_raw_text="Archived engrossed text.",
+        introduced_raw_text="Archived introduced text of the bill.",
+        engrossed_raw_text="Archived engrossed text of the bill.",
         engrossed_diff="--- Introduced\n+++ Engrossed\n@@ -1 +1 @@\n-old\n+new\n",
     )
     mock_client.get = AsyncMock(return_value=response)
@@ -845,7 +845,7 @@ async def test_changelog_inputs_happy_path():
 
     versions = result.pop("versions")
     assert result == {
-        "old_bill_source": "Archived introduced text.",
+        "old_bill_source": "Archived introduced text of the bill.",
         "diff_source": "--- Introduced\n+++ Engrossed\n@@ -1 +1 @@\n-old\n+new\n",
         "old_version_date": "2026-01-01",
         "old_version_note": "Introduced",
@@ -877,12 +877,12 @@ async def test_changelog_inputs_returns_full_history_for_a_three_version_bill():
             {
                 "note": "Introduced",
                 "date": "2026-01-01",
-                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Archived introduced text."}],
+                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Archived introduced text of the bill."}],
             },
             {
                 "note": "Engrossed",
                 "date": "2026-02-01",
-                "links": [{"url": "https://x/engrossed.pdf", "raw_text": "Archived engrossed text."}],
+                "links": [{"url": "https://x/engrossed.pdf", "raw_text": "Archived engrossed text of the bill."}],
                 "diff_from_previous_version": "--- Introduced\n+++ Engrossed\n@@ -1 +1 @@\n-old\n+new\n",
             },
         ]
@@ -898,7 +898,7 @@ async def test_changelog_inputs_returns_full_history_for_a_three_version_bill():
     # Diff pair is still just the immediately-previous version, not "Filed".
     assert result["old_version_note"] == "Introduced"
     assert result["latest_version_note"] == "Engrossed"
-    assert result["old_bill_source"] == "Archived introduced text."
+    assert result["old_bill_source"] == "Archived introduced text of the bill."
     # But the full history -- including "Filed" -- is there for a caller's
     # own backfill to use.
     assert [v["note"] for v in result["versions"]] == ["Filed", "Introduced", "Engrossed"]
@@ -932,8 +932,8 @@ async def test_changelog_inputs_none_when_latest_has_no_diff():
     response = MagicMock()
     response.status_code = 200
     response.json.return_value = _versions_response(
-        introduced_raw_text="Archived introduced text.",
-        engrossed_raw_text="Archived engrossed text.",
+        introduced_raw_text="Archived introduced text of the bill.",
+        engrossed_raw_text="Archived engrossed text of the bill.",
         engrossed_diff=None,
     )
     mock_client.get = AsyncMock(return_value=response)
@@ -957,7 +957,7 @@ async def test_changelog_inputs_none_when_previous_has_no_raw_text():
     response.status_code = 200
     response.json.return_value = _versions_response(
         introduced_raw_text=None,
-        engrossed_raw_text="Archived engrossed text.",
+        engrossed_raw_text="Archived engrossed text of the bill.",
         engrossed_diff="--- Introduced\n+++ Engrossed\n@@ -1 +1 @@\n-old\n+new\n",
     )
     mock_client.get = AsyncMock(return_value=response)
@@ -1044,11 +1044,11 @@ def _three_version_response(*, engrossed_diff="present", enrolled_diff="present"
     # names the document it was taken against.
     filed = {
         "note": "Filed", "date": "2025-12-01", "current_document_id": 1,
-        "links": [{"url": "https://x/filed.pdf", "raw_text": "Archived filed text."}],
+        "links": [{"url": "https://x/filed.pdf", "raw_text": "Archived filed text of the bill."}],
     }
     introduced = {
         "note": "Introduced", "date": "2026-01-01", "current_document_id": 2,
-        "links": [{"url": "https://x/introduced.pdf", "raw_text": "Archived introduced text."}],
+        "links": [{"url": "https://x/introduced.pdf", "raw_text": "Archived introduced text of the bill."}],
     }
     if engrossed_diff is not None:
         introduced["diff_from_previous_version"] = (
@@ -1057,7 +1057,7 @@ def _three_version_response(*, engrossed_diff="present", enrolled_diff="present"
         introduced["diff_baseline_id"] = 1
     engrossed = {
         "note": "Engrossed", "date": "2026-02-01", "current_document_id": 3,
-        "links": [{"url": "https://x/engrossed.pdf", "raw_text": "Archived engrossed text."}],
+        "links": [{"url": "https://x/engrossed.pdf", "raw_text": "Archived engrossed text of the bill."}],
     }
     if enrolled_diff is not None:
         engrossed["diff_from_previous_version"] = (
@@ -1087,9 +1087,9 @@ async def test_version_transitions_walks_every_hop_not_just_the_last():
     transitions = result["transitions"]
     assert [t["new_version_note"] for t in transitions] == ["Introduced", "Engrossed"]
     assert transitions[0]["old_version_note"] == "Filed"
-    assert transitions[0]["old_bill_source"] == "Archived filed text."
+    assert transitions[0]["old_bill_source"] == "Archived filed text of the bill."
     assert transitions[1]["old_version_note"] == "Introduced"
-    assert transitions[1]["old_bill_source"] == "Archived introduced text."
+    assert transitions[1]["old_bill_source"] == "Archived introduced text of the bill."
     # Oldest-transition-first -- api-v3's own array order, walked forward.
     assert transitions[0]["new_version_date"] < transitions[1]["new_version_date"]
     assert [v["note"] for v in result["versions"]] == ["Filed", "Introduced", "Engrossed"]
@@ -1164,7 +1164,7 @@ async def test_version_transitions_skips_a_hop_missing_old_raw_text():
             {"note": "Filed", "date": "2025-12-01", "links": []},  # no raw_text archived
             {
                 "note": "Introduced", "date": "2026-01-01",
-                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Archived introduced text."}],
+                "links": [{"url": "https://x/introduced.pdf", "raw_text": "Archived introduced text of the bill."}],
                 "diff_from_previous_version": "--- Filed\n+++ Introduced\n@@ -1 +1 @@\n-a\n+b\n",
             },
         ]
@@ -1222,7 +1222,7 @@ def _ver(note, *, diff=None, text=True, media_type=None, date="", base=None):
     if media_type is not None:
         link["media_type"] = media_type
     if text:
-        link["raw_text"] = f"text of {note}"
+        link["raw_text"] = f"the full archived text of {note}"
     version = {"note": note, "date": date, "links": [link], "current_document_id": f"doc:{note}"}
     if diff is not None:
         version["diff_from_previous_version"] = diff
@@ -1263,8 +1263,8 @@ async def test_old_side_is_the_document_the_diff_names_not_the_previous_entry():
         _ver("Substitute #2", diff=_DIFF, base="Substitute #1"),
     ])
     assert result == [
-        ("Introduced", "Substitute #1", "text of Introduced"),
-        ("Substitute #1", "Substitute #2", "text of Substitute #1"),
+        ("Introduced", "Substitute #1", "the full archived text of Introduced"),
+        ("Substitute #1", "Substitute #2", "the full archived text of Substitute #1"),
     ]
 
 
@@ -1279,8 +1279,8 @@ async def test_the_named_document_wins_even_where_the_old_inference_would_differ
         _ver("Substitute #2", diff=_DIFF, base="Introduced"),
     ])
     assert result == [
-        ("Introduced", "Substitute #1", "text of Introduced"),
-        ("Introduced", "Substitute #2", "text of Introduced"),
+        ("Introduced", "Substitute #1", "the full archived text of Introduced"),
+        ("Introduced", "Substitute #2", "the full archived text of Introduced"),
     ]
 
 
@@ -1294,8 +1294,8 @@ async def test_an_empty_diff_is_a_transition_and_can_be_a_baseline():
         _ver("House Amendment 1"),
         _ver("Substitute #2", diff=_DIFF, base="Substitute #1"),
     ])
-    assert result == [("Introduced", "Substitute #1", "text of Introduced"),
-                      ("Substitute #1", "Substitute #2", "text of Substitute #1")]
+    assert result == [("Introduced", "Substitute #1", "the full archived text of Introduced"),
+                      ("Substitute #1", "Substitute #2", "the full archived text of Substitute #1")]
 
 
 @pytest.mark.asyncio
@@ -1338,7 +1338,7 @@ async def test_massachusetts_chapter_law_against_the_bill_pdf_is_kept():
         _ver("Bill Text", media_type="application/pdf"),
         _ver("Chapter Law Text (Enacted)", diff=_DIFF, media_type="text/html", base="Bill Text"),
     ])
-    assert result == [("Bill Text", "Chapter Law Text (Enacted)", "text of Bill Text")]
+    assert result == [("Bill Text", "Chapter Law Text (Enacted)", "the full archived text of Bill Text")]
 
 
 @pytest.mark.asyncio
