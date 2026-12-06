@@ -55,6 +55,7 @@ raw_text, on the same single-bill detail endpoint.
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from typing import Literal
 
@@ -87,6 +88,24 @@ def _auth_headers(api_key: str | None) -> dict[str, str]:
 # already runs after the archive job itself has finished).
 _RESOLVE_SESSIONS_MAX_ATTEMPTS = 3
 _RESOLVE_SESSIONS_RETRY_BACKOFF_SECONDS = 2.0
+
+
+# SYNC-241: the ONE rule for "this bill has text LegBot can read". A bill shell (no version, no text, or a text of page
+# markers and a few characters) must never cost a LegBot task or a row. The limit is a content rule, never a label or a state:
+# measured on all 97,948 bills of the 32 states on the replica (2026-12-05), 25 stops 3 shells and 0 real bills (the smallest
+# real text is 48 characters); 50 would stop 5 real one-sentence repeal bills. Kept here, beside the readers, so a text that
+# is not readable is None for every caller at once.
+MIN_BILL_TEXT_CHARS = 25
+_PAGE_MARKER_LINE = re.compile(r"^\s*(?:\d+\s+)?of\s+\d+\s*$", re.IGNORECASE)  # "2 of 5", or the "of 2" Massachusetts leaves
+
+
+def bill_text_is_readable(text: object) -> bool:
+    """True when `text` has at least MIN_BILL_TEXT_CHARS non-whitespace characters once the lines that are only a page
+    marker ("N of M") are removed. Not a string, empty, blank and marker-only text are all unreadable."""
+    if not isinstance(text, str):
+        return False
+    body = "\n".join(line for line in text.splitlines() if not _PAGE_MARKER_LINE.match(line))
+    return len("".join(body.split())) >= MIN_BILL_TEXT_CHARS
 
 
 async def get_archived_bill_text(bill_openstates_id: str) -> str | None:
@@ -176,10 +195,42 @@ def _latest_raw_text(data: dict) -> str | None:
     latest = versions[-1]
     for link in latest.get("links") or []:
         raw_text = link.get("raw_text")
-        if raw_text:
+        if bill_text_is_readable(raw_text):  # SYNC-241: not just truthy
             return raw_text
 
     return None
+
+
+def empty_bill_reason(data: dict) -> str | None:
+    """Why a bill detail has no readable text for LegBot (SYNC-241), else None: "no_version", "no_text" (the latest version
+    has no archived text) or "text_too_short" (it has some, but under MIN_BILL_TEXT_CHARS once page markers are removed).
+    The latest version is the one LegBot is handed (`_latest_raw_text`), so it is the one judged."""
+    versions = data.get("versions") or []
+    if not versions:
+        return "no_version"
+    if _latest_raw_text(data) is not None:
+        return None
+    if any(link.get("raw_text") for link in versions[-1].get("links") or []):
+        return "text_too_short"
+    return "no_text"
+
+
+async def get_empty_bill_reason(bill_openstates_id: str) -> str | None:
+    """`empty_bill_reason` for one bill, read from the same single-bill detail endpoint as the readers around it. None when
+    the bill has readable text AND when api-v3 cannot answer (unreachable, rejecting, non-JSON, bill not found): a caller
+    skips a bill only on a read that really showed it empty, so an outage changes nothing. Never raises."""
+    settings = get_settings()
+    if not settings.local_openstates_api_base:
+        return None
+    url = f"{settings.local_openstates_api_base}/bills/ocd-bill/{bill_openstates_id}"
+    try:
+        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
+            resp = await client.get(url, params={"include": "versions"}, headers=_auth_headers(settings.local_openstates_api_key))
+        if resp.status_code >= 400:
+            return None
+        return empty_bill_reason(resp.json())
+    except (httpx.RequestError, ValueError):
+        return None
 
 
 async def get_bill_version_document_text(
@@ -244,7 +295,7 @@ async def get_bill_version_document_text(
         for link in version.get("links") or []:
             if link.get("url") == source_url:
                 raw_text = link.get("raw_text")
-                return raw_text if raw_text else None
+                return raw_text if bill_text_is_readable(raw_text) else None  # SYNC-241
 
     return None
 
@@ -455,7 +506,7 @@ def _text_link(version: dict) -> dict | None:
     """The link carrying the archived document api-v3 chose for this version --
     the only link it attaches `raw_text` to."""
     for link in version.get("links") or []:
-        if link.get("raw_text"):
+        if bill_text_is_readable(link.get("raw_text")):  # SYNC-241
             return link
     return None
 
@@ -611,6 +662,16 @@ async def get_archived_version_transitions(bill_openstates_id: str) -> dict | No
                 bill_openstates_id=bill_openstates_id,
                 new_version_note=newer.get("note", ""),
                 diff_baseline_id=newer.get("diff_baseline_id"),
+            )
+            continue
+        if _text_link(newer) is None:
+            # SYNC-241: the new side has no readable text, so this is an empty bill, not a comparison (an all-removed
+            # diff against nothing). Nothing is written; the next run reads it again. Only when BOTH texts are readable
+            # does an empty `diff_source` mean "no change" (SYNC-240), so this test comes first and never looks at the diff.
+            logger.info(
+                "bill_changelog_transition_skipped_new_text_unreadable",
+                bill_openstates_id=bill_openstates_id,
+                new_version_note=newer.get("note", ""),
             )
             continue
         old_link = _text_link(older)

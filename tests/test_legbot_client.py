@@ -1019,7 +1019,7 @@ class TestPollInterval:
         ), _patch_async_client(
             _mock_client(statuses=["queued", "queued", "completed"], task_id=task_id)
         ), patch("ddp_sync.services.legbot_client.asyncio.sleep", new=_record):
-            await dispatch_bill_question("bill text", "summary_500char")
+            await dispatch_bill_question("the full text of the bill, long enough to read", "summary_500char")
 
         assert slept, "the poll loop never slept -- did the loop change shape?"
         assert all(d == 0.25 for d in slept), f"slept {slept}, expected 0.25s each"

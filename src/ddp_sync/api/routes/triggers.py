@@ -639,7 +639,18 @@ async def trigger_legbot_analyze_bill(
 
     broker_api_base, broker_api_token = _resolve_ondemand_broker_target(x_ddp_environment)
 
-    from ddp_sync.services.local_openstates_client import get_current_version_identity
+    from ddp_sync.services.local_openstates_client import get_current_version_identity, get_empty_bill_reason
+
+    # SYNC-241: an empty bill answers 409 BEFORE the `pending` placeholder below exists. A pending row counts as present
+    # (never regenerated), and a result that comes back not_applicable used to leave it pending for ever.
+    empty_reason = await get_empty_bill_reason(body.bill_openstates_id)
+    if empty_reason is not None:
+        logger.info("skipped_empty_bill bill_openstates_id=%s artifact_type=%s reason=%s", body.bill_openstates_id,
+                    body.artifact_type, empty_reason)
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "empty_bill", "reason": empty_reason, "bill_openstates_id": body.bill_openstates_id},
+        )
 
     version = await get_current_version_identity(body.bill_openstates_id)
     if version is None:

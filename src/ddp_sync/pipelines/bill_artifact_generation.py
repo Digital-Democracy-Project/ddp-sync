@@ -345,6 +345,19 @@ def _pin_fields(answer: dict) -> dict:
     return {key: (answer.get(key) or None) for key in ("model_version", "prompt_version", "prompt_hash")}
 
 
+# SYNC-241: the reason a LegBot that refuses bill text it finds unreadable (ddp-agents INGEST, AGENTS-314) puts on its decline.
+# A different reason from `diff_unavailable` (SYNC-240): that one says a comparison could not be made, this one says there
+# is no readable bill text at all.
+BILL_TEXT_EMPTY_REASON = "bill_text_empty"
+
+
+def _is_bill_text_empty_decline(answer: object) -> bool:
+    """True for a decline whose reason is `bill_text_empty`. Not a failure of any bill: no row is written, so the next run
+    asks again (a failed row would count as "present" under the never-regenerate rule, BROKER-130)."""
+    return (isinstance(answer, dict) and bool(answer.get("insufficient_information"))
+            and answer.get("reason") == BILL_TEXT_EMPTY_REASON)
+
+
 async def _resolve_bill_source(bill_openstates_id: str) -> str | None:
     """Resolve a bill's current text from ddp-open-states' own archive --
     the only source. No live-URL fallback anymore.
@@ -504,6 +517,10 @@ async def generate_and_store_bill_artifact(
         resolved_bill_source, question_type, topic_list=taxonomy, **redo_args)
     answer = dispatch_result["answer"]
     model_name = dispatch_result.get("backend")
+    if _is_bill_text_empty_decline(answer):  # SYNC-241: before the failed-row branch below
+        logger.info("bill_text_empty_declined_by_legbot_nothing_written", bill_openstates_id=bill_openstates_id,
+                    artifact_type=artifact_type)
+        return {"status": "not_applicable"}
     if taxonomy is not None and answer.get("topics_version") not in (None, taxonomy["version"]):
         logger.warning("bill_topics_list_version_mismatch", bill_openstates_id=bill_openstates_id,
                        sent=taxonomy["version"], answered=answer.get("topics_version"))
@@ -632,6 +649,10 @@ async def _write_changelog_answer(
             f"bill_changelog answer is not a dict (got {type(answer).__name__}) -- "
             "cannot be processed, likely a corrupted stored task_result.json"
         )
+    if _is_bill_text_empty_decline(answer):  # SYNC-241: also for a recovered answer; never a failed row
+        logger.info("bill_text_empty_declined_by_legbot_nothing_written", bill_openstates_id=bill_openstates_id,
+                    artifact_type="bill_changelog", version_note=version_note)
+        return {"status": "not_applicable"}
     if answer.get("insufficient_information"):
         # SYNC-47: a flagged answer that still carries real structural
         # content is published, not discarded -- see

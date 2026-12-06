@@ -103,6 +103,21 @@ def _no_polled_bill_lookup(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_empty_bill_lookup(monkeypatch):
+    """SYNC-241: a session run and the on-demand route each ask api-v3 once whether the bill is an empty shell. The default
+    `LOCAL_OPENSTATES_API_BASE` is this Mac's real api-v3, so without this a test would make a real read per bill; here the
+    answer is "not empty" (None). A test of the rule itself calls the function it imported at its top, or sets this back."""
+    from ddp_sync.pipelines import session_pipeline_runner
+    from ddp_sync.services import local_openstates_client
+
+    async def _not_empty(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(session_pipeline_runner, "get_empty_bill_reason", _not_empty)
+    monkeypatch.setattr(local_openstates_client, "get_empty_bill_reason", _not_empty)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_cloudwatch_logs(monkeypatch):
     """SYNC-213: a successful Fargate load now reads the load and collection tasks' logs for the run's filing figures, so a
     test that runs one without injecting a logs client would build a real boto3 CloudWatch Logs client and, on a machine with

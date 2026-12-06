@@ -15,7 +15,7 @@ from ddp_sync.services import jurisdiction_enrollment as je
 from ddp_sync.services.legbot_client import dispatch_bill_question
 from tests import sync157_manifest
 
-TEXT = "BILL TEXT"
+TEXT = "THE FULL TEXT OF THE BILL, LONG ENOUGH TO READ"
 KWARGS = {
     "bill_openstates_id": "8d71a94e-0000-0000-0000-000000000001",
     "jurisdiction": "OR",

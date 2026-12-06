@@ -24,6 +24,8 @@ from ddp_sync.services.broker_client import BrokerClientError
 from ddp_sync.services.jev_client import JevError, JevScorer
 from ddp_sync.services.legbot_client import LegBotDispatchError, dispatch_bill_question
 
+SRC = "the full text of the bill, long enough to be read"
+
 CUTOFF = 0.7
 _FIXTURE = Path(__file__).parent / "fixtures" / "policy_statement_scale100.json.gz"
 
@@ -928,8 +930,8 @@ async def test_broker_write_posts_the_payload_and_raises_on_any_error(monkeypatc
 @pytest.mark.asyncio
 async def test_dispatch_bill_question_sends_statements_for_policy_statement_only():
     with patch("ddp_sync.services.legbot_client._dispatch_and_await", new=AsyncMock(return_value={"answer": {}})) as mock:
-        await dispatch_bill_question("src", "policy_statement", statements=["a", "b"])
-        assert mock.await_args.args[0] == {"bill_source": "src", "question_type": "policy_statement", "caller": "ddp_sync",
+        await dispatch_bill_question(SRC, "policy_statement", statements=["a", "b"])
+        assert mock.await_args.args[0] == {"bill_source": SRC, "question_type": "policy_statement", "caller": "ddp_sync",
                                            "statements": ["a", "b"]}
-        await dispatch_bill_question("src", "bill_summary")
+        await dispatch_bill_question(SRC, "bill_summary")
         assert "statements" not in mock.await_args.args[0]

@@ -33,6 +33,7 @@ import httpx
 import structlog
 
 from ddp_sync.config import get_settings
+from ddp_sync.services.local_openstates_client import bill_text_is_readable
 from ddp_sync.services.loop_guard import DiskReadTimeout, run_disk_read
 
 logger = structlog.get_logger()
@@ -156,6 +157,18 @@ class LegBotDispatchError(Exception):
     """
 
 
+class EmptyBillTextError(LegBotDispatchError):
+    """The bill text handed to a bill dispatch is not readable (SYNC-241: under MIN_BILL_TEXT_CHARS once page markers are
+    removed). Raised BEFORE a CAMS task exists, so nothing is spent and nothing is written. Every ddp-sync read already
+    returns None for such text, so reaching this means a caller skipped that rule: it is logged as a bug."""
+
+
+def _refuse_unreadable_text(text: str, *, what: str) -> None:
+    if not bill_text_is_readable(text):
+        logger.error("empty_bill_reached_dispatch", what=what, chars=len(text) if isinstance(text, str) else None)
+        raise EmptyBillTextError(f"{what} is not readable bill text (SYNC-241): not dispatched")
+
+
 # SYNC-166: why LegBot could not judge a logo at all (AGENTS-240 writes it into a failed judge_logo task's record):
 # its vision server would not fit in memory, or stayed busy. Neither says anything about the image.
 LOGO_JUDGE_UNAVAILABLE_CODES = ("memory_full", "server_busy")
@@ -249,6 +262,7 @@ async def dispatch_bill_question(
             DELETE of the CAMS task before raising (SYNC-20) -- see
             _dispatch_and_await's own docstring.
     """
+    _refuse_unreadable_text(bill_source, what="bill_source")  # SYNC-241
     payload = {
         "bill_source": bill_source,
         "question_type": question_type,
@@ -326,6 +340,9 @@ async def dispatch_bill_changelog(
             DELETE of the CAMS task before raising (SYNC-20) -- see
             _dispatch_and_await's own docstring.
     """
+    # SYNC-241: the OLD text only. `diff_source` is never tested here: "" is a computed comparison of two readable texts
+    # (SYNC-240), a real hop, not an empty bill.
+    _refuse_unreadable_text(old_bill_source, what="old_bill_source")
     return await _dispatch_and_await(
         {
             "old_bill_source": old_bill_source,
