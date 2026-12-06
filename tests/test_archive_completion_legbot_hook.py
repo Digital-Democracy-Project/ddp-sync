@@ -53,6 +53,17 @@ from ddp_sync.pipelines.openstates_archive import (
 pytestmark = pytest.mark.usefixtures("legbot_stand_in_manifest")
 
 
+@pytest.fixture(autouse=True)
+def _every_session_open(monkeypatch):
+    """SYNC-243's session-date filter has its own tests (test_sync_243_legbot_handoff_session_filter.py); here every
+    resolved session passes, so this file keeps testing the hand-off mechanics only."""
+
+    async def _all(_jurisdiction, codes):
+        return list(codes)
+
+    monkeypatch.setattr("ddp_sync.pipelines.openstates_archive._sessions_worth_handing_to_legbot", _all)
+
+
 def _enabled_settings(**overrides) -> SyncSettings:
     """Defaults to the Mac-capable path (cams_api_token set) -- most of this file's
     existing coverage predates the Mac/EC2 split and assumes in-process dispatch.
