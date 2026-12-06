@@ -31,7 +31,7 @@ import os
 import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 import boto3
@@ -744,6 +744,77 @@ async def _wireguard_trigger_failed(jurisdiction_iso2: str, session_code: str, e
         logger.error("archiver_triggered_legbot_alert_failed", jurisdiction=jurisdiction_iso2, error=str(e))
 
 
+def _today_utc() -> date:
+    """Today's date for the hand-off filter below. A function so tests can pin the clock."""
+    return datetime.now(timezone.utc).date()
+
+
+def _session_is_open_for_legbot(session: Any, today: date) -> bool | None:
+    """SYNC-243: True/False for one api-v3 session, None when its dates cannot be read.
+
+    Kept when it starts in 2027 or later, or has not ended (blank end date, or end date today or later).
+    api-v3 sends each date as a strict YYYY-MM-DD string or blank (a blank start date is not an error). A date that
+    is present but is not such a date (a bare year, a bad day, a non-string) is unreadable: None, whichever field it
+    is in, and it is never judged from a prefix of the text."""
+    try:
+        start = (getattr(session, "start_date", "") or "").strip()
+        end = (getattr(session, "end_date", "") or "").strip()
+        start_date = date.fromisoformat(start) if start else None
+        end_date = date.fromisoformat(end) if end else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if start_date is not None and start_date.year >= 2027:
+        return True
+    return end_date is None or end_date >= today
+
+
+async def _sessions_worth_handing_to_legbot(jurisdiction: str, session_codes: list[str]) -> list[str]:
+    """SYNC-243: keep only the touched sessions that start in 2027 or later or have not ended yet.
+
+    A full re-archive of an old, finished session touches every bill, so `resolve_touched_sessions` returns the
+    whole finished session and LegBot was handed thousands of bills (2026-12-05: Rhode Island 2026, 3,016 bills;
+    US 119, 20,371; Michigan 2025-26, 4,381). Dates come from api-v3's own session list (the reader the rest of
+    ddp-sync uses, `OpenStatesSource.fetch_jurisdiction`), never the scraper's active flag. No setting, no state test.
+
+    Fails CLOSED: if the session list or a session's date cannot be read, that session is dropped and logged at
+    ERROR, because the alternative is handing a whole unknown session (possibly 20,000 bills, ~30 hours) to
+    LegBot; a dropped session costs one named log line and a person can start it on purpose through
+    POST /trigger/bill-artifact-generation. Each dropped session is one log line naming jurisdiction and code."""
+    from ddp_sync.ingestion.sources.openstates import OpenStatesSource
+
+    try:
+        info = await OpenStatesSource(get_settings()).fetch_jurisdiction(jurisdiction.lower())
+    except Exception as e:  # noqa: BLE001 -- the hook must never raise into the archive job
+        logger.error("archiver_triggered_legbot_session_dates_unreadable", jurisdiction=jurisdiction, error=str(e))
+        info = None
+    try:
+        by_code = {s.identifier: s for s in (info.sessions if info else [])}
+    except Exception as e:  # noqa: BLE001 -- an unreadable session list is the same failure as no list
+        logger.error("archiver_triggered_legbot_session_dates_unreadable", jurisdiction=jurisdiction, error=str(e))
+        by_code = {}
+    today = _today_utc()
+    kept: list[str] = []
+    for code in session_codes:
+        session = by_code.get(code)
+        verdict = _session_is_open_for_legbot(session, today) if session is not None else None
+        if verdict:
+            kept.append(code)
+        elif verdict is None:
+            logger.error(
+                "archiver_triggered_legbot_session_dropped_dates_unreadable",
+                jurisdiction=jurisdiction,
+                session_code=code,
+            )
+        else:
+            logger.info(
+                "archiver_triggered_legbot_session_dropped_finished",
+                jurisdiction=jurisdiction,
+                session_code=code,
+                end_date=session.end_date,
+            )
+    return kept
+
+
 async def _maybe_trigger_legbot_for_archive(
     jurisdiction: str,
     archive_started_at: datetime,
@@ -862,6 +933,11 @@ async def _maybe_trigger_legbot_for_archive(
             jurisdiction=jurisdiction,
             since=archive_started_at.isoformat(),
         )
+        return
+
+    # SYNC-243: before BOTH hand-off paths below.
+    session_codes = await _sessions_worth_handing_to_legbot(jurisdiction, session_codes)
+    if not session_codes:
         return
 
     if not mac_capable:

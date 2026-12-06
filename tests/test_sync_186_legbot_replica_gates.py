@@ -75,6 +75,10 @@ async def _run_archive_hook(code: str, settings: SyncSettings):
         patch("ddp_sync.pipelines.openstates_archive.get_settings", return_value=settings),
         patch("ddp_sync.services.local_openstates_client.resolve_touched_sessions",
               new=AsyncMock(return_value=["69"])) as resolve,
+        # SYNC-243: the hand-off now reads api-v3's session dates; session "69" has not ended.
+        patch("ddp_sync.ingestion.sources.openstates.OpenStatesSource.fetch_jurisdiction",
+              new=AsyncMock(return_value=SimpleNamespace(
+                  sessions=[SimpleNamespace(identifier="69", start_date="2026-01-01", end_date="")]))),
         patch("ddp_sync.pipelines.scraper_triggered_legbot.trigger_scraper_session_pipeline",
               new=AsyncMock(return_value={"success": True})) as in_process,
         patch("ddp_sync.pipelines.openstates_archive._trigger_legbot_session_via_mac_wireguard",
