@@ -57,6 +57,13 @@ def _local_runner_must_not_run(cmd, env):
     raise AssertionError("the local cloud_loader.py subprocess ran although the state loads on Fargate")
 
 
+class _EmptyLogs:
+    """SYNC-238: a readable, empty log stream (the load wait reads the log; never the real CloudWatch)."""
+
+    def get_log_events(self, **_kwargs):
+        return {"events": []}
+
+
 def _scrape(ecs, *, session_arg="session=2026", alerts=None, **fargate):
     with (
         patch("ddp_sync.pipelines.cloud_scrape_trigger.resolve_rds_database_url", return_value=RDS),
@@ -66,7 +73,7 @@ def _scrape(ecs, *, session_arg="session=2026", alerts=None, **fargate):
     ):
         return cst.run_cloud_scrape(
             "fl", session_arg, "/fake/root", _fargate_config(**fargate), ecs_client=ecs,
-            subprocess_runner=_local_runner_must_not_run,
+            logs_client=_EmptyLogs(), subprocess_runner=_local_runner_must_not_run,
         )
 
 
@@ -128,7 +135,7 @@ def test_with_the_task_secret_on_no_connection_string_is_resolved_or_passed():
          patch("ddp_sync.pipelines.openstates_scrape._alert_scrape_failure"):
         result = cst.run_cloud_scrape(
             "fl", None, "/fake/root", _fargate_config(rds_from_task_secret=True), ecs_client=ecs,
-            subprocess_runner=_local_runner_must_not_run,
+            logs_client=_EmptyLogs(), subprocess_runner=_local_runner_must_not_run,
         )
     assert result["success"] is True, result
     command, env = _overrides(ecs.run_task_calls[1])
@@ -167,14 +174,14 @@ def test_a_load_task_that_cannot_start_is_reported_without_the_connection_string
     assert "db.example.internal" not in result["error"]  # the address is cut too, not only the password
 
 
-def test_a_load_past_its_ceiling_is_stopped_and_only_then_its_import_lock_released():
+def test_a_silent_load_is_stopped_and_only_then_its_import_lock_released():
     ecs = TwoTaskEcs(["arn:task/collect", "arn:task/load"],
                      describe_responses=[_stopped_response(exit_code=0), _running_response()])
     released = []
     with patch.object(cst.inflight_fargate_jobs, "_client", FakeRedisClient()), \
          patch("ddp_sync.pipelines.cloud_scrape_trigger._release_stopped_run_lock",
                side_effect=lambda ecs_client, arn, *lock: released.append((arn, *lock[:3])) or "lock released"):
-        result = _scrape(ecs, load_timeout_seconds=0)
+        result = _scrape(ecs, stall_seconds=0)  # SYNC-238: silence, not a ceiling, stops a load
     assert result["success"] is False
     assert ecs.stop_task_calls and ecs.stop_task_calls[0]["task"] == "arn:task/load"
     assert released == [("arn:task/load", "fl_2026", result["cloud_run_id"], "_import_lock")]
@@ -190,7 +197,7 @@ def test_a_failed_stop_request_releases_no_lock():
     with patch.object(cst.inflight_fargate_jobs, "_client", FakeRedisClient()), \
          patch("ddp_sync.pipelines.cloud_scrape_trigger._release_stopped_run_lock",
                side_effect=AssertionError("released a lock after a failed stop")):
-        result = _scrape(ecs, load_timeout_seconds=0)
+        result = _scrape(ecs, stall_seconds=0)  # SYNC-238: silence, not a ceiling, stops a load
     assert result["success"] is False
 
 
@@ -208,7 +215,7 @@ def test_a_restart_during_the_load_waits_for_that_load_task_and_starts_no_second
     with patch.object(cst.inflight_fargate_jobs, "_client", FakeRedisClient()):
         result = cst.resume_inflight_fargate_job(
             "fl-0123456789ab", _record(load_task_arn="arn:task/load"), ecs_client=ecs,
-            subprocess_runner=_local_runner_must_not_run,
+            logs_client=_EmptyLogs(), subprocess_runner=_local_runner_must_not_run,
         )
     assert result["success"] is True, result
     assert ecs.run_task_calls == []

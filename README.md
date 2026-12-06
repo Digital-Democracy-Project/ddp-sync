@@ -659,6 +659,13 @@ hand-written Redis value can get it onto a nightly job.
 cadence is exactly the YAML floors. Enablement steps and rollback are documented in
 `config/sync_schedule.yaml` beside the flag.
 
+### When a Fargate load gets stopped (SYNC-238)
+
+A load that runs as its own Fargate task (`scrape.load_on_fargate`) follows the same silence rule as a cloud scrape: it is stopped only
+after `stall_seconds` (45 min) with no new line in its task log, never because `load_timeout_seconds` ran out while it logs. That limit
+(or a state's `scrape.load_timeout_s`) is only the age of one "still running" alert. The load importer must keep logging while it
+works (a periodic line), or a healthy long load would count as silent. A local load is unchanged: killed at the limit.
+
 ### When a scrape gets killed (OPEN-155, 2026-08-25)
 
 A scrape is ended because it **stopped making progress**, not because a clock ran out. A watchdog
