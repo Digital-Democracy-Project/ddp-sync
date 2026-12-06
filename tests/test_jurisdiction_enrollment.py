@@ -449,3 +449,24 @@ def test_manifest_value_reads_one_field_and_spells_usa_as_us(root):
     assert je.manifest_value("usa", ("scrape", "fargate_max_wait_s"), root) == 7
     assert je.manifest_value("fl", ("scrape", "fargate_max_wait_s"), root) is None  # field missing: None, logged
     assert je.manifest_value("zz", ("scrape", "fargate_max_wait_s"), root) is None
+
+
+# --- SYNC-242: the retired enrollment.replica_routing field does not matter either way ------------------------------
+
+@pytest.mark.parametrize("carries_field", [False, True])
+def test_a_manifest_loads_with_or_without_the_retired_replica_routing_field(tmp_path, carries_field):
+    manifest = {code: _entry(**kw) for code, kw in (("fl", {"embedding": True}), ("nc", {"search_refresh": True}))}
+    for e in manifest.values():
+        e["enrollment"]["legbot_replica"] = True
+        if carries_field:
+            e["enrollment"]["replica_routing"] = True
+    (tmp_path / "jurisdictions.yaml").write_text(yaml.safe_dump(manifest))
+    assert je.manifest_codes("embedding", str(tmp_path)) == ["fl"]
+    assert je.manifest_codes("legbot_replica", str(tmp_path)) == ["fl", "nc"]
+    assert je.manifest_codes("search_refresh", str(tmp_path)) == ["nc"]
+
+
+def test_replica_routing_is_no_longer_a_feature(root):
+    assert "replica_routing" not in je._FEATURES
+    with pytest.raises(KeyError):
+        je.manifest_codes("replica_routing", root)

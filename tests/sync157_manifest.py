@@ -22,7 +22,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": False,
    "legbot_replica": False,
-   "replica_routing": False,
    "search_refresh": False
   },
   "name": "Alabama",
@@ -50,7 +49,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": True,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": True
   },
   "name": "Arizona",
@@ -78,7 +76,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": True,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": True
   },
   "name": "Florida",
@@ -106,7 +103,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": False,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": False
   },
   "name": "Louisiana",
@@ -134,7 +130,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": False,
    "legbot_replica": True,
-   "replica_routing": False,
    "search_refresh": False
   },
   "name": "Massachusetts",
@@ -162,7 +157,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": True,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": True
   },
   "name": "Michigan",
@@ -190,7 +184,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": False,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": True
   },
   "name": "North Carolina",
@@ -218,7 +211,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": False,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": False
   },
   "name": "Nebraska",
@@ -246,7 +238,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": False,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": False
   },
   "name": "Pennsylvania",
@@ -274,7 +265,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": True,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": True
   },
   "name": "United States (Congress)",
@@ -302,7 +292,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": True,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": True
   },
   "name": "Utah",
@@ -330,7 +319,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": True,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": True
   },
   "name": "Virginia",
@@ -358,7 +346,6 @@ MANIFEST = {
    "cloud_path": True,
    "embedding": True,
    "legbot_replica": True,
-   "replica_routing": True,
    "search_refresh": True
   },
   "name": "Washington",

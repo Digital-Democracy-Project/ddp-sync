@@ -19,11 +19,11 @@ from ddp_sync.services import jurisdiction_enrollment as je
 
 
 def _entry(tier="secondary", status="live", archive=True, embedding=False, search_refresh=False, cloud_path=False,
-           replica_routing=True, legbot_replica=True):
+           legbot_replica=True):
     return {
         "tier": tier, "status": status, "archive": {"enabled": archive, "scheduled": archive},
         "enrollment": {"embedding": embedding, "search_refresh": search_refresh, "cloud_path": cloud_path,
-                       "replica_routing": replica_routing, "legbot_replica": legbot_replica,
+                       "legbot_replica": legbot_replica,
                        "broker_bill_event_signal": False},
         # SYNC-157: the per-state behaviour ddp-sync reads from here
         "scrape": {"sweep_import": False, "full_walk": False, "retry": False, "cadence_escalation": True,
@@ -36,7 +36,7 @@ MANIFEST = {
     "fl": _entry("primary", embedding=True, search_refresh=True, cloud_path=True),
     "us": _entry("primary", embedding=True, search_refresh=True, cloud_path=True),
     "nc": _entry("secondary", search_refresh=True, cloud_path=True),
-    "al": _entry("secondary", status="paused", replica_routing=False, legbot_replica=False),
+    "al": _entry("secondary", status="paused", legbot_replica=False),
 }
 
 # SYNC-157: the config holds no per-state list; only `openstates_scrape.timing` can disagree with the manifest.

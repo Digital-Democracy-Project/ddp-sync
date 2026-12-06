@@ -42,8 +42,7 @@ _FEATURES = {
     "embedding": (lambda e: e["enrollment"]["embedding"], False),
     "search_refresh": (lambda e: e["enrollment"]["search_refresh"], False),
     "cloud_path": (lambda e: e["enrollment"]["cloud_path"], True),
-    # OPEN-330: the two env-var lists, spelled "us" like the env values themselves.
-    "replica_routing": (lambda e: e["enrollment"]["replica_routing"], False),
+    # OPEN-330: the LegBot hand-off list, spelled "us" like the env value itself.
     "legbot_replica": (lambda e: e["enrollment"]["legbot_replica"], False),
     # SYNC-152: ONE rule for "the states we scrape", read by every reader (the scheduler's per-state pipeline jobs, the
     # manual trigger, the cadence review, the drift check): status is not paused or probing. A state added at Stage 0 joins
