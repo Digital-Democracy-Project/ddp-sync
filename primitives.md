@@ -807,7 +807,7 @@ status write fails, the de-duplication cannot persist and the alert repeats dail
 is logged).
 
 **First-run checklist (per host, before leaving `JURISDICTION_DRIFT_CHECK_ENABLED=true` on):** pull the host's
-ddp-open-states checkout (so the manifest has `replica_routing` and `legbot_replica`), set the flag, restart,
+ddp-open-states checkout (so the manifest has `legbot_replica`), set the flag, restart,
 `POST /trigger/openstates-scrape/drift-check`, then confirm the `jurisdiction_drift_check: done` log line and
 `ddp:flow:jurisdiction_drift_check`, and (once, on purpose) that a deliberately wrong list produces the Slack alert and
 that correcting it clears the signature. Mac first.
