@@ -955,7 +955,7 @@ async def _process_bill_inner(
         archived_text = await get_archived_bill_text(bill_openstates_id)
         if archived_text:
             try:
-                await ensure_bill_exists(
+                await _ensure_bill_exists_retrying(
                     jurisdiction=jurisdiction_iso2,
                     session_code=session_code,
                     gov_id=gov_id,
@@ -1426,8 +1426,9 @@ async def run_legbot_pipeline(
     Returns:
         {
             "bills_considered": int,   # how many candidates were actually looked at
-            "bills_processed": int,    # always equal to bills_considered today
-                                        # (no early-abort reason exists)
+            "bills_processed": int,    # bills_considered less the bills never started and (SYNC-245) the
+                                        # bills whose ensure-bill-exists failed
+            "bills_ensure_failed": int,  # SYNC-245: bills the broker refused to ensure (error "ensure_failed: ...")
             "truncated": bool,         # True if more bills exist beyond bills_considered
             "duration_seconds": float, # whole-run wall-clock time
             "peak_memory_mb": float,   # this process' peak RSS so far, at run end
@@ -1683,6 +1684,7 @@ async def run_legbot_pipeline(
     # SYNC-196: only a policy_statement run reports failures this way; every other run keeps `status` "completed" as before
     not_started = sum(1 for r in results if r.get("not_started")) if include_policy_statement else 0
     failed_bills = breaker.failed if include_policy_statement else 0
+    ensure_failed = sum(1 for r in results if _ensure_failed(r))  # SYNC-245
     if not include_policy_statement or (failed_bills == 0 and not_started == 0):
         status = "completed"
     elif breaker.tripped and failed_bills >= len(results) - not_started:
@@ -1693,7 +1695,8 @@ async def run_legbot_pipeline(
 
     summary = {
         "bills_considered": bills_considered,
-        "bills_processed": len(results) - not_started,
+        "bills_processed": len(results) - not_started - ensure_failed,
+        "bills_ensure_failed": ensure_failed,  # SYNC-245: the broker refused to ensure the bill: no artifact, not processed
         "truncated": truncated,
         "duration_seconds": round(time.monotonic() - run_started, 3),
         "peak_memory_mb": round(_peak_memory_mb(), 1),
@@ -1707,7 +1710,8 @@ async def run_legbot_pipeline(
         "session_pipeline_run_end",
         run_id=run_id,
         bills_considered=bills_considered,
-        bills_processed=len(results) - not_started,
+        bills_processed=len(results) - not_started - ensure_failed,
+        bills_ensure_failed=ensure_failed,
         truncated=truncated,
         duration_seconds=summary["duration_seconds"],
         peak_memory_mb=summary["peak_memory_mb"],
@@ -1891,6 +1895,36 @@ async def run_single_bill_full(
     return result
 
 
+
+
+# SYNC-245: the broker answers 400 "No LegislativeSession found" to a caller that races the session row's first creation
+# (BROKER-718). Waits before retry 1, 2 and 3, the same shape as `jev_client._RETRY_DELAYS`: a blip, not an outage.
+_ENSURE_RETRY_DELAYS = (2.0, 5.0, 10.0)
+_NO_SESSION_400 = "(400)"
+_NO_SESSION_TEXT = "No LegislativeSession found"
+
+
+async def _ensure_retry_sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)  # one name for tests to replace, so none of them waits
+
+
+async def _ensure_bill_exists_retrying(**kwargs) -> dict:
+    """SYNC-245: `ensure_bill_exists`, asked again (after `_ENSURE_RETRY_DELAYS`) only when the broker answered that one 400.
+    Any other error, and the same 400 after the last retry, is raised as before."""
+    for delay in _ENSURE_RETRY_DELAYS:
+        try:
+            return await ensure_bill_exists(**kwargs)
+        except BrokerClientError as exc:
+            if _NO_SESSION_400 not in str(exc) or _NO_SESSION_TEXT not in str(exc):
+                raise
+            logger.warning("session_pipeline_ensure_bill_retry", gov_id=kwargs.get("gov_id"), wait_seconds=delay, error=str(exc))
+        await _ensure_retry_sleep(delay)
+    return await ensure_bill_exists(**kwargs)
+
+
+def _ensure_failed(bill_result: dict) -> bool:
+    """SYNC-245: the broker refused to ensure this bill, so nothing was generated for it."""
+    return str(bill_result.get("error") or "").startswith("ensure_failed")
 
 
 def _failure_source(exc: BaseException) -> str:
