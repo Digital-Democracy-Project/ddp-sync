@@ -223,6 +223,9 @@ async def test_year_heuristic_is_gone_when_flag_missing_or_api_down():
 
 class _Settings:
     local_openstates_api_base = "http://local"
+    cams_api_token = "cams"  # a host with CAMS access (the Mac): the route answers the local api-v3
+    rds_openstates_api_base = ""
+    rds_openstates_api_key = ""
     local_openstates_api_key = "k"
 
 

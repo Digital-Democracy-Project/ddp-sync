@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from ddp_sync.config import SyncSettings
@@ -3709,3 +3710,31 @@ async def test_a_state_with_legbot_replica_true_proceeds_even_with_no_env_list(t
         result = await run_legbot_pipeline("fl", "2026F", ["bill_summary"], True, limit=10,
                                            include_concept_statements=False, retry_failed=False)
     assert result["results"][0]["error"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["unreachable", "rejected"])
+async def test_a_dry_run_whose_api_v3_cannot_be_read_fails_and_never_reports_zero_considered(failure):
+    """SYNC-244: through the REAL candidate lookup (only the HTTP call is faked). Before the fix an unreachable or
+    rejecting api-v3 made the lookup return [] and the dry run answered bills_considered 0 in 0.04 s."""
+    from ddp_sync.services.local_openstates_client import CandidateListError
+
+    if failure == "unreachable":
+        get = AsyncMock(side_effect=httpx.ConnectError("connection refused"))
+    else:
+        get = AsyncMock(return_value=MagicMock(status_code=403))
+    client = AsyncMock()
+    client.get = get
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=client)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    settings = SimpleNamespace(local_openstates_api_base="http://localhost:8002", local_openstates_api_key="",
+                               cams_api_token="cams", rds_openstates_api_base="", rds_openstates_api_key="")
+    with patch("ddp_sync.services.local_openstates_client.get_settings", return_value=settings), patch(
+        "ddp_sync.services.local_openstates_client.httpx.AsyncClient", return_value=cm
+    ):
+        with pytest.raises(CandidateListError):
+            await run_legbot_pipeline(
+                "fl", "2026F", ["bill_summary"], False, limit=10, dry_run=True,
+                include_concept_statements=False, retry_failed=False,
+            )

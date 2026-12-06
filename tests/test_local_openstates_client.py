@@ -14,6 +14,8 @@ import httpx
 import pytest
 
 from ddp_sync.services.local_openstates_client import (
+    CandidateListError,
+    find_bill,
     get_archived_bill_text,
     get_archived_changelog_inputs,
     get_archived_version_transitions,
@@ -22,11 +24,15 @@ from ddp_sync.services.local_openstates_client import (
     list_current_session_bill_candidates,
     resolve_touched_sessions,
 )
+from ddp_sync.services.openstates_route import NoOpenStatesRoute
 
 
 @dataclass
 class _FakeSettings:
     local_openstates_api_base: str = "http://localhost:8002"
+    cams_api_token: str = "cams"
+    rds_openstates_api_base: str = ""
+    rds_openstates_api_key: str = ""
     local_openstates_api_key: str = "test-key"
 
 
@@ -592,7 +598,8 @@ async def test_bill_missing_identifier_is_skipped_not_crashed():
 
 
 @pytest.mark.asyncio
-async def test_returns_empty_list_on_unreachable_local_api():
+async def test_unreachable_api_v3_raises_instead_of_returning_an_empty_list():
+    # SYNC-244: [] read as "nothing to do" and a dry run said bills_considered 0.
     mock_client = AsyncMock()
     mock_client.get = AsyncMock(side_effect=httpx.ConnectError("connection refused"))
 
@@ -600,36 +607,141 @@ async def test_returns_empty_list_on_unreachable_local_api():
         "ddp_sync.services.local_openstates_client.get_settings",
         return_value=_FakeSettings(),
     ), _patch_async_client(mock_client), _patch_current_session("2026"):
-        result = await list_current_session_bill_candidates("fl", limit=10)
-
-    assert result == []
+        with pytest.raises(CandidateListError):
+            await list_current_session_bill_candidates("fl", limit=10)
 
 
 @pytest.mark.asyncio
-async def test_returns_empty_list_on_error_status():
+@pytest.mark.parametrize("status", [401, 403, 404, 500])
+async def test_rejecting_api_v3_raises_instead_of_returning_an_empty_list(status):
     mock_client = AsyncMock()
     response = MagicMock()
-    response.status_code = 500
+    response.status_code = status
     mock_client.get = AsyncMock(return_value=response)
 
     with patch(
         "ddp_sync.services.local_openstates_client.get_settings",
         return_value=_FakeSettings(),
     ), _patch_async_client(mock_client), _patch_current_session("2026"):
-        result = await list_current_session_bill_candidates("fl", limit=10)
-
-    assert result == []
+        with pytest.raises(CandidateListError):
+            await list_current_session_bill_candidates("fl", limit=10)
 
 
 @pytest.mark.asyncio
-async def test_returns_empty_list_when_no_local_api_base_configured():
+async def test_a_failure_on_a_later_page_raises_and_does_not_return_the_partial_list():
+    ok = MagicMock()
+    ok.status_code = 200
+    ok.json = MagicMock(return_value={
+        "results": [{"id": "ocd-bill/1", "identifier": "HB 1", "sources": []}],
+        "pagination": {"max_page": 2, "total_items": 21},
+    })
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=[ok, httpx.ReadTimeout("slow")])
+
+    with patch(
+        "ddp_sync.services.local_openstates_client.get_settings",
+        return_value=_FakeSettings(),
+    ), _patch_async_client(mock_client), _patch_current_session("2026"):
+        with pytest.raises(CandidateListError):
+            await list_current_session_bill_candidates("fl", limit=None)
+
+
+@pytest.mark.asyncio
+async def test_a_non_json_bill_list_raises():
+    response = MagicMock()
+    response.status_code = 200
+    response.json = MagicMock(side_effect=ValueError("not json"))
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=response)
+
+    with patch(
+        "ddp_sync.services.local_openstates_client.get_settings",
+        return_value=_FakeSettings(),
+    ), _patch_async_client(mock_client), _patch_current_session("2026"):
+        with pytest.raises(CandidateListError):
+            await list_current_session_bill_candidates("fl", limit=10)
+
+
+@pytest.mark.asyncio
+async def test_no_api_v3_configured_raises_instead_of_returning_an_empty_list():
     with patch(
         "ddp_sync.services.local_openstates_client.get_settings",
         return_value=_FakeSettings(local_openstates_api_base=""),
-    ), _patch_current_session("2026"):
-        result = await list_current_session_bill_candidates("fl", limit=10)
+    ), _patch_current_session("2026"), patch("ddp_sync.slack_alerts.post_alert"):
+        with pytest.raises(NoOpenStatesRoute):
+            await list_current_session_bill_candidates("fl", limit=10)
 
-    assert result == []
+
+# SYNC-244: the EC2 host has no CAMS token and an RDS-backed api-v3; `local_openstates_api_base` there is the
+# container's own localhost. The lookup and the per-bill readers must read the route's base and key, never localhost.
+_EC2_RDS = "http://rds-api-v3.internal:8002"
+
+
+def _ec2_settings():
+    return _FakeSettings(cams_api_token="", rds_openstates_api_base=_EC2_RDS, rds_openstates_api_key="rds-key")
+
+
+def _empty_list_response():
+    response = MagicMock()
+    response.status_code = 200
+    response.json = MagicMock(return_value={"results": [], "pagination": {"max_page": 1}})
+    return response
+
+
+@pytest.mark.asyncio
+async def test_the_candidate_lookup_on_ec2_reads_the_rds_api_v3_not_localhost():
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=_empty_list_response())
+
+    with patch(
+        "ddp_sync.services.local_openstates_client.get_settings", return_value=_ec2_settings(),
+    ), _patch_async_client(mock_client), _patch_current_session("2027"):
+        await list_current_session_bill_candidates("ar", limit=10)
+
+    url = mock_client.get.call_args.args[0]
+    assert url == f"{_EC2_RDS}/bills"
+    assert "localhost" not in url
+    assert mock_client.get.call_args.kwargs["headers"] == {"x-api-key": "rds-key"}
+
+
+@pytest.mark.asyncio
+async def test_the_candidate_lookup_on_the_mac_still_reads_the_local_api_v3():
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=_empty_list_response())
+    mac = _FakeSettings(cams_api_token="cams", rds_openstates_api_base=_EC2_RDS, rds_openstates_api_key="rds-key")
+
+    with patch(
+        "ddp_sync.services.local_openstates_client.get_settings", return_value=mac,
+    ), _patch_async_client(mock_client), _patch_current_session("2027"):
+        await list_current_session_bill_candidates("ar", limit=10)
+
+    assert mock_client.get.call_args.args[0] == "http://localhost:8002/bills"
+    assert mock_client.get.call_args.kwargs["headers"] == {"x-api-key": "test-key"}
+
+
+@pytest.mark.asyncio
+async def test_the_per_bill_readers_on_ec2_read_the_rds_api_v3_not_localhost():
+    readers = [
+        get_archived_bill_text,
+        get_current_version_identity,
+        get_archived_changelog_inputs,
+        get_archived_version_transitions,
+        lambda bill_id: get_bill_version_document_text(bill_id, version_note="n", version_date="d", source_url="u"),
+        lambda bill_id: find_bill("ar", "2027", "HB 1"),
+    ]
+    for reader in readers:
+        mock_client = AsyncMock()
+        response = MagicMock()
+        response.status_code = 404
+        mock_client.get = AsyncMock(return_value=response)
+        with patch(
+            "ddp_sync.services.local_openstates_client.get_settings", return_value=_ec2_settings(),
+        ), _patch_async_client(mock_client):
+            await reader("abc")
+        call = mock_client.get.call_args
+        assert call is not None, reader
+        assert call.args[0].startswith(f"{_EC2_RDS}/bills/"), reader
+        assert call.kwargs["headers"] == {"x-api-key": "rds-key"}, reader
 
 
 # ---------------------------------------------------------------------------

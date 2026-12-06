@@ -25,6 +25,9 @@ SINCE = datetime(2026, 1, 1, tzinfo=UTC)
 
 class _Settings:
     local_openstates_api_base = BASE
+    cams_api_token = "cams"  # a host with CAMS access (the Mac): the route answers the local api-v3
+    rds_openstates_api_base = ""
+    rds_openstates_api_key = ""
     local_openstates_api_key = KEY
 
 
