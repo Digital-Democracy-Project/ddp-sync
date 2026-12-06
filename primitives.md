@@ -641,6 +641,16 @@ Ramon: "one singular list that everybody follows"; "every service must read from
   (it can only hold our data), with a log line. Every caller's `_get_api_base_and_key` delegates to it; opaque-id lookups and
   no-state crawls call it without a state. **Deleted:** `openstates_api_base`, `openstates_api_key`,
   `ddp_openstates_jurisdictions` (env `OPENSTATES_API_BASE`, `OPENSTATES_API_KEY`, `DDP_OPENSTATES_JURISDICTIONS`).
+- **The api-v3 readers in `local_openstates_client.py` use that route too (SYNC-244).** `list_current_session_bill_candidates`
+  and the per-bill readers take `(base, key)` from `openstates_route.api_v3`, never `settings.local_openstates_api_base`
+  (on EC2 that is the container's own localhost, so every EC2 dry run said `bills_considered: 0`). The Mac is unchanged
+  (it has a `cams_api_token`, so the route gives the local base). **The candidate lookup no longer returns `[]` when it
+  cannot read api-v3**: it raises `NoOpenStatesRoute` (no route; alerted once by the route) or `CandidateListError`
+  (unreachable, a 4xx/5xx, non-JSON, a failure on a later page), and `run_legbot_pipeline` marks the run failed. `[]` now
+  means api-v3 answered and the session has no bills (or no current session could be named). The per-bill readers stay
+  never-raise (they are optimisations that fall back to the live URL). Do not add a second base setting or turn the
+  raise back into `[]`. Guards: `tests/test_local_openstates_client.py` (EC2 route, Mac unchanged, unreachable / 4xx /
+  non-JSON / later page) and `tests/test_session_pipeline_runner.py::test_a_dry_run_whose_api_v3_cannot_be_read_...`.
 - **Every per-state list is the manifest's.** `jurisdiction_enrollment` features (each `None` = "cannot say", which every
   reader treats as not enrolled): `cloud_path` (the S3 memory backend follows it; no floor list), `embedding`,
   `search_refresh`, `legbot_replica` (no env fallback), `sweep_import`, `full_walk`, `scrape_retry`, `cadence_escalation`,

@@ -115,6 +115,9 @@ def test_empty_bill_reason_names_which_rule_fired():
 
 class _Settings:
     local_openstates_api_base = "http://localhost:8002"
+    cams_api_token = "cams"  # a host with CAMS access (the Mac): the route answers the local api-v3
+    rds_openstates_api_base = ""
+    rds_openstates_api_key = ""
     local_openstates_api_key = ""
 
 
@@ -149,6 +152,22 @@ async def test_get_empty_bill_reason_reads_a_shell_and_stays_quiet_when_api_v3_c
     bad_json = MagicMock(status_code=200)
     bad_json.json.side_effect = ValueError("not json")
     assert await _reason_for(_client_returning(bad_json)) is None
+
+
+@pytest.mark.asyncio
+async def test_get_empty_bill_reason_on_ec2_reads_the_rds_api_v3_not_localhost():
+    """SYNC-244: the conftest stub hides this reader from every other test, so its route is proved here, with the real
+    function (imported at the top of this file)."""
+    ec2 = _Settings()
+    ec2.cams_api_token = ""
+    ec2.rds_openstates_api_base = "http://rds-api-v3.internal:8002"
+    ec2.rds_openstates_api_key = "rds-key"
+    context = _client_returning(_answer(200, _bill(_version(REAL))))
+    with patch(f"{LOCAL}.get_settings", return_value=ec2), patch.object(httpx, "AsyncClient", return_value=context):
+        await get_empty_bill_reason("some-uuid")
+    call = context.__aenter__.return_value.get.call_args
+    assert call.args[0] == "http://rds-api-v3.internal:8002/bills/ocd-bill/some-uuid"
+    assert call.kwargs["headers"] == {"x-api-key": "rds-key"}
 
 
 @pytest.mark.asyncio

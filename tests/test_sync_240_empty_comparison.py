@@ -31,6 +31,9 @@ DECLINED = {"answer": {"insufficient_information": True, "reason": "diff_unavail
 
 class _Settings:
     local_openstates_api_base = "http://localhost:8002"
+    cams_api_token = "cams"  # a host with CAMS access (the Mac): the route answers the local api-v3
+    rds_openstates_api_base = ""
+    rds_openstates_api_key = ""
     local_openstates_api_key = ""
 
 

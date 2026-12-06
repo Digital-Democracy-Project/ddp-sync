@@ -63,6 +63,7 @@ import httpx
 import structlog
 
 from ddp_sync.config import get_settings
+from ddp_sync.services.openstates_route import NoOpenStatesRoute, api_v3
 
 logger = structlog.get_logger()
 
@@ -70,6 +71,21 @@ logger = structlog.get_logger()
 # convention) -- not a WireGuard hop, so this stays short. A slow/hung local
 # api-v3 shouldn't stall bill_source resolution for long before falling back.
 _REQUEST_TIMEOUT_SECONDS = 10.0
+
+
+class CandidateListError(RuntimeError):
+    """api-v3 could not list a session's bills (unreachable, rejected, or not JSON). Raised, never turned into an empty
+    list, so a run cannot report `bills_considered: 0` for a session it never read (SYNC-244)."""
+
+
+def _route(jurisdiction: str | None = None) -> tuple[str, str] | None:
+    """`(base, key)` of THIS host's api-v3 from `openstates_route.api_v3` (SYNC-157), or None when it has none (already
+    alerted once by the route). The per-bill readers use it because they are never-raise optimisations (SYNC-244): on EC2
+    `local_openstates_api_base` is the container's own localhost, the real api-v3 is `rds_openstates_api_base`."""
+    try:
+        return api_v3(get_settings(), jurisdiction)
+    except NoOpenStatesRoute:
+        return None
 
 
 def _auth_headers(api_key: str | None) -> dict[str, str]:
@@ -131,14 +147,15 @@ async def get_archived_bill_text(bill_openstates_id: str) -> str | None:
         bill_source path exactly as if this function didn't exist, never
         abort artifact generation.
     """
-    settings = get_settings()
-    if not settings.local_openstates_api_base:
+    route = _route()
+    if route is None:
         return None
+    api_base, api_key = route
 
     params: dict[str, str] = {"include": "versions"}
-    headers = _auth_headers(settings.local_openstates_api_key)
+    headers = _auth_headers(api_key)
 
-    url = f"{settings.local_openstates_api_base}/bills/ocd-bill/{bill_openstates_id}"
+    url = f"{api_base}/bills/ocd-bill/{bill_openstates_id}"
 
     try:
         async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
@@ -219,13 +236,14 @@ async def get_empty_bill_reason(bill_openstates_id: str) -> str | None:
     """`empty_bill_reason` for one bill, read from the same single-bill detail endpoint as the readers around it. None when
     the bill has readable text AND when api-v3 cannot answer (unreachable, rejecting, non-JSON, bill not found): a caller
     skips a bill only on a read that really showed it empty, so an outage changes nothing. Never raises."""
-    settings = get_settings()
-    if not settings.local_openstates_api_base:
+    route = _route()
+    if route is None:
         return None
-    url = f"{settings.local_openstates_api_base}/bills/ocd-bill/{bill_openstates_id}"
+    api_base, api_key = route
+    url = f"{api_base}/bills/ocd-bill/{bill_openstates_id}"
     try:
         async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
-            resp = await client.get(url, params={"include": "versions"}, headers=_auth_headers(settings.local_openstates_api_key))
+            resp = await client.get(url, params={"include": "versions"}, headers=_auth_headers(api_key))
         if resp.status_code >= 400:
             return None
         return empty_bill_reason(resp.json())
@@ -257,14 +275,15 @@ async def get_bill_version_document_text(
         Never raises, same posture as every other function in this module -- OPEN-275's caller
         treats None as "not ready" and fails closed, it does not need to distinguish why.
     """
-    settings = get_settings()
-    if not settings.local_openstates_api_base:
+    route = _route()
+    if route is None:
         return None
+    api_base, api_key = route
 
     params: dict[str, str] = {"include": "versions"}
-    headers = _auth_headers(settings.local_openstates_api_key)
+    headers = _auth_headers(api_key)
 
-    url = f"{settings.local_openstates_api_base}/bills/ocd-bill/{bill_openstates_id}"
+    url = f"{api_base}/bills/ocd-bill/{bill_openstates_id}"
 
     try:
         async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
@@ -336,14 +355,15 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
         own bill_data object) -- no new network call, no change to any
         existing key, so every existing caller is unaffected.
     """
-    settings = get_settings()
-    if not settings.local_openstates_api_base:
+    route = _route()
+    if route is None:
         return None
+    api_base, api_key = route
 
     params: dict[str, str] = {"include": "versions"}
-    headers = _auth_headers(settings.local_openstates_api_key)
+    headers = _auth_headers(api_key)
 
-    url = f"{settings.local_openstates_api_base}/bills/ocd-bill/{bill_openstates_id}"
+    url = f"{api_base}/bills/ocd-bill/{bill_openstates_id}"
 
     try:
         async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
@@ -433,14 +453,15 @@ async def get_archived_changelog_inputs(bill_openstates_id: str) -> dict | None:
         -- that part is unchanged and still latest-version-only by construction; only the
         raw list available to backfill from is new.
     """
-    settings = get_settings()
-    if not settings.local_openstates_api_base:
+    route = _route()
+    if route is None:
         return None
+    api_base, api_key = route
 
     params: dict[str, str] = {"include": "versions"}
-    headers = _auth_headers(settings.local_openstates_api_key)
+    headers = _auth_headers(api_key)
 
-    url = f"{settings.local_openstates_api_base}/bills/ocd-bill/{bill_openstates_id}"
+    url = f"{api_base}/bills/ocd-bill/{bill_openstates_id}"
 
     try:
         async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
@@ -604,14 +625,15 @@ async def get_archived_version_transitions(bill_openstates_id: str) -> dict | No
         untransformed, for a caller's own BillVersion-ledger backfill (same
         purpose SYNC-30 added it to get_archived_changelog_inputs for).
     """
-    settings = get_settings()
-    if not settings.local_openstates_api_base:
+    route = _route()
+    if route is None:
         return None
+    api_base, api_key = route
 
     params: dict[str, str] = {"include": "versions"}
-    headers = _auth_headers(settings.local_openstates_api_key)
+    headers = _auth_headers(api_key)
 
-    url = f"{settings.local_openstates_api_base}/bills/ocd-bill/{bill_openstates_id}"
+    url = f"{api_base}/bills/ocd-bill/{bill_openstates_id}"
 
     try:
         async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
@@ -778,11 +800,12 @@ async def list_current_session_bill_candidates(
         as a warning specifically so that residual case is observable rather
         than silent.
 
-        Never raises: any failure (no current session resolvable, local
-        api-v3 unreachable/rejecting/non-JSON) returns an empty list, same
-        never-abort-the-run posture as get_archived_bill_text -- a listing
-        failure for one jurisdiction should skip that jurisdiction for this
-        run, not crash the whole batch.
+        An unresolvable current session returns an empty list. An api-v3 that
+        cannot be read (no route, unreachable, a 4xx/5xx, non-JSON) RAISES
+        (`NoOpenStatesRoute` / `CandidateListError`, SYNC-244): an empty list
+        made a dry run on EC2 say `bills_considered: 0` for sessions holding
+        dozens of bills. The only caller, `session_pipeline_runner`, marks the
+        run failed on any exception.
     """
     if limit is not None and limit <= 0:
         return []
@@ -819,11 +842,11 @@ async def list_current_session_bill_candidates(
             return combined
         resolved_session_code = current_codes[0]
 
-    settings = get_settings()
-    if not settings.local_openstates_api_base:
-        return []
+    # SYNC-244: this host's own api-v3 (EC2: the RDS-backed one; the Mac: unchanged), and a failure to read it raises
+    # (NoOpenStatesRoute, CandidateListError) instead of returning [] -- an empty list reads as "nothing to do".
+    api_base, api_key = api_v3(get_settings(), jurisdiction_iso2)
 
-    url = f"{settings.local_openstates_api_base}/bills"
+    url = f"{api_base}/bills"
 
     # Real, separate bug found live while building Step 1, 2026-08-01: this
     # sent jurisdiction_iso2.lower() ("fl"), but api-v3's own jurisdiction
@@ -841,7 +864,7 @@ async def list_current_session_bill_candidates(
     # them was about 28% of a Massachusetts pass for nothing (3,151 of 11,932 on 2026-11-15). An
     # api-v3 without the parameter ignores it and lists everything, as before.
     base_params["bill_types_only"] = "true"
-    headers = _auth_headers(settings.local_openstates_api_key)
+    headers = _auth_headers(api_key)
 
     # Real, separate pagination bug found designing Step 1: per_page=limit
     # was sent as the *page size* to a single GET -- silently under-covering
@@ -884,32 +907,23 @@ async def list_current_session_bill_candidates(
             async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
                 resp = await client.get(url, params=params, headers=headers)
         except httpx.RequestError as exc:
-            logger.warning(
-                "Local api-v3 unreachable -- skipping jurisdiction for this "
-                "batch run",
-                jurisdiction_iso2=jurisdiction_iso2,
-                error=str(exc),
-            )
-            return candidates
+            logger.error("api-v3 unreachable for the bill-list read", jurisdiction_iso2=jurisdiction_iso2,
+                         api_base=api_base, error=str(exc))
+            raise CandidateListError(f"api-v3 at {api_base} unreachable for {jurisdiction_iso2}: {exc}") from exc
 
         if resp.status_code >= 400:
-            logger.warning(
-                "Local api-v3 rejected the bill-list read -- skipping "
-                "jurisdiction for this batch run",
-                jurisdiction_iso2=jurisdiction_iso2,
-                status_code=resp.status_code,
-            )
-            return candidates
+            logger.error("api-v3 rejected the bill-list read", jurisdiction_iso2=jurisdiction_iso2,
+                         api_base=api_base, status_code=resp.status_code)
+            raise CandidateListError(
+                f"api-v3 at {api_base} answered {resp.status_code} to the bill list for {jurisdiction_iso2}")
 
         try:
             data = resp.json()
-        except ValueError:
-            logger.warning(
-                "Local api-v3 returned a non-JSON bill-list response -- "
-                "skipping jurisdiction for this batch run",
-                jurisdiction_iso2=jurisdiction_iso2,
-            )
-            return candidates
+        except ValueError as exc:
+            logger.error("api-v3 returned a non-JSON bill-list response", jurisdiction_iso2=jurisdiction_iso2,
+                         api_base=api_base)
+            raise CandidateListError(
+                f"api-v3 at {api_base} sent a non-JSON bill list for {jurisdiction_iso2}") from exc
 
         for bill in data.get("results", []) or []:
             gov_id = (bill.get("identifier") or "").strip()
@@ -1348,13 +1362,14 @@ async def find_bill(jurisdiction_iso2: str, session: str, identifier: str) -> tu
     "session_code", "gov_id"}; (None, True) when api-v3 answered that there is no such bill; (None, False)
     when it could not answer (unconfigured, unreachable, an error status, a malformed body), so the caller
     can try again later instead of recording the citation as unmatched. Never raises."""
-    settings = get_settings()
-    if not settings.local_openstates_api_base:
+    route = _route(jurisdiction_iso2)
+    if route is None:
         return None, False
-    url = f"{settings.local_openstates_api_base}/bills/{jurisdiction_iso2.lower()}/{session}/{identifier.replace(' ', '')}"
+    api_base, api_key = route
+    url = f"{api_base}/bills/{jurisdiction_iso2.lower()}/{session}/{identifier.replace(' ', '')}"
     try:
         async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
-            resp = await client.get(url, headers=_auth_headers(settings.local_openstates_api_key))
+            resp = await client.get(url, headers=_auth_headers(api_key))
     except httpx.RequestError as exc:
         logger.warning("api-v3 unreachable for a bill lookup", jurisdiction=jurisdiction_iso2, error=str(exc))
         return None, False
