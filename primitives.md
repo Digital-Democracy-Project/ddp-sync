@@ -19,7 +19,7 @@ grep -rn "class <Name>\|def <name>" src/ddp_sync/
 ---
 
 ## A state's own load time limit (`cloud_scrape_trigger.state_load_timeout_s`, SYNC-228)
-The load of one run is bounded by the manifest's optional `scrape.load_timeout_s` (a positive whole number of seconds; null/absent = the shared `cloud_path.fargate.load_timeout_seconds`, 7200). It applies to the local `cloud_loader.py` child and to the Fargate load task's wait, and is read **when the load starts** (`_load_timeout_s`), from the manifest the file's mtime keeps current, not from the fargate_cfg a resumed run persisted at launch: a value set while a collect is running therefore reaches that run's load. A value that is not a positive whole number is ignored with a warning (the ddp-open-states validator refuses it). It needs one ddp-sync restart onto this code, which must not happen during a local load (a restart kills the child; the resume releases its lock and re-runs the load). Do not add a per-state yaml map. (Since SYNC-232 `sync_schedule.yaml`'s `openstates_scrape` and `openstates_archive` blocks ARE re-read while running, see Registration below; every other block is still read once at start.)
+The load of one run is bounded by the manifest's optional `scrape.load_timeout_s` (a positive whole number of seconds; null/absent = the shared `cloud_path.fargate.load_timeout_seconds`, 7200). It is a **kill limit for the local `cloud_loader.py` child** and, since SYNC-238, only the **"still running" alert age** of the Fargate load task's wait (see "The cloud load as a Fargate task"), and is read **when the load starts** (`_load_timeout_s`), from the manifest the file's mtime keeps current, not from the fargate_cfg a resumed run persisted at launch: a value set while a collect is running therefore reaches that run's load. A value that is not a positive whole number is ignored with a warning (the ddp-open-states validator refuses it). It needs one ddp-sync restart onto this code, which must not happen during a local load (a restart kills the child; the resume releases its lock and re-runs the load). Do not add a per-state yaml map. (Since SYNC-232 `sync_schedule.yaml`'s `openstates_scrape` and `openstates_archive` blocks ARE re-read while running, see Registration below; every other block is still read once at start.)
 
 ## Pinecone layer (`services/vector_store.py`)
 
@@ -534,8 +534,13 @@ choice) has its load run as a task of the scrapers image: `RUNNER_SCRIPT=cloud_l
 session args...]`, launched through **`openstates_archive._launch_archive_fargate_task(..., runner=, command=)`**, the
 one launcher for every non-collection task of that image (do not add another `run_task` copy). The task's ARN is added
 to the in-flight record (`inflight_fargate_jobs.record_load_started`), and a resume with it waits for that task instead
-of loading again. Hard ceiling `load_timeout_seconds` (2 h, as the local subprocess had), no stall check; a stop releases
-the loader's `_import_lock` (SYNC-167). `false` or a missing field keeps the local load, unchanged.
+of loading again. **SYNC-238, the silence rule:** the load is waited on in the scrape's stall mode (`_wait_for_task_stop(..., logs_client=)`, the same reader and the
+same `stall_seconds`, 45 min): it is stopped only once its task log has had no new line for that long, and a stop releases the loader's
+`_import_lock` (SYNC-167). A load that keeps logging is never stopped for taking long: `load_timeout_seconds` (or the state's `scrape.load_timeout_s`)
+is only the age at which one "still running" alert goes out, so a state needs no long override (Minnesota's 604800 s one can go once its load runs
+on Fargate; a local load is still killed at the limit). **Precondition:** the importer (`cloud_loader.py`'s `os-update --import`, ddp-open-states)
+logs at the start and end of each record type and is otherwise silent while it writes, so it must emit a periodic line while it works, or any load
+silent for 45 min is stopped. Do not read a database or ECS signal as "activity" here, and do not add a second wait loop. `false` or a missing field keeps the local load, unchanged.
 
 **D2, the RDS login:** `cloud_path.fargate.rds_from_task_secret` (both the scrape and archive blocks, false until the
 task definition carries the RDS secret) stops passing `DATABASE_URL` to the load and archive tasks; ddp-open-states'

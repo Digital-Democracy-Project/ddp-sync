@@ -739,15 +739,18 @@ def _run_load_on_fargate(
     load_task_arn: str | None = None,
     report: dict | None = None,
     openstates_root: str | None = None,
+    logs_client=None,
 ) -> tuple[bool, str]:
     """OPEN-633: run cloud_loader.py as a Fargate task of the scrapers image (`RUNNER_SCRIPT=cloud_loader.py`) instead
     of in this container. Launched through the archive's launcher; the load task's ARN goes into the in-flight record
     so a restarted ddp-sync waits for it instead of starting a second load (`load_task_arn` is that resumed ARN).
 
-    Waited on with a hard ceiling, `load_timeout_seconds` (2 h), the same limit today's local subprocess has: at the
-    ceiling the task is stopped and its `_import_lock` released once ECS reports it STOPPED. The import is one
-    database transaction, so a stopped load leaves nothing behind. No stall check: in stall mode the ceiling stops
-    nothing, and a load is minutes."""
+    SYNC-238: waited on in the scrape's stall mode (a logs client switches it on): the load is stopped only once its
+    task log has had no new line for `stall_seconds` (45 min), and its `_import_lock` is then released once ECS reports
+    it STOPPED. A load that keeps logging is never stopped for taking long: `load_timeout_seconds` (or the state's
+    `scrape.load_timeout_s`) is only the age at which one "still running" alert goes out. The import is one database
+    transaction, so a stopped load leaves nothing behind. The importer must keep logging while it works for this
+    rule to be safe (see primitives.md)."""
     from ddp_sync.pipelines.openstates_archive import (
         _launch_archive_fargate_task,
         redact_dsn,
@@ -774,6 +777,7 @@ def _run_load_on_fargate(
         load_task_arn,
         load_cfg,
         ecs_client,
+        logs_client=logs_client or _logs_client(),
         label=f"{jurisdiction} load",
         run_lock=(loader_lock_key(jurisdiction, session_arg), run_id, "_import_lock"),
     )
@@ -796,6 +800,7 @@ def _run_load(
     load_task_arn: str | None = None,
     resumed: bool = False,
     report: dict | None = None,
+    logs_client=None,
 ) -> tuple[bool, str]:
     """Run cloud_loader.py locally against RDS. Returns (success, detail).
 
@@ -825,7 +830,7 @@ def _run_load(
     if fargate_cfg.get("load_on_fargate"):
         return _run_load_on_fargate(
             jurisdiction, session_arg, run_id, fargate_cfg, ecs_client or boto3.client("ecs"), load_task_arn, report,
-            openstates_root=openstates_root,
+            openstates_root=openstates_root, logs_client=logs_client,
         )
 
     if resumed:  # before anything that can fail: the killed loader is gone either way
@@ -956,6 +961,7 @@ def _finish_after_launch(
         load_task_arn=load_task_arn,
         resumed=resumed,
         report=load_report,
+        logs_client=logs_client,
     )
     duration = round(time.monotonic() - start, 1)
 

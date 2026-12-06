@@ -495,8 +495,8 @@ openstates_scrape:
                                 # healthy gap in two full MA walks was 431 s; OPEN-155's local check is also 45 min)
       # OPEN-476: MA's weekly run walks every bill (10.35 h on 10-25, ~13.8 h on 11-01); 24 h per Ramon, 2026-11-01.
       # SYNC-157: a state's own ceiling is the manifest's scrape.fargate_max_wait_s (ma: 86400), not a map here.
-      load_timeout_seconds: 7200 # 2h backstop for cloud_loader.py itself -- the rehearsal's
-                                  # loads were minutes even for multi-thousand-row jurisdictions
+      load_timeout_seconds: 7200 # kills a LOCAL cloud_loader.py at 2 h; for a Fargate load (SYNC-238) only the age of the one
+                                  # "still running" alert -- it is stopped only after stall_seconds with no new log line
       rds_from_task_secret: true  # OPEN-633 (D2): true = pass no DATABASE_URL to the load task; it builds its own from
                                   # the `ddp-scrapers-db` task definition's RDS secret (RDS_USERNAME/RDS_PASSWORD secrets,
                                   # RDS_HOST/PORT/DBNAME environment). Only a state with scrape.load_on_fargate true
