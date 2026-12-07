@@ -248,7 +248,10 @@ class BillVersionSyncService:
         best_url = BillVersionSyncService._get_best_text_url(latest_version)
         if best_url:
             url, _ = best_url
-            if url != cached.get("text_url", ""):
+            # SYNC-247: the stored link was sent through broker_valid_url, so compare the same form.
+            from ddp_sync.services.broker_client import broker_valid_url
+
+            if broker_valid_url(url) != cached.get("text_url", ""):
                 return True
 
         return False

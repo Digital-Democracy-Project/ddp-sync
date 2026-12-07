@@ -1162,6 +1162,15 @@ async def get_latest_bill_version(
     return result
 
 
+def broker_valid_url(url: str) -> str:
+    """SYNC-247: `url` made acceptable to the broker's URL check, which rejects a space (and other characters a URL may not
+    carry) with 400 "Enter a valid URL.". Some legislature sites print links such as
+    `https://example.gov/cf_pdf/2025-26 ENGR/SB/SB998 ENGR.PDF`. Unsafe characters are percent-encoded; every
+    reserved character and any existing %XX is kept, so a link that was already valid comes back unchanged and encoding
+    twice changes nothing. Names no state: any link with a space is treated the same."""
+    return quote(url, safe="%:/?#[]@!$&'()*+,;=~") if url else url
+
+
 async def write_bill_version(
     *,
     bill_openstates_id: str,
@@ -1212,7 +1221,7 @@ async def write_bill_version(
         "session_code": session_code,
         "version_date": version_date,
         "version_note": version_note,
-        "text_url": text_url,
+        "text_url": broker_valid_url(text_url),
         "media_type": media_type,
         "chunk_count": chunk_count,
         "pinecone_ingested": pinecone_ingested,
