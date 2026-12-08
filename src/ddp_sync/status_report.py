@@ -291,8 +291,9 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
         lines.append(f"      since {_clock(r['started_at'])} ({_age(r['started_at'], now)})")
         if r.get("total") is not None or r.get("done"):
             total = r.get("total") if r.get("total") is not None else "?"
+            declined = f", {r['declined']} declined" if r.get("declined") else ""  # SYNC-248: only when there is one
             lines.append(f"      bills {r['done']}/{total}: {r['generated']} generated, {r['skipped']} skipped, "
-                         f"{r['failed']} failed")
+                         f"{r['failed']} failed{declined}")
         if r.get("current"):
             lines.append(f"      on now: {', '.join(r['current'])}")
     for r in background:
@@ -344,6 +345,8 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
         progress = (f", bills {r.get('done')}/{r.get('total')}" if r.get("total") is not None else "")
         if r.get("failed"):  # SYNC-196: a run with failed bills must not read as a plain "done"
             progress += f", {r['failed']} failed"
+        if r.get("declined"):  # SYNC-248
+            progress += f", {r['declined']} declined"
         error = f" ({r['error']})" if r.get("error") else ""
         lines.append(f"  {r.get('outcome', '?'):<20} {r.get('kind')}: {_where(r)}  {when}{progress}{error}")
     for r in sorted(finished_background, key=lambda r: r.get("updated_at") or "", reverse=True)[:5]:
