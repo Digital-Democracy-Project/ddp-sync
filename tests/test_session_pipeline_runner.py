@@ -449,6 +449,7 @@ async def test_bill_candidates_empty_list_is_a_valid_zero_bill_no_op():
         "duration_seconds": result["duration_seconds"],
         "peak_memory_mb": result["peak_memory_mb"],
         "bills_skipped_empty": 0,
+        "artifacts_declined": 0, "artifacts_failed": 0,  # SYNC-248
         "results": [],
     }
 

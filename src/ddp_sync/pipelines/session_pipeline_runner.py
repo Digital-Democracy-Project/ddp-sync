@@ -66,6 +66,7 @@ from ddp_sync.config import get_settings
 from ddp_sync.pipelines.bill_artifact_generation import (
     generate_and_store_bill_artifact,
     generate_and_store_bill_changelog,
+    is_model_decline,
 )
 from ddp_sync.pipelines.bill_organization_position_research import (
     generate_and_store_bill_organization_positions,
@@ -738,6 +739,7 @@ async def _process_bill_inner(
         "artifacts_generated": [],
         "artifacts_skipped_present": [],
         "artifacts_failed": [],
+        "artifacts_declined": [],  # SYNC-248: LegBot read the text and declined (decline_kind=model_decline); not a failure
         "artifacts_skipped_failed_previously": [],
         "artifacts_not_applicable": [],
         "artifact_durations_seconds": {},
@@ -1107,6 +1109,10 @@ async def _process_bill_inner(
                 result["artifacts_generated"].append(artifact_type)
             elif status == "not_applicable":
                 result["artifacts_not_applicable"].append(artifact_type)
+            elif is_model_decline(artifact_result):
+                # SYNC-248: the failed row is written as before; only the count differs. LegBot says (AGENTS-315) the model
+                # read the text and could not answer, which a retry would not change. No label = a failure, as before.
+                result["artifacts_declined"].append(artifact_type)
             else:
                 result["artifacts_failed"].append(artifact_type)
         except EmptyBillTextError:
@@ -1440,6 +1446,9 @@ async def run_legbot_pipeline(
                     "gov_id": str,
                     "artifacts_generated": [str],  # dispatch returned status="complete"
                     "artifacts_skipped_present": [str],
+                    "artifacts_declined": [str],   # SYNC-248: a failed row LegBot labelled decline_kind=model_decline
+                                                    # (read the text, could not answer); counted here, NOT in
+                                                    # artifacts_failed. No label (an older LegBot) = artifacts_failed.
                     "artifacts_failed": [str],     # SYNC-24: covers BOTH a raised
                                                     # dispatch/persistence exception AND a
                                                     # normal return with a written
@@ -1701,6 +1710,9 @@ async def run_legbot_pipeline(
         "duration_seconds": round(time.monotonic() - run_started, 3),
         "peak_memory_mb": round(_peak_memory_mb(), 1),
         "bills_skipped_empty": sum(1 for r in results if r.get("skipped_empty_bill")),  # SYNC-241
+        # SYNC-248: pieces (artifact types), declined by LegBot and failed, counted apart
+        "artifacts_declined": sum(len(r.get("artifacts_declined") or []) for r in results),
+        "artifacts_failed": sum(len(r.get("artifacts_failed") or []) for r in results),
         "results": results,
     }
     if include_policy_statement:  # SYNC-196: the run-level failure report; other runs' summaries are unchanged
@@ -1716,6 +1728,8 @@ async def run_legbot_pipeline(
         duration_seconds=summary["duration_seconds"],
         peak_memory_mb=summary["peak_memory_mb"],
         bills_skipped_empty=summary["bills_skipped_empty"],
+        artifacts_declined=summary["artifacts_declined"],
+        artifacts_failed=summary["artifacts_failed"],
     )
     if include_policy_statement:
         logger.info("session_pipeline_policy_statement_run_status", run_id=run_id, status=status, bills_failed=failed_bills,
@@ -2045,4 +2059,6 @@ def _bill_outcome(bill_result: dict) -> str:
         return "failed"
     if bill_result.get("artifacts_generated") or bill_result.get("policy_statement_statements"):
         return "generated"
+    if bill_result.get("artifacts_declined"):  # SYNC-248: LegBot declined every piece it was asked: not a failure, not a skip
+        return "declined"
     return "skipped"

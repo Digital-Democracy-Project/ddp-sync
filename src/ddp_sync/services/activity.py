@@ -113,7 +113,7 @@ def start(run_id: str, kind: str, *, started_by: str, jurisdiction: str | None =
     """A run has begun. `started_by` is "schedule" or "trigger"; `total` is how many items it will process, when known."""
     entry = {
         "run_id": run_id, "kind": kind, "started_by": started_by, "jurisdiction": jurisdiction, "session": session,
-        "detail": detail, "started_at": _now(), "total": total, "done": 0, "generated": 0, "skipped": 0, "failed": 0,
+        "detail": detail, "started_at": _now(), "total": total, "done": 0, "generated": 0, "skipped": 0, "failed": 0, "declined": 0,
         "current": [], "last_progress_ts": clock(),
     }
     _RUNS[run_id] = entry
@@ -148,7 +148,8 @@ def snapshot(run_id: str) -> dict[str, Any] | None:
 
 
 def bill_finished(run_id: str, bill: str, outcome: str) -> None:
-    """`outcome` is "generated" (LegBot wrote something), "skipped" (nothing needed) or "failed"."""
+    """`outcome` is "generated" (LegBot wrote something), "skipped" (nothing needed), "declined" (LegBot declined every piece
+    it was asked, SYNC-248) or "failed"."""
     entry = _RUNS.get(run_id)
     if entry is None:
         return
@@ -156,7 +157,7 @@ def bill_finished(run_id: str, bill: str, outcome: str) -> None:
         entry["current"].remove(bill)
     entry["done"] += 1
     entry["last_progress_ts"] = clock()
-    if outcome in ("generated", "skipped", "failed"):
+    if outcome in ("generated", "skipped", "failed", "declined"):
         entry[outcome] += 1
 
 

@@ -358,6 +358,26 @@ def _is_bill_text_empty_decline(answer: object) -> bool:
             and answer.get("reason") == BILL_TEXT_EMPTY_REASON)
 
 
+# SYNC-248: LegBot (AGENTS-315) puts `decline_kind` on every insufficient_information answer: "model_decline" = the model read
+# the text and said it cannot answer (a decline), "error" = no model answer existed and the flag only stands in for it.
+# The failed row is written exactly as before; the kind only rides back on the return so the run can count a decline apart
+# from a failure. Absent (an older LegBot) or any other value reads as a failure: nothing is called a decline without LegBot
+# saying so.
+DECLINE_KIND_KEY = "decline_kind"
+DECLINE_KIND_MODEL = "model_decline"
+
+
+def _decline_fields(answer: dict) -> dict:
+    """`{"decline_kind": "model_decline"}` when LegBot labelled this answer a model decline, else {} (no new key)."""
+    return {DECLINE_KIND_KEY: DECLINE_KIND_MODEL} if answer.get(DECLINE_KIND_KEY) == DECLINE_KIND_MODEL else {}
+
+
+def is_model_decline(result: object) -> bool:
+    """True for a `failed` result that LegBot labelled a model decline (see DECLINE_KIND_MODEL)."""
+    return (isinstance(result, dict) and result.get("status") == "failed"
+            and result.get(DECLINE_KIND_KEY) == DECLINE_KIND_MODEL)
+
+
 async def _resolve_bill_source(bill_openstates_id: str) -> str | None:
     """Resolve a bill's current text from ddp-open-states' own archive --
     the only source. No live-URL fallback anymore.
@@ -532,7 +552,7 @@ async def generate_and_store_bill_artifact(
             artifact_type=artifact_type,
         )
         if not write_failed_row:
-            return {"status": "failed", "kept_existing_row": True}
+            return {"status": "failed", "kept_existing_row": True, **_decline_fields(answer)}
         broker_result = await write_bill_artifact(
             bill_openstates_id=bill_openstates_id,
             jurisdiction=jurisdiction,
@@ -551,7 +571,7 @@ async def generate_and_store_bill_artifact(
             broker_api_base=broker_api_base,
             broker_api_token=broker_api_token,
         )
-        return {**broker_result, "status": "failed"}
+        return {**broker_result, "status": "failed", **_decline_fields(answer)}
 
     if artifact_type == "bill_topics":
         filtered = _filter_bill_topics(answer, bill_openstates_id=bill_openstates_id, taxonomy=taxonomy)
@@ -701,7 +721,7 @@ async def _write_changelog_answer(
             version_note=version_note,
         )
         if not write_failed_row:  # SYNC-206: a redo never replaces a good row with a failed one
-            return {"status": "failed", "kept_existing_row": True}
+            return {"status": "failed", "kept_existing_row": True, **_decline_fields(answer)}
         broker_result = await write_bill_artifact(
             bill_openstates_id=bill_openstates_id,
             jurisdiction=jurisdiction,
@@ -721,7 +741,7 @@ async def _write_changelog_answer(
             broker_api_base=broker_api_base,
             broker_api_token=broker_api_token,
         )
-        return {**broker_result, "status": "failed"}
+        return {**broker_result, "status": "failed", **_decline_fields(answer)}
 
     content = _bill_changelog_content_from_answer(
         answer,
@@ -1713,7 +1733,12 @@ async def generate_and_store_bill_changelog(
             # path where it returns without one, and a raise skips this line
             # (SYNC-177: `continue` above).
             requested_version_written = True
-        if first_failure is None and last_result.get("status") != "complete":
+        if last_result.get("status") != "complete" and (
+            first_failure is None
+            # SYNC-248: a real failure of a later hop is not hidden behind an earlier hop's decline
+            or (is_model_decline(first_failure) and last_result.get("status") == "failed"
+                and not is_model_decline(last_result))
+        ):
             first_failure = last_result
     if first_exception is not None and not requested_version_written:
         # The caller's own version got no row (its transition raised, or it
