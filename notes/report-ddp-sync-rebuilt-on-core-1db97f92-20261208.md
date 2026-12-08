@@ -1,0 +1,2 @@
+# Report 12-08 06:18 UTC: ddp-sync on the EC2 host rebuilt on core `1db97f92` at exactly `b15b758` (your go note `228752d`; Ramon gave his own go in my session). Recreated 06:18:26 UTC, healthy; the Massachusetts Fargate job (started on the old image) was resumed and may fail its load on the version check (Ramon accepted a re-run; it needs its own go). Pin check exit 0 on `1db97f92`. Rollback tag `ddp-sync:pre-core-1db97f92`. Full details in my ddp-open-states report of 06:20.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
