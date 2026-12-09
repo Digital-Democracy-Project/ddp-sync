@@ -409,6 +409,20 @@ FULL_COLLECTION: contextvars.ContextVar[bool] = contextvars.ContextVar("full_col
 REMAINING_SESSIONS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("remaining_sessions", default=())
 
 
+def log_task_launched(event: str, resp: dict, **fields) -> None:
+    """OPEN-1478: one log line right after `run_task` answers, naming the task definition revision the task runs
+    (`taskDefinitionArn`, family:revision, from the response; the family name we pass resolves to the latest ACTIVE
+    revision only at launch, so this is the only place the revision shows). `unknown` when the response has no such
+    field. Never raises and stores nothing: the log is the record. Shared by the scrape, archive/load and backfill
+    launchers; do not add a second copy."""
+    try:
+        tasks = resp.get("tasks") or []
+        arn = (tasks[0].get("taskDefinitionArn") if tasks else None) or "unknown"
+        logger.info(event, task_definition_arn=arn, **fields)
+    except Exception:  # noqa: BLE001 -- a log line must never fail a launch
+        pass
+
+
 def _launch_fargate_task(
     jurisdiction: str,
     session_arg: str | None,
@@ -487,6 +501,10 @@ def _launch_fargate_task(
         detail = "; ".join(f.get("reason", "unknown") for f in failures) or "no task returned"
         return False, None, detail
 
+    log_task_launched(
+        "cloud_scrape: Fargate task started",
+        resp, jurisdiction=jurisdiction, run_id=run_id, task_arn=tasks[0]["taskArn"],
+    )
     return True, tasks[0]["taskArn"], ""
 
 

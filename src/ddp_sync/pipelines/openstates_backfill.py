@@ -119,6 +119,12 @@ def _launch_backfill_fargate_task(
     if failures or not tasks:
         detail = "; ".join(f.get("reason", "unknown") for f in failures) or "no task returned"
         return False, None, detail
+    from ddp_sync.pipelines.cloud_scrape_trigger import log_task_launched
+
+    log_task_launched(
+        "openstates_backfill: Fargate task started",
+        resp, jurisdiction=jurisdiction, run_id=run_id, task_arn=tasks[0]["taskArn"],
+    )
     return True, tasks[0]["taskArn"], ""
 
 
