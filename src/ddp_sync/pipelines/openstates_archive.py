@@ -338,6 +338,7 @@ def _launch_archive_fargate_task(
     *,
     runner: str = "cloud_archiver.py",
     command: list[str] | None = None,
+    task_definition_key: str = "task_definition_db",
 ) -> tuple[bool, str | None, str]:
     """Launch cloud_archiver.py for one jurisdiction as a Fargate task.
 
@@ -359,9 +360,11 @@ def _launch_archive_fargate_task(
     # OPEN-639: the load and archive tasks run from their own task definition, the only one that may carry the database
     # login; collection and probe tasks (`task_definition`) never get it. No fallback to `task_definition`: a missing
     # setting refuses the launch rather than running a database job on the collection definition.
-    task_definition = fargate_cfg.get("task_definition_db")
+    # OPEN-1475: a job that needs NO database (the session-list pre-flight) passes `task_definition_key="task_definition"` and so
+    # never receives the login; every other caller keeps the database definition by default.
+    task_definition = fargate_cfg.get(task_definition_key)
     if not task_definition:
-        return False, None, "cloud_path.fargate.task_definition_db is not set (OPEN-639: load and archive tasks run only on the database task definition)"
+        return False, None, f"cloud_path.fargate.{task_definition_key} is not set (OPEN-639: load and archive tasks run only on the database task definition)"
     container_name = fargate_cfg.get("container_name", "scraper")
     try:
         resp = ecs_client.run_task(

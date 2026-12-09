@@ -768,6 +768,18 @@ openstates_scrape:
     sync_time_utc: "13:30"
     repeat_days: 7
 
+  # OPEN-1475: weekly READ-ONLY pre-flight of every live state's session list, on Saturday (day_of_week), the day before the
+  # Sunday 02:00 UTC scrape window. Launches ddp-open-states' cloud_session_list_check.py on the collection task definition
+  # (no database login), which runs core's check_session_list() per state; ONE alert (post_alert) names each state whose site
+  # lists a session our scraper lacks (or that could not be read). A clean week sends nothing. Never scrapes or writes.
+  # Off unless the host sets SESSION_LIST_PREFLIGHT_ENABLED=true (one host); this `enabled` is ALSO required, and it and the time
+  # are re-read by a running ddp-sync (SYNC-232). Needs the scrapers image that carries cloud_session_list_check.py.
+  # SHIPPED DISABLED until Ramon's go; the production rollout is the prod agent's.
+  session_list_preflight:
+    enabled: false
+    day_of_week: sat
+    sync_time_utc: "13:00"
+
   # OPEN-330 (OPEN-318 slice 5): daily check that THIS host's live copy of this file (only its timing map since SYNC-157)
   # agrees with ddp-open-states' jurisdictions.yaml, and that the manifest on this host can be read and is current enough to check. Alerts through
   # post_alert when the findings change, then every repeat_days. Default off per host: a host sets
