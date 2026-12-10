@@ -178,6 +178,9 @@ class SyncSettings:
     # Daily comparison of upstream openstates' session dates with our fork's (session_date_check.py, OPEN-1265). Default OFF:
     # ONE host opts in with SESSION_DATE_CHECK_ENABLED=true (two hosts would each alert the same difference).
     session_date_check_enabled: bool = False
+    # Weekly read-only pre-flight of the scrapers' session lists, Saturday (session_list_preflight.py, OPEN-1475). Default OFF:
+    # ONE host opts in with SESSION_LIST_PREFLIGHT_ENABLED=true (two hosts would each launch a task and alert the same list).
+    session_list_preflight_enabled: bool = False
     # Daily check that this host's jurisdiction lists agree with jurisdictions.yaml (OPEN-330). Default OFF: a host
     # opts in with JURISDICTION_DRIFT_CHECK_ENABLED=true.
     jurisdiction_drift_check_enabled: bool = False
@@ -689,6 +692,7 @@ _TASK_ENABLE_FLAG_ENV_VARS: dict[str, str] = {
     "openstates_people_pull_enabled": "OPENSTATES_PEOPLE_PULL_ENABLED",
     "fork_upstream_check_enabled": "FORK_UPSTREAM_CHECK_ENABLED",
     "session_date_check_enabled": "SESSION_DATE_CHECK_ENABLED",
+    "session_list_preflight_enabled": "SESSION_LIST_PREFLIGHT_ENABLED",
     "jurisdiction_drift_check_enabled": "JURISDICTION_DRIFT_CHECK_ENABLED",
     "slack_citations_enabled": "SLACK_CITATIONS_ENABLED",
     "wikipedia_descriptions_enabled": "WIKIPEDIA_DESCRIPTIONS_ENABLED",
@@ -698,7 +702,7 @@ _TASK_ENABLE_FLAG_ENV_VARS: dict[str, str] = {
 
 # SYNC-102: flags that stay off unless the host's environment says "true".
 _TASK_FLAGS_DEFAULT_OFF = {"openstates_people_pull_enabled", "fork_upstream_check_enabled", "jurisdiction_drift_check_enabled",
-                           "session_date_check_enabled",
+                           "session_date_check_enabled", "session_list_preflight_enabled",
                            "slack_citations_enabled", "wikipedia_descriptions_enabled",
                            "docker_cleanup_enabled", "organization_logo_catch_up_enabled"}
 

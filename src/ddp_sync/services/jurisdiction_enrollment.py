@@ -49,6 +49,8 @@ _FEATURES = {
     # when its status moves to `scraping` (mirrors check-jurisdiction-drift.py's UNSCHEDULED_STATUSES in ddp-open-states).
     # The manifest's `tier` is not read: WHEN a state is scraped is ddp-sync's `openstates_scrape.timing`, never WHO.
     "scrape": (lambda e: e["status"] not in _UNSCHEDULED_STATUSES, True),
+    # OPEN-1475: the states the manifest calls live (the session-list pre-flight checks these; it names no state itself).
+    "live": (lambda e: e["status"] == "live", True),
     # SYNC-157: per-state behaviour that sync_schedule.yaml used to list by state. The yaml keeps only the global switch
     # (`enabled`) and global numbers (interval_days, max_attempts, backoff_secs); WHO is the manifest. A manifest from
     # before SYNC-157 lacks these fields and answers None (logged once; the daily drift check alerts "unverifiable"),

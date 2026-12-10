@@ -389,6 +389,7 @@ class UpdateScheduler:
         self._register_people_pull_job()
         self._register_fork_upstream_check_job()
         self._register_session_date_check_job()
+        self._register_session_list_preflight_job()
         self._register_jurisdiction_drift_check_job()
 
         # SYNC-153: no recurring archive job. A state is archived right after its own scrape (inside its
@@ -886,6 +887,34 @@ class UpdateScheduler:
         )
         logger.info("session_date_check: registered", sync_time=f"{sdh:02d}:{sdm:02d}")
 
+    def _register_session_list_preflight_job(self) -> None:
+        """OPEN-1475: weekly read-only pre-flight of the scrapers' session lists, the day before the Sunday scrape window (Saturday
+        13:00 UTC by default: US morning, 13 hours to fix a list before 02:00 UTC Sunday). Off unless this host sets
+        SESSION_LIST_PREFLIGHT_ENABLED=true AND the shared yaml row is enabled; the SYNC-232 reload calls this too."""
+        from ddp_sync.pipelines.session_list_preflight import run_session_list_preflight_job
+
+        config = self._sync_config.get("openstates_scrape", {})
+        cfg = config.get("session_list_preflight", {}) or {}
+        if not (self.settings.session_list_preflight_enabled and cfg.get("enabled", False)):
+            self._remove_job_if_present("session_list_preflight")
+            return
+        slh, slm = map(int, cfg.get("sync_time_utc", "13:00").split(":"))
+
+        async def _session_list_preflight_wrapper():
+            return await run_session_list_preflight_job(config)
+
+        self._add_job_replacing(
+            _session_list_preflight_wrapper,
+            trigger=CronTrigger(day_of_week=cfg.get("day_of_week", "sat"), hour=slh, minute=slm, timezone=_UTC),
+            id="session_list_preflight",
+            name="OpenStates: session lists, read-only pre-flight before the Sunday scrape",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
+        logger.info("session_list_preflight: registered", sync_time=f"{slh:02d}:{slm:02d}")
+
     def _register_jurisdiction_drift_check_job(self) -> None:
         """OPEN-330: daily check that this host's jurisdiction lists agree with jurisdictions.yaml. Registered
         outside _register_openstates_scrape_jobs for the same reason as the fork check: that method returns early
@@ -1238,6 +1267,7 @@ class UpdateScheduler:
                 self._sync_config.get("openstates_scrape", {}), force=self._reload_pending
             )
             if self._reload_pending and not self._jobs_sync_failed:
+                self._register_session_list_preflight_job()  # OPEN-1475: same block, same reload
                 self._register_session_date_check_job()  # OPEN-1265: its yaml row lives in the same block; a raise leaves the reload pending
                 self._reload_pending = False
             return changed
