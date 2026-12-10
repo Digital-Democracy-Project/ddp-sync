@@ -2223,7 +2223,7 @@ async def run_people_pull_job(config: dict | None = None) -> dict[str, Any]:
                 skipped=True,
                 reason=(
                     f"the people checkout is on a detached HEAD at {sha[:8]} (pinned to a commit), so it cannot "
-                    "fast-forward; not pulled. Check the branch out again (for example ddp/main) to resume"
+                    "fast-forward; not pulled. Check the branch out again (for example origin/main) to resume"
                 ),
                 head_sha_before=before.get("sha"),
                 head_commit_date_before=before.get("date"),
