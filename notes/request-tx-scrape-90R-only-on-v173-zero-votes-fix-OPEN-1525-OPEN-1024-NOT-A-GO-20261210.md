@@ -72,7 +72,7 @@ Gates met, restore point recorded, baselines pasted, 892 rerun ended, start time
 5. After the run: stop and report if the load rejected any bill, if 892 bills fall below their pre-run count, or if any vote event appears for 90R.
 6. Status note at the 1 h mark only if still running.
 
-## Part 3. What you report (`report-tx-scrape-90R-OPEN-1025-...` one note at the end)
+## Part 3. What you report (`report-tx-scrape-90R-OPEN-1024-...` one note at the end)
 Run id; the `scraper image:` line; start, end and the durations of collect, load and archive; the collector line (bills found, failed, fetch errors) and the line naming the session run; **the EmptyScrape warning line as printed**; the load line and the done line (counts, `bills_saved`, status, errors); the unmatched-voter line; the archive result and the LegBot-hook log line; whether any broker post happened; the Part 0c queries again, as printed.
 
 ## Not authorized
