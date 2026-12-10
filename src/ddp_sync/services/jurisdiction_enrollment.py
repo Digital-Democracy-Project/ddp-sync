@@ -6,6 +6,7 @@
     enrolled(feature, None, root)        the codes enrolled in a feature (None: the manifest cannot say)
     is_enrolled(feature, code, root)     one state (False when the manifest cannot say)
     manifest_value(code, path, root)     one per-state value (a timeout, a Fargate wait)
+    is_valid_key(code)                   is this a well-formed manifest key? (shape only; the manifest says which exist)
     check_removed_keys(config)           refuses a sync_schedule.yaml that still carries a deleted list
 
 `enrolled` still accepts a yaml list (the OPEN-328 dual-read), but no caller passes one any more, and
@@ -19,6 +20,7 @@ feature (status not paused or probing), read by `enrolled_scrape_states` (pipeli
 from __future__ import annotations
 
 import os
+import re
 import threading
 from datetime import datetime, timezone
 
@@ -29,6 +31,25 @@ logger = structlog.get_logger()
 
 MODE_ENV = "JURISDICTION_MANIFEST_MODE"
 MANIFEST_FILENAME = "jurisdictions.yaml"
+
+# SYNC-258: a manifest key is OPAQUE to ddp-sync. It is lowercase letters, digits and single hyphens, starting with a letter:
+# every state key and `dc` (two letters), and a place key such as `<state>-<place>` (PLAN-municipal-pilot-dc.md, Q2, decided
+# 2026-12-08; the exact form is the manifest's, not decided here). The check is shape only, so a value that reaches a Fargate
+# command line, a lock key or a file name cannot start with `-` or carry `/`, `:` or a space. Which keys exist is the manifest's
+# answer, never this pattern's.
+_KEY_SHAPE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
+MAX_KEY_LENGTH = 64
+
+
+def is_valid_key(code) -> bool:
+    """Is `code` a well-formed manifest key? Says nothing about enrollment. Any case is accepted, because callers already send
+    `VA` as well as `va` and each keeps its own normalisation (this check adds none); no spaces or newline, so a caller that
+    strips does so first."""
+    if not isinstance(code, str):
+        return False
+    key = code.lower()
+    return len(key) <= MAX_KEY_LENGTH and _KEY_SHAPE.fullmatch(key) is not None
+
 
 # feature -> (does this manifest entry belong?, does ddp-sync spell the federal jurisdiction "usa" here?)
 # The scrape tables and the cloud path say "usa"; archive, embedding and search refresh say "us".

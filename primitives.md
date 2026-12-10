@@ -726,6 +726,21 @@ unchanged by this ticket.
 manifest's `archive.enabled` is now the ONE archive list (feature `archive`), with no yaml list, no `archive.scheduled`, and no
 weekly cron (see "Archive only after a state's scrape").
 
+## A manifest key is opaque (`jurisdiction_enrollment.is_valid_key`, SYNC-258)
+
+PLAN-municipal-pilot-dc.md (ddp-infra), Phase 1(d), decision Q2 of 2026-12-08: a city's key will be lowercase state-plus-place (the exact
+form is the manifest's), and `dc` and every state key stay as they are. **ddp-sync reads a key from the manifest and passes it on; it
+never assumes two letters** (and names no state or city in logic). The one shape check is `is_valid_key(code)`: lowercase letters,
+digits and single hyphens, starting with a letter, at most 64 characters (any case in, no spaces). It is shape only: which keys exist,
+and what each is enrolled in, is still the manifest's answer. It is used where a key arrives from a caller and is not already looked up
+in a manifest list: the `bill-artifact-redo` body, `POST /trigger/cookie-publish/{jurisdiction}` and `POST /trigger/openstates-backfill/{jurisdiction}`
+(whose key goes into a Fargate command line as given; 422 on a malformed one). Every other path (manifest readers, scrape jobs `openstates_scrape_<key>`, `openstates_scrape.timing.<key>`,
+the manual scrape and archive routes, the LegBot allow list, the pipeline lock `ddp:pipeline_lock:<key>`) already took the key whole;
+`tests/test_sync_258_place_keys.py` pins that with a placeholder place key (`zz-placeville`, not a real city). **Do not** add a
+`[a-z]{2}` or `len(code) == 2` check on a manifest key, or a per-city table or branch. What is NOT changed (display or upstream-URL
+code that cannot see a city yet): the `openstates.org/<xx>/bills` URL parsers, the `(R-FL)` voter-name suffix, and the Webflow-era
+jurisdiction references; the audit table is in the SYNC-258 PR.
+
 ## Archive only after a state's scrape (`pipelines/openstates_archive.py`, `services/redis_store.py`, SYNC-153)
 
 - **`archive_with_retry(state, archive_config)`** — the only scheduled archive: called once by `run_state_pipeline` after all of

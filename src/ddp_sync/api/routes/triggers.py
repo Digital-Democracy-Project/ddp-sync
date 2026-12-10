@@ -8,13 +8,16 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ddp_sync.api.auth import api_key_auth
 from ddp_sync.config import get_settings
+from ddp_sync.services.jurisdiction_enrollment import is_valid_key
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+# SYNC-258: the answer to a key that is not shaped like a manifest key (jurisdiction_enrollment.is_valid_key).
+_BAD_KEY = "jurisdiction must be a manifest key: lowercase letters, digits and single hyphens, starting with a letter"
 
 
 @router.post("/trigger/user-sync")
@@ -461,7 +464,7 @@ async def get_bill_artifact_generation_run(run_id: str, token: str = Depends(api
 class BillArtifactRedoRequest(BaseModel):
     """POST /trigger/bill-artifact-redo (SYNC-206): redo one state's older-version rows of one artifact type."""
 
-    jurisdiction_iso2: str = Field(..., min_length=2, max_length=2, description="The state, e.g. 'VA'. One state per run.")
+    jurisdiction_iso2: str = Field(..., description="The jurisdiction's manifest key, e.g. 'VA'. One jurisdiction per run.")
     artifact_type: Literal[
         "bill_summary", "bill_pros_cons", "bill_vote_yes_frame", "bill_vote_no_frame", "bill_supporting_orgs",
         "bill_opposing_orgs", "bill_impact_analysis", "bill_topics", "bill_changelog",
@@ -472,6 +475,15 @@ class BillArtifactRedoRequest(BaseModel):
     session_code: str | None = Field(None, description="Narrow to one session (e.g. '2026').")
     gov_id: str | None = Field(None, description="Narrow to one bill (e.g. 'HB 1').")
     limit: int | None = Field(None, ge=1, description="Most rows this run handles; default every listed row.")
+
+    @field_validator("jurisdiction_iso2")
+    @classmethod
+    def _well_formed_key(cls, value: str) -> str:
+        # SYNC-258: shape only (a state's two letters and a place key both pass); whether the jurisdiction may run is the
+        # manifest's `enrollment.legbot_replica` answer, checked by the run itself.
+        if not is_valid_key(value):
+            raise ValueError(_BAD_KEY)
+        return value
 
 
 @router.post("/trigger/bill-artifact-redo", status_code=202)
@@ -1650,7 +1662,6 @@ async def trigger_openstates_archive(
 # A one-off publish may only write under a probe prefix (`dev-probe-...`, the read-only probes' own space); the host's own
 # prefix, `prod`, or any other is refused, so a person's one-off can never overwrite what a real run reads.
 _COOKIE_PUBLISH_PREFIX = re.compile(r"^dev-probe-[A-Za-z0-9._-]{1,70}$")
-_COOKIE_PUBLISH_JURISDICTION = re.compile(r"^[a-z]{2}$")
 
 
 async def _run_cookie_publish_in_background(jurisdiction: str, prefix: str) -> None:
@@ -1682,8 +1693,8 @@ async def trigger_cookie_publish(
     the reason it failed: names only, never a cookie value) is in the log.
     """
     jurisdiction = jurisdiction.strip().lower()
-    if not _COOKIE_PUBLISH_JURISDICTION.fullmatch(jurisdiction):
-        raise HTTPException(status_code=422, detail="jurisdiction must be a two-letter code")
+    if not is_valid_key(jurisdiction):
+        raise HTTPException(status_code=422, detail=_BAD_KEY)
     if not _COOKIE_PUBLISH_PREFIX.fullmatch(prefix):
         raise HTTPException(status_code=422, detail="prefix must start with 'dev-probe-' and use only letters, digits, '.', '_' or '-'")
     background_tasks.add_task(_run_cookie_publish_in_background, jurisdiction, prefix)
@@ -1736,6 +1747,9 @@ async def trigger_openstates_backfill(
             status_code=404,
             detail=f"Unknown mode '{mode}'. Available: {sorted(ALLOWED_MODES)}",
         )
+
+    if not is_valid_key(jurisdiction):  # SYNC-258: it goes into a Fargate command line as given
+        raise HTTPException(status_code=422, detail=_BAD_KEY)
 
     scheduler = get_scheduler()
     config = scheduler._sync_config.get("openstates_archive", {}) if scheduler else {}
