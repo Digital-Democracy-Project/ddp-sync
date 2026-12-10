@@ -1,0 +1,8 @@
+# Ramon's own words, 12-10 ~21:30 UTC (/go pop-ups in the prod session)
+
+1. **Minnesota rescrape (request `377e7a6`; OPEN-1518, OPEN-1028): "Yes, one full Minnesota rescrape now (Recommended)".** ONE `POST .../openstates-scrape/mn?sessions=2025-2026&full=true`, no retry, then load and archive; no LegBot, no switch changes. First `scraper image:` line must show scrapers `9003eeb4` or later and core `966f991b` or later, else report at once, no retry. Baselines and restore point first; not Sunday 02:00-04:30 UTC, not within 20 minutes of a nightly; must not overlap Minnesota's Sunday run. Stop on a failed task, 403/429.
+2. **Texas session 90R only (request `3d2579b`; OPEN-1525, OPEN-1024): "Yes, one Texas scrape of 90R only, now (Recommended)".** ONE `POST .../openstates-scrape/tx?sessions=90R`, no `full`, no retry, then load, archive, unmatched-voter check; no LegBot, not live. First `scraper image:` line must show scrapers `f34f2acd` or later and core `016fd985` or later, else stop and report, no retry. The 892 rerun has ended (`98e6377`).
+3. **Core update (request `fa84166`; OPEN-1517, OPEN-1518): he typed "yes, both: api-v3 and ddp-sync now (doesn't affect scrapers)".** Rebuild api-v3 (production copy; its code stays at `e2465afe`) with `DDP_CORE_SHA=016fd985f12aaa96879ff757bd71c737cd7a5226`, then ddp-sync with core `016fd985...` and scrapers `DDP_SCRAPERS_SHA=f34f2acd516dcde4a2185a8ba35cff69e1aff00d`; rollback tags first; two separate steps; after the ddp-sync restart read every resumed job to its closing line; stop on a failed health check, no automatic rollback. The PM's RUNBOOK proof (the v173 image's scrapers files equal `f34f2acd`) is `1a343be`.
+Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
