@@ -1,0 +1,5 @@
+# Ramon's own words, 12-10 ~19:00 UTC (/go pop-up in the prod session; the PM's relayed `af734b0` is context, not the go)
+
+**To "PRODUCTION: Texas, ONE scrape of the 2025 session (892) and the 2027 pre-filed bills (90R)" he chose: "Yes, one Texas scrape (892 and 90R), start now (Recommended)".** ONE `POST /ddp-sync/v1/trigger/openstates-scrape/tx?sessions=892,90R`, no retry, no `full=true`, no `skip_people_check`, no other argument, then the archive and the unmatched-voter check; no LegBot, not live. The task's first `scraper image:` line must show scrapers `3e1b6a20`+ and core `d8719e90`+ (else stop); the order condition (Texas people re-import read back: his go `b7ed950`, report `e81c21b`, dev `reply-verified` `57b5b2c`) is met. Window waived; gates: restore point, baselines, nothing in flight for Texas; no ddp-sync restart while it runs. Stop and report on a 403, 429, timeout, traceback or numbers outside the request's expectations; no automatic rollback. Not approved: a retry, the timing entry (#354), the 90R broker session row, any other state. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
