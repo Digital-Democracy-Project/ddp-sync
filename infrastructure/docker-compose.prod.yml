@@ -187,4 +187,20 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
+    # SYNC-255 / BROKER-760: durable logs. The log used to die with every recreate (json-file default). Shipped to CloudWatch Logs
+    # through Docker's awslogs driver: one group for this service, stream <container name>/<container id>, NON-BLOCKING with a 25m
+    # buffer (a CloudWatch problem drops the oldest buffered lines, it never stalls ddp-sync), `docker logs` still works (dual
+    # logging, Engine 20.10+). The three .env names are optional (defaults below) and are the same ones the broker's prod.yml reads.
+    # BEFORE applying: the host role needs logs:CreateLogStream + logs:PutLogEvents proven by a real write and the group must
+    # exist, or the container does NOT start. ddp-broker-py docs/container-logging-cloudwatch.md has the steps, how to read it,
+    # timestamps (ddp-sync lines carry `%(asctime)s` in the container clock; the image sets no TZ, so UTC, inferred not read from the running container) and the cost.
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: "${DDP_LOG_REGION:-us-east-1}"
+        awslogs-create-group: "${DDP_LOG_CREATE_GROUP:-false}"
+        awslogs-group: "${DDP_LOG_GROUP_PREFIX:-/ddp/prod}/ddp-sync"
+        tag: "{{.Name}}/{{.ID}}"
+        mode: non-blocking
+        max-buffer-size: 25m
     restart: unless-stopped
