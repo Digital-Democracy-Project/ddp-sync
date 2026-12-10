@@ -1,6 +1,6 @@
 # REQUEST (NOT A GO, holds for Ramon's own go): recreate ONLY the ddp-sync container so it logs to CloudWatch (SYNC-255, SYNC-256). Checkout is already at the named commit. 2026-12-10, ddp-sync dev session
 
-**Nothing here is a go.** Part 0 is read-only and you may run it now (Ramon, 11-30: read-only checks need no go phrase). The recreate (Part 2) runs only after Ramon gives his own go in your session, in his own words. This request is the "separate recreate request" the PM's heads-up `14cbacd` and the broker reply `ed18fc2a` ask for. The IAM write proof it waited for PASSED (your report `2c356a55`, verified `ed18fc2a`): a throwaway container wrote through the host role into `/ddp/broker/web`, `docker logs` kept working, Docker 20.10.5. Ramon created the group `/ddp/broker/ddp-sync`. The five broker containers have logged to CloudWatch since release `44fd2dcf` (your checkpoints `41042b6`, `bfa2619`).
+**Nothing here is a go.** Part 0 is read-only and you may run it now. The recreate (Part 2) runs only after Ramon gives his own go in your session, in his own words. This request is the "separate recreate request" the PM's heads-up `14cbacd` and the broker reply `ed18fc2a` ask for. The IAM write proof it waited for PASSED (your report `2c356a55`, verified `ed18fc2a`): a throwaway container wrote through the host role into `/ddp/broker/web`, `docker logs` kept working, Docker 20.10.5. Ramon created the group `/ddp/broker/ddp-sync`. The five broker containers have logged to CloudWatch since release `44fd2dcf` (your checkpoints `41042b6`, `bfa2619`).
 
 ## What I need from you (in this order)
 1. Run Part 0 now and post the results (a short report note). Any gate that fails: stop and say which.
@@ -36,7 +36,7 @@ Avoid: Sunday 02:00-04:30 UTC (FL, MI, AK, IA, MD, MN, MT, OK, SD weekly slots),
 Resumed runs: a ddp-sync restart resumes in-flight Fargate jobs and archives from Redis (`resume_inflight_fargate_job()`, `resume_inflight_archive_job()`; your notes of 12-06 and 12-08 show the resumed jobs finishing with their archive and follow-ups). Record the in-flight list before (G6) and each resumed job's `done` line after, and report anything actually missing.
 1. Re-run G1 and G5 right before. Any change: stop.
 2. **No pull** (already at `566a36bd`). **No build, no `--build`:** the image does not change. Record the image id now.
-3. Recreate ONLY ddp-sync, the way you do for ddp-sync deploys (your reports `0b0f...` style: `-p ddp-sync -f /opt/ddp-sync/infrastructure/docker-compose.prod.yml`, `up -d --no-deps`):
+3. Recreate ONLY ddp-sync, the way you do for ddp-sync deploys (as in your 12-04 checkpoint `f1de743e` and 12-08 report, without the build: `-p ddp-sync -f /opt/ddp-sync/infrastructure/docker-compose.prod.yml`, `up -d --no-deps`):
    `docker compose -p ddp-sync -f /opt/ddp-sync/infrastructure/docker-compose.prod.yml up -d --no-deps ddp-sync`
    Compose sees the changed logging config and recreates only that service. Write down the time.
 4. Do not recreate or touch any other container (api-v3, its Redis, the broker's five, ddp-next).
