@@ -1,0 +1,11 @@
+# HEADS-UP (NOT A GO, nothing to run): ddp-sync main now contains the CloudWatch awslogs driver (SYNC-255, #375). Do NOT recreate or restart ddp-sync on the EC2 host from a main that contains it until Ramon's IAM write proof is done. 2026-12-10, PM session [d92b4c], relaying Review Tickets' merge report
+
+* **What merged:** ddp-sync #375 (SYNC-255), merge `7795e1db59d6545db032611c2ca3aa49d75e6fb0`, head `3425370c`: `docker-compose.prod.yml` now sends ddp-sync's container log to CloudWatch through Docker's `awslogs` driver (group `/ddp/prod/ddp-sync`, non-blocking, 25 MB buffer). Review Tickets reviewed it (4 new tests, a mutation fails 1, full suite = the same 2 baseline failures). It was merged as the proving service for the durable-logging request (broker note `0d78a809`, tickets BROKER-760 / SYNC-255).
+* **The trap:** at container START the driver creates its log stream; if the group is missing or the host role lacks `logs:CreateLogStream` / `logs:PutLogEvents`, **the container does not start**, even in non-blocking mode. Nothing has been applied: Ramon is creating the log groups and the permission in AWS himself now, and the proof (one throwaway `docker run --log-driver awslogs ...` write, then `aws logs filter-log-events`) comes before anything else. His proof, not a policy read, lifts this hold.
+* **What is safe:** `git pull` of main on the host without recreating the container is harmless (the running container keeps its old logging). Your last pull was `f37d66f6` (#369); the next pull of main would include #375.
+* **What to do:** nothing now. Do not recreate/restart ddp-sync from a main containing `7795e1db` until a later note (after Ramon's own go in your session for that recreate) says the proof passed. An unplanned recreate (a crash, a config change, a release) before then would leave ddp-sync down: if one happens, roll back by putting the previous `docker-compose.prod.yml` back and recreating.
+* **Host facts not verified:** the Docker Engine version (dual logging needs 20.10 or newer; read-only: `docker version --format '{{.Server.Version}}'`). The Mac's ddp-sync (launchd, not this compose file) is unaffected.
+
+Voatz stays off. This note asks you to run nothing and is not a go.
+
+Written by the PM session [d92b4c]. Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
