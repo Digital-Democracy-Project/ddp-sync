@@ -124,8 +124,10 @@ def test_the_trigger_starts_a_one_off_publish_with_the_given_prefix():
     "/trigger/cookie-publish/ks?prefix=dev-probe-",            # and name something after it
     "/trigger/cookie-publish/ks?prefix=dev-probe-ks-1203%0A",  # a trailing newline is not a safe character (`$` would allow it)
     "/trigger/cookie-publish/ks?prefix=..%2Fprod",
-    "/trigger/cookie-publish/kansas?prefix=dev-probe-ks-1203",
-    "/trigger/cookie-publish/k1?prefix=dev-probe-ks-1203",
+    "/trigger/cookie-publish/-ks?prefix=dev-probe-ks-1203",    # SYNC-258: not a two-letter code any more, but it must be a well-formed key
+    "/trigger/cookie-publish/ks--x?prefix=dev-probe-ks-1203",
+    "/trigger/cookie-publish/k_1?prefix=dev-probe-ks-1203",
+    "/trigger/cookie-publish/1k?prefix=dev-probe-ks-1203",
 ])
 def test_the_trigger_refuses_a_missing_or_unsafe_prefix_or_jurisdiction_and_runs_nothing(path):
     run = AsyncMock()
