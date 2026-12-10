@@ -223,7 +223,7 @@ originally had to.
 
 Every OpenStates read goes to this host's own api-v3 through ONE function, `services/openstates_route.api_v3(settings,
 jurisdiction)`: the RDS-backed api-v3 on the cloud host (no `cams_api_token`, `RDS_OPENSTATES_API_BASE` set), the local one on the
-the workstation. There is no public base (`OPENSTATES_API_BASE`), no public key (`OPENSTATES_API_KEY`) and no routing list
+workstation. There is no public base (`OPENSTATES_API_BASE`), no public key (`OPENSTATES_API_KEY`) and no routing list
 (`DDP_OPENSTATES_JURISDICTIONS`): before this, any state missing from that per-host list fell through to
 v3.openstates.org (on 2026-11-12 the cloud host's list lacked pa, ne and la). A state not in ddp-open-states' `jurisdictions.yaml`
 raises `NoOpenStatesRoute` and alerts once; an empty base raises too. The callers' `_get_api_base_and_key` methods
@@ -494,7 +494,7 @@ and stays live until VoteBot has cut over (SYNC-92) and soaked. Read `primitives
   `KNOWLEDGE_BASE_INDEX_NAME` (without it the hook logs `knowledge_base_embedding_enrolled_but_index_unset`
   and returns), the refresh needs `RDS_OPENSTATES_API_BASE` and its key. **Set the index name on exactly
   one host**: every host has its own Redis version cache, so a second host would embed the same changes
-  again and pay twice. It is set only on the cloud broker host; this workstation has it unset (checked 2026-10-05),
+  again and pay twice. It is set only on the cloud broker host; this workstation has it unset,
   so the shared file is inert here. Never set it on the cloud API-host instance. The manual routes
   `/trigger/knowledge-base-backfill/{jurisdiction}` and `/trigger/knowledge-base-entities/organizations`
   still default to `dry_run=true`.
@@ -647,7 +647,7 @@ The production agent rejected the stored `bill_changelog` rows (none deleted) an
 - **A rejected row that is not a real version pair stays rejected on purpose.** After the fixes, the
   "Comparison to ..." and "Amended Excerpts ..." documents are outside the diff lineage, so they get no
   transition and nothing rewrites their changelogs; they remain `rejected` and never show publicly.
-- **The cloud broker-host host's ddp-sync cannot read artifact status.** Its `DDP_BROKER_API_TOKEN` is the
+- **The cloud broker host's ddp-sync cannot read artifact status.** Its `DDP_BROKER_API_TOKEN` is the
   placeholder `public-endpoint-no-auth` (`infrastructure/docker-compose.prod.yml`), so a status read
   there returns 401. That host relays LegBot to the workstation and does not generate; it is on `b6d5efa`
   (2026-10-28: SYNC-130's FL change and the OPEN-330 drift check). Do not run bill artifact generation on it without fixing that first.
