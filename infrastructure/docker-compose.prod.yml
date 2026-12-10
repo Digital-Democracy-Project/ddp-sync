@@ -187,20 +187,20 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-    # SYNC-255 / BROKER-760: durable logs. The log used to die with every recreate (json-file default). Shipped to CloudWatch Logs
-    # through Docker's awslogs driver: one group for this service, stream <container name>/<container id>, NON-BLOCKING with a 25m
-    # buffer (a CloudWatch problem drops the oldest buffered lines, it never stalls ddp-sync), `docker logs` still works (dual
-    # logging, Engine 20.10+). The three .env names are optional (defaults below) and are the same ones the broker's prod.yml reads.
-    # BEFORE applying: the host role needs logs:CreateLogStream + logs:PutLogEvents proven by a real write and the group must
-    # exist, or the container does NOT start. ddp-broker-py docs/container-logging-cloudwatch.md has the steps, how to read it,
-    # timestamps (ddp-sync lines carry `%(asctime)s` in the container clock; the image sets no TZ, so UTC, inferred not read from the running container) and the cost.
+    # SYNC-255 / SYNC-256 / BROKER-260: durable logs, as ddp-infra PLAN-cyberbot.md section 4.2 (L2) designs them for this host: Docker's awslogs
+    # driver to /ddp/broker/ddp-sync (the plan's scheme /ddp/<host>/<service>; this is the broker host; the group is created with retention by a
+    # person, create-group stays "false"), stream <container name>/<container id>, NON-BLOCKING with the plan's 4m buffer (a CloudWatch problem
+    # drops the oldest buffered lines, it never stalls ddp-sync), `docker logs` still works (dual logging, Engine 20.10+).
+    # BEFORE recreating ddp-sync with this file: the group must exist and the host role needs logs:CreateLogStream + logs:PutLogEvents on
+    # /ddp/broker/* proven by a real write, or the container does NOT start. ddp-broker-py docs/container-logging-cloudwatch.md has the steps, how
+    # to read it and the timestamps (ddp-sync lines carry %(asctime)s in the container clock; the image sets no TZ, so UTC, inferred).
     logging:
       driver: awslogs
       options:
-        awslogs-region: "${DDP_LOG_REGION:-us-east-1}"
-        awslogs-create-group: "${DDP_LOG_CREATE_GROUP:-false}"
-        awslogs-group: "${DDP_LOG_GROUP_PREFIX:-/ddp/prod}/ddp-sync"
+        awslogs-region: us-east-1
+        awslogs-create-group: "false"
+        awslogs-group: /ddp/broker/ddp-sync
         tag: "{{.Name}}/{{.ID}}"
         mode: non-blocking
-        max-buffer-size: 25m
+        max-buffer-size: 4m
     restart: unless-stopped
