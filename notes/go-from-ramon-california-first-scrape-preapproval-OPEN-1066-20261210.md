@@ -1,0 +1,5 @@
+# Ramon's own answer, 12-10 ~01:43 UTC (/go pop-up in the prod session): California first scrape, pre-approval (OPEN-1066)
+
+His answer: **"Yes, pre-approved once the update is read back clean (Recommended)"**. ONE trigger for California session `20272028` only (`POST /ddp-sync/v1/trigger/openstates-scrape/ca?sessions=20272028`, no `full=true`), no retry, no other session or state, **only after** the California manifest update (his go in the ddp-open-states note) is done and read back clean. Image: the newest registered (PM's read `ddp-scrapers-ca:51`, v164, scrapers `ce80e30b`, core `fcb67055`); I quote the run's own `scraper image:` line. Stop and report on: a download not 200, 6 hours with no end, a loaded session other than `20272028`, a 409, no legislators found, a Cloudflare/403/429/block page at the bill-text fetch (report the archive lines in full). Keep clear of Sunday 02:00 to 04:30 UTC and 20 minutes around each nightly start. Ends when used or 12-17. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
