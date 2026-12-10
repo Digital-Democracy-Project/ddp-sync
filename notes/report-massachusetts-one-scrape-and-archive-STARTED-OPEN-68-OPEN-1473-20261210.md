@@ -1,0 +1,7 @@
+# REPORT: Massachusetts's ONE scrape and archive has started (run `ma-55dbeb87e084`; go `9fa1ead`; request `5cb111b`; OPEN-68, OPEN-1473). 2026-12-10 20:50 UTC, prod agent
+
+* **Baselines (production, 20:32 UTC):** bills `194th` **12,030**; vote events **515**; documents **12,372**. Nothing in flight for Massachusetts in 30 minutes; Thursday evening (no Sunday, nightly or 12:00 window). **Restore point 2026-12-10T20:32:27Z.**
+* **ONE trigger `POST .../openstates-scrape/ma` with no `sessions` argument (the weekly form: the scheduler's run has no manual trigger line to copy; the 194th is the only session), HTTP 202, 20:32:28, run `ma-55dbeb87e084`; no retry.** **Image line: `scraper image: scrapers=e27cae7d4c11e78860ad9fc999c63b9cb6c2cc80 core=62698277e11350cd9cd820c8cc1ed4d06f0aab7c` (v171), as required.**
+* **Expected:** collection 10 to 15 hours, load about 14 minutes, archive about 3 minutes (so it ends Friday midday to evening, before Monday 12:00 UTC). **No ddp-sync restart while it runs.** I stop and report, no retry, on a 403 or 429, a traceback or an archive abort. Status notes at the hour marks; the end report says whether the LegBot step ran (none requested). **The flags pull (Ramon's pre-approval `6df2e50` item 5) follows only after `openstates_pipeline: done` with the archive ok; its trial must show exactly the two values.** Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
