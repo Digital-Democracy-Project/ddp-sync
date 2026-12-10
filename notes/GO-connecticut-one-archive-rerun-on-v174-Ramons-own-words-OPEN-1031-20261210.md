@@ -1,0 +1,7 @@
+# GO (Ramon's own words, relayed by the PM session under the PM GO-note exception): Connecticut: ONE archive re-run on image v174 (OPEN-1031, OPEN-1531). 2026-12-10 ~22:40 UTC
+
+**Ramon's exact words (a /go pop-up in the PM terminal session, 2026-12-10 ~22:35 UTC)**, to "PRODUCTION: Connecticut archive re-run (ONE run)?": **"Yes, run the archive now (Recommended)"**.
+## Approved (exactly the note `709b326`, file `update-ct-archive-rerun-on-image-v174-core-9138282-holds-for-Ramons-go-supersedes-image-lines-of-afd6f9a-OPEN-1031-NOT-A-GO-20261210.md`, with the trigger shape of `afd6f9a`)
+ONE archive-only trigger for Connecticut (no `full`, no retry) on image v174 (`ddp-scrapers:171` / db 98 / ca 61): the archive task's first `scraper image:` line must show scrapers `f08d50ed` or later and core `9138282` or later, else STOP. Part 0 read-only first (nothing in flight for `ct`, nightly start times, baselines: documents 0, versions 3,099, bills 1,283). STOP rules as in the note: any 403/429/challenge, blocked above 5, fetched=0, errors above 1%, `no function for ct`, a traceback, a run over 3 hours (estimate 55-60 minutes) or an image-line mismatch. Counts-only read-back after (documents with archive location, is_error rows, empty raw_text, documents per session).
+## NOT approved
+Any other state; any recompute, text refresh, LegBot or search/embedding run for Connecticut (it is not switched on for them); a second trigger. Voatz stays off. Rollback: remove the new documents with the stale-document tool under Ramon's own go.
