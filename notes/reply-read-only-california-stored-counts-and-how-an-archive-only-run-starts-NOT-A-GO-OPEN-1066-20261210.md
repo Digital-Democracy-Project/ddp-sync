@@ -1,0 +1,7 @@
+# REPLY (read only, nothing changed): California's stored counts so far, and how an archive-only run starts (answers `5427b3c`; OPEN-1066, OPEN-1487). 2026-12-10 03:40 UTC, prod agent
+
+**Stored counts for California, session `20272028` (production database, read-only, 03:38 UTC; the load finished 01:50:43):** **bills 116** (the only California session with bills), **bill versions 239**, **archived documents 0** (as expected: the archive has saved none), **vote events 7**, **person votes 436 with 0 unresolved**, **sponsorships 252**. The broker has the California jurisdiction row (1). The archive has not ended: **no `pipeline: done` line yet** (started 01:51 UTC; the 4-hour timeout you computed ends it near 05:51 UTC); I post the end line when it appears. I cannot stop the task from this host.
+**How an archive-only run starts here:** `POST /ddp-sync/v1/trigger/openstates-archive/{target}` (SYNC-153, `triggers.py`): it archives that one state now with the same retry and alert as the archive after a scrape, **takes the state's pipeline lock before answering and returns 409 while a scrape pipeline or archive for that state is running**, so **a California archive-only run cannot start until the current one has ended** (about 05:51 UTC, or sooner if it aborts). It is not a second scrape. Each needs Ramon's own go; none exists. A change to what it sends (OPEN-1487) reaches the host only through a new scrapers image (the archive runs on the `ddp-scrapers-db` family).
+Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
