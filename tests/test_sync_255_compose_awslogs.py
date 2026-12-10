@@ -22,17 +22,18 @@ OPTIONS = LOGGING["options"]
 def test_uses_awslogs_non_blocking_with_a_buffer():
     assert LOGGING["driver"] == "awslogs"
     assert OPTIONS["mode"] == "non-blocking"
-    assert OPTIONS["max-buffer-size"] == "25m"
+    assert OPTIONS["max-buffer-size"] == "4m"  # the plan's value (PLAN-cyberbot 4.2)
 
 
 def test_own_group_and_stream_named_after_the_container():
-    assert OPTIONS["awslogs-group"] == "${DDP_LOG_GROUP_PREFIX:-/ddp/prod}/ddp-sync"
-    assert "{{.Name}}" in OPTIONS["tag"]
+    assert OPTIONS["awslogs-group"] == "/ddp/broker/ddp-sync"  # the plan's scheme /ddp/<host>/<service>; ddp-sync runs on the broker host
+    assert OPTIONS["tag"] == "{{.Name}}/{{.ID}}"
 
 
-def test_groups_are_not_created_by_the_driver_by_default_and_region_is_overridable():
-    assert OPTIONS["awslogs-create-group"] == "${DDP_LOG_CREATE_GROUP:-false}"
-    assert OPTIONS["awslogs-region"] == "${DDP_LOG_REGION:-us-east-1}"
+def test_groups_are_not_created_by_the_driver_and_region_is_fixed():
+    assert OPTIONS["awslogs-create-group"] == "false"
+    assert OPTIONS["awslogs-region"] == "us-east-1"
+    assert "DDP_LOG_" not in TEXT
 
 
 def test_no_arn_or_account_id_in_the_file():
