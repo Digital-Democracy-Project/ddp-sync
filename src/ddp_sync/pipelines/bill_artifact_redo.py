@@ -39,7 +39,7 @@ from ddp_sync.pipelines.session_pipeline_runner import PRIORITY_OTHER, get_legbo
 from ddp_sync.services import activity, run_pause
 from ddp_sync.services.broker_client import BrokerClientError, list_stale_bill_artifacts
 from ddp_sync.services.legbot_client import LegBotDispatchError, get_prompt_pins
-from ddp_sync.services.local_openstates_client import get_archived_version_transitions
+from ddp_sync.services.local_openstates_client import TextSourceUnreachable, get_archived_version_transitions
 
 logger = structlog.get_logger(__name__)
 
@@ -167,7 +167,7 @@ async def run_bill_artifact_redo(
                 outcome = await _redo_one(row, artifact_type=artifact_type, broker_api_base=broker_api_base,
                                           broker_api_token=broker_api_token)
                 consecutive_errors = 0
-            except (LegBotDispatchError, BrokerClientError) as exc:
+            except (LegBotDispatchError, BrokerClientError, TextSourceUnreachable) as exc:
                 outcome = "failed"
                 consecutive_errors += 1
                 if len(summary["failures"]) < 10:

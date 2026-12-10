@@ -81,6 +81,7 @@ from ddp_sync.services.legbot_client import (
     read_task_result,
 )
 from ddp_sync.services.local_openstates_client import (
+    TextSourceUnreachable,
     get_archived_bill_text,
     get_archived_version_transitions,
 )
@@ -378,7 +379,7 @@ def is_model_decline(result: object) -> bool:
             and result.get(DECLINE_KIND_KEY) == DECLINE_KIND_MODEL)
 
 
-async def _resolve_bill_source(bill_openstates_id: str) -> str | None:
+async def _resolve_bill_source(bill_openstates_id: str, *, strict: bool = False) -> str | None:
     """Resolve a bill's current text from ddp-open-states' own archive --
     the only source. No live-URL fallback anymore.
 
@@ -398,8 +399,15 @@ async def _resolve_bill_source(bill_openstates_id: str) -> str | None:
     archived; every caller must skip/fail gracefully rather than dispatch
     with no real text, the same posture generate_and_store_bill_changelog's
     get_archived_changelog_inputs already has.
+
+    SYNC-259: `strict=True` (generate_and_store_bill_artifact) raises TextSourceUnreachable when api-v3 did not
+    answer, so the caller records a failure instead of "nothing archived"; None then means only that api-v3
+    answered and holds no text. Other callers keep the default.
     """
-    archived_text = await get_archived_bill_text(bill_openstates_id)
+    if strict:
+        archived_text = await get_archived_bill_text(bill_openstates_id, raise_if_unreachable=True)
+    else:
+        archived_text = await get_archived_bill_text(bill_openstates_id)
     if archived_text:
         logger.info(
             "Using ddp-open-states' archived bill text",
@@ -494,7 +502,7 @@ async def generate_and_store_bill_artifact(
         raise ValueError(f"Unsupported artifact_type for Phase 8 dispatch: {artifact_type}")
 
     question_type = _ARTIFACT_TYPE_TO_QUESTION_TYPE[artifact_type]
-    resolved_bill_source = await _resolve_bill_source(bill_openstates_id)
+    resolved_bill_source = await _resolve_bill_source(bill_openstates_id, strict=True)
     if resolved_bill_source is None:
         # OPEN-297: this used to attempt a `failed` BillArtifact write here,
         # but write_bill_artifact only ever attaches to an EXISTING Bill row
@@ -1438,7 +1446,7 @@ async def generate_and_store_bill_changelog(
         ignores it -- it never writes a placeholder tied to one specific
         version the way the on-demand endpoint does.
     """
-    resolved = await get_archived_version_transitions(bill_openstates_id)
+    resolved = await get_archived_version_transitions(bill_openstates_id, raise_if_unreachable=True)  # SYNC-259
 
     if resolved is None:
         logger.info(
@@ -1918,7 +1926,7 @@ async def dispatch_and_record_bill_artifact(
                 broker_api_base=broker_api_base,
                 broker_api_token=broker_api_token,
             )
-    except (LegBotDispatchError, BrokerClientError, ArchivedVersionMismatchError) as exc:
+    except (LegBotDispatchError, BrokerClientError, ArchivedVersionMismatchError, TextSourceUnreachable) as exc:
         logger.warning(
             "dispatch_and_record_bill_artifact_dispatch_failed",
             bill_openstates_id=bill_openstates_id,

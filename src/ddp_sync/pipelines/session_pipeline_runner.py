@@ -91,6 +91,8 @@ from ddp_sync.services.broker_client import (
 )
 from ddp_sync.services.jurisdiction_enrollment import default_root, enrolled
 from ddp_sync.services.local_openstates_client import (
+    TextSourceUnreachable,
+    bill_text_is_readable,
     get_archived_bill_text,
     get_current_version_identity,
     get_empty_bill_reason,
@@ -953,8 +955,10 @@ async def _process_bill_inner(
     # placing this check any earlier (e.g. right after
     # get_current_version_identity, before confirming text is actually
     # archived) would do exactly that for most non-FL bills in a session.
+    text_seen = False  # SYNC-259: the source showed this bill's text just now
     if not dry_run and version is not None:
         archived_text = await get_archived_bill_text(bill_openstates_id)
+        text_seen = bill_text_is_readable(archived_text)  # an unreadable shell is a legitimate not_applicable (SYNC-241)
         if archived_text:
             try:
                 await _ensure_bill_exists_retrying(
@@ -1037,6 +1041,7 @@ async def _process_bill_inner(
     # `continue` became `return`: inside the old loop it meant 'skip to the
     # next artifact_type', which per-artifact is the same thing.
     async def _dispatch_artifact(artifact_type: str) -> None:
+        nonlocal text_seen
         if dry_run:
             result["artifacts_generated"].append(artifact_type)
             return  # next artifact_type
@@ -1118,6 +1123,7 @@ async def _process_bill_inner(
         except EmptyBillTextError:
             # SYNC-241: the dispatch refused unreadable text (already logged there as a bug): nothing was sent or written
             result["artifacts_not_applicable"].append(artifact_type)
+            text_seen = False  # SYNC-259: the text was refused as unreadable, so this is not-applicable for a real reason
         except Exception as exc:
             # Broad on purpose: LegBotDispatchError, BrokerClientError, and
             # bill_changelog's own ArchivedVersionMismatchError are all
@@ -1130,6 +1136,8 @@ async def _process_bill_inner(
                 run_id=run_id, gov_id=gov_id, artifact_type=artifact_type,
                 error=str(exc),
             )
+            if isinstance(exc, TextSourceUnreachable):
+                result["text_source_unreachable"] = True  # SYNC-259: counted in the run summary
             result["artifacts_failed"].append(artifact_type)
         finally:
             result["artifact_durations_seconds"][artifact_type] = round(
@@ -1280,6 +1288,13 @@ async def _process_bill_inner(
     # below is identical in shape and content to what it was.
     if org_task is not None:
         result.update(await org_task)
+
+    # SYNC-259: the source showed this bill's text, yet nothing was generated, found present or failed and every type
+    # came back not_applicable: that is a failed bill, not a quiet one.
+    if (text_seen and result["artifacts_not_applicable"] and not result["artifacts_generated"]
+            and not result["artifacts_failed"] and not result["artifacts_skipped_present"]):
+        result["all_not_applicable_with_text"] = True
+        logger.warning("session_pipeline_all_not_applicable_with_text", run_id=run_id, gov_id=gov_id)
 
     result["duration_seconds"] = round(time.monotonic() - bill_started, 3)
 
@@ -1715,6 +1730,14 @@ async def run_legbot_pipeline(
         "artifacts_failed": sum(len(r.get("artifacts_failed") or []) for r in results),
         "results": results,
     }
+    # SYNC-259: a bill that failed because api-v3 did not answer, or got nothing though its text exists, is counted and
+    # makes the run "partial" (every bill: "failed"); a run without such bills keeps its summary exactly as before.
+    text_unreachable = sum(1 for r in results if r.get("text_source_unreachable"))
+    all_na_with_text = sum(1 for r in results if r.get("all_not_applicable_with_text"))
+    if text_unreachable or all_na_with_text:
+        summary.update(bills_text_source_unreachable=text_unreachable, bills_all_not_applicable_with_text=all_na_with_text)
+        if not include_policy_statement:
+            summary["status"] = "failed" if text_unreachable + all_na_with_text >= len(results) else "partial"
     if include_policy_statement:  # SYNC-196: the run-level failure report; other runs' summaries are unchanged
         summary.update(status=status, bills_failed=failed_bills, bills_not_started=not_started,
                        stopped_early=breaker.reason, first_failure=breaker.first_failure)
@@ -2055,7 +2078,8 @@ def _bill_outcome(bill_result: dict) -> str:
     "generated" (LegBot wrote at least one result type), else "skipped" (nothing was needed)."""
     if bill_result.get("skipped_empty_bill"):  # SYNC-241: an empty shell is a skip, whatever else the result holds
         return "skipped"
-    if bill_result.get("error") or bill_result.get("artifacts_failed") or bill_result.get("policy_statement_failed"):
+    if (bill_result.get("error") or bill_result.get("artifacts_failed") or bill_result.get("policy_statement_failed")
+            or bill_result.get("all_not_applicable_with_text")):
         return "failed"
     if bill_result.get("artifacts_generated") or bill_result.get("policy_statement_statements"):
         return "generated"

@@ -124,7 +124,16 @@ def bill_text_is_readable(text: object) -> bool:
     return len("".join(body.split())) >= MIN_BILL_TEXT_CHARS
 
 
-async def get_archived_bill_text(bill_openstates_id: str) -> str | None:
+class TextSourceUnreachable(Exception):
+    """SYNC-259: the local api-v3 (the bill text source) did not answer: a connection error, a timeout or a 5xx. Raised only
+    by the readers called with `raise_if_unreachable=True`; it is the opposite of "the source answered and has no text"."""
+
+
+def _unreachable(exc: BaseException | None, status_code: int | None = None) -> TextSourceUnreachable:
+    return TextSourceUnreachable(f"api-v3 did not answer ({type(exc).__name__ if exc else f'HTTP {status_code}'})")
+
+
+async def get_archived_bill_text(bill_openstates_id: str, *, raise_if_unreachable: bool = False) -> str | None:
     """Look up already-archived text for a bill's latest version from the
     local api-v3 instance (ddp-open-states' Phase 1 permanent archive).
 
@@ -146,6 +155,10 @@ async def get_archived_bill_text(bill_openstates_id: str) -> str | None:
         -- any failure here must fall back to ddp-sync's existing live-URL
         bill_source path exactly as if this function didn't exist, never
         abort artifact generation.
+
+        SYNC-259: `raise_if_unreachable=True` (the artifact dispatch paths) raises TextSourceUnreachable when
+        api-v3 did not answer (connection error, timeout, 5xx) instead of returning None, so "api-v3 is down" no
+        longer reads as "this bill has no archived text". The default keeps every other caller as it was.
     """
     route = _route()
     if route is None:
@@ -166,12 +179,16 @@ async def get_archived_bill_text(bill_openstates_id: str) -> str | None:
             bill_openstates_id=bill_openstates_id,
             error=str(exc),
         )
+        if raise_if_unreachable:  # SYNC-259: api-v3 did not answer, which is not "no archived text"
+            raise _unreachable(exc) from exc
         return None
 
     if resp.status_code == 404:
         # Bill not present in the local archive at all -- the common case
         # today (non-archived jurisdiction, or never scraped there).
         return None
+    if resp.status_code >= 500 and raise_if_unreachable:
+        raise _unreachable(None, resp.status_code)
     if resp.status_code >= 400:
         logger.warning(
             "Local api-v3 rejected the bill-detail read -- falling back to "
@@ -557,7 +574,7 @@ def _baseline_version(versions: list[dict], newer: dict) -> dict | None:
     return None
 
 
-async def get_archived_version_transitions(bill_openstates_id: str) -> dict | None:
+async def get_archived_version_transitions(bill_openstates_id: str, *, raise_if_unreachable: bool = False) -> dict | None:
     """Look up EVERY already-archived version transition for bill_changelog --
     SYNC-44's full-history walk. A sibling of get_archived_changelog_inputs
     above, not a replacement for it: that function still serves
@@ -644,8 +661,12 @@ async def get_archived_version_transitions(bill_openstates_id: str) -> dict | No
             bill_openstates_id=bill_openstates_id,
             error=str(exc),
         )
+        if raise_if_unreachable:  # SYNC-259: not "no transition ready"; see get_archived_bill_text
+            raise _unreachable(exc) from exc
         return None
 
+    if resp.status_code >= 500 and raise_if_unreachable:
+        raise _unreachable(None, resp.status_code)
     if resp.status_code >= 400:
         # Covers 404 (bill not in the local archive at all) and any other
         # rejection identically -- both fall back the same way.
