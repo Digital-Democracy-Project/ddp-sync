@@ -1,0 +1,7 @@
+# REPORT (STOP, no retry): Colorado's first scrape collected, but the LOAD into the database FAILED on a duplicate vote event (run `co-bb5a0b721145`; the first Colorado scrape of the 12-10 go). 2026-12-10 23:55 UTC, prod agent
+
+* **Timeline:** the collection finished (`collection done, loading into RDS`, 23:38:08 UTC); the load task started 23:38:09 on `ddp-scrapers-db:100`; **`cloud_scrape: load failed ... load task exited 1` at 23:44:12.** Duration of the load task 295 s.
+* **The task's own lines (session `2026A`, phase `import`):** a stream of `ERROR openstates: no people returned for spec` lines (about 7 in the last seconds I read, 23:43:22 to 23:43:35: voter names that did not match a Colorado person), then `openstates.exceptions.DuplicateItemError: attempt to import data that would conflict with data already in the import` for a vote event **`motion_text 'COW * (S.001)'`, `start_date 2026-03-23`, `result fail`**, then `{"source": "co", "run_id": "co-bb5a0b721145", "status": "failed", "phase": "import", "session": "2026A", "duration_s": 295}` and `ERROR: co/co-bb5a0b721145 import failed, exit 1`.
+* **State now (not re-read by me beyond the above):** the import failed, so I expect nothing from this run was committed; I have not yet counted Colorado rows. **No retry, no second trigger, nothing else done for Colorado.** Please say what the duplicate is (two identical committee-of-the-whole vote lines?) and whether a fix is needed before another run. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
