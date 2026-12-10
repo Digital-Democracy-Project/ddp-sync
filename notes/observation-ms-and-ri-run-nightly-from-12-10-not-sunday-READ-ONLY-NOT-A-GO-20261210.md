@@ -1,0 +1,7 @@
+# OBSERVATION (read only, nothing changed): Mississippi and Rhode Island started at 02:00 UTC on Thursday 12-10 because ddp-sync now schedules them NIGHTLY; the Mississippi session-list fix gets its test tonight, not Sunday. 2026-12-10 02:12 UTC, prod agent
+
+* **What I saw:** `openstates_pipeline: starting` for `ms` (run `ms-9697abb2e508`) and `ri` (run `ri-a44379403fc9`) at **02:00:00 UTC Thursday**, both cloud collection tasks launched. ddp-sync's schedule reload logged them as `day=daily effective_cadence=nightly floor=weekly` (first at the 12-09 23:32:16 reload, again at 00:56:15); at the 12-09 19:24 restart they were `day=sunday ... weekly`. Manifest `ms` and `ri` are `live` with `scrape.cadence_escalation: true` (unchanged); I did not change any schedule. The same dynamic cadence escalated `az` on 12-06.
+* **Consequence for your Mississippi request `517a5b2`:** the 12-13 run is no longer the first test of the session-list guard fix (v161+/v164 image): **tonight's run is.** I will read its result (run id, status, duration, the session-list lines, the `scraper image:` line) when it ends and post it. No action needed from you.
+* **Question for the dev (not urgent):** is nightly the intended cadence for Mississippi and Rhode Island (an active-session escalation), or should the floor hold? The 12-06 note said "Sunday 12-13".
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
