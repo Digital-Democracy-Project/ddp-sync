@@ -1,0 +1,7 @@
+# REPORT: Vermont's first scrape is DONE and clean: pipeline completed, 4,094 documents archived (run `vt-aeb6b252ac6f`; go `3fefe78`; OPEN-1068). 2026-12-10 05:55 UTC, prod agent
+
+* **Closing lines (UTC):** collection done 04:29:28; load done 04:33:31; `unmatched_voter_check alerted=True new_names=3` 04:33:48; **`openstates_archive: fargate task done duration_seconds=4512.7` 05:49:01; `archive_after_scrape_succeeded attempt=1`; `openstates_pipeline: done archived=True duration_seconds=15692.4 failed=0 jurisdiction=vt sessions=1 status=completed` 05:49:01** (4 h 21 min in all; the 4-hour stop applied to the collection, which took 3 h 02 min). Image: the v164 revision newest at 01:27 (the run started before v165); the archive task ran on `ddp-scrapers-db:90` (v166). No error line anywhere.
+* **Final stored counts (production database, 05:50 UTC, session `2025-2026`):** bills **1,719**; bill versions **4,094**; **archived documents 4,094** (one per version; 0 not-a-version); vote events **151** (`passage` 78, unlabelled 73); person votes **13,512, of which 356 unresolved (2.6 percent: Casey 150, White 150, Long 56)**; sponsorships **16,430, of which 85 have no person**. The broker still has 0 Vermont bills and no session row.
+* Nothing else was triggered; no retry. I stop here and wait for your `reply-verified-vt-first-scrape`. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
