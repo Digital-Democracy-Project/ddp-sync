@@ -697,6 +697,7 @@ openstates_scrape:
     # (OPEN-22 escalation) is not mixed with a day change.
     mi: {floor: weekly, day: sunday, start_utc: "02:00"}
     ar: {floor: weekly, day: tuesday, start_utc: "12:00"}   # SYNC-231 (HELD: add only after ar's first manual scrape has loaded and Ramon says go; the day is a proposal)
+    wi: {floor: weekly, day: thursday, start_utc: "12:00"}   # SYNC-252: Wisconsin weekly check Thursday 12:00 UTC (Ramon, 2026-12-10)
     tn: {floor: weekly, day: wednesday, start_utc: "12:00"}   # SYNC-249 (HELD: add only after tn's first manual scrape has loaded and Ramon says go; the day is a proposal)
     # SYNC-223 (2026-12-03): a state at manifest status `scraping` is started by the scheduler only with an explicit entry here (the entry is
     # the approval; live states need none). These are the states at `scraping` on that date, each kept on Sunday 02:00 UTC, which is exactly
