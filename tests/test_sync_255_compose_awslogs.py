@@ -27,7 +27,7 @@ def test_uses_awslogs_non_blocking_with_a_buffer():
 
 def test_own_group_and_stream_named_after_the_container():
     assert OPTIONS["awslogs-group"] == "/ddp/broker/ddp-sync"  # the plan's scheme /ddp/<host>/<service>; ddp-sync runs on the broker host
-    assert "{{.Name}}" in OPTIONS["tag"]
+    assert OPTIONS["tag"] == "{{.Name}}/{{.ID}}"
 
 
 def test_groups_are_not_created_by_the_driver_and_region_is_fixed():
