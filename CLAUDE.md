@@ -26,50 +26,39 @@ of how to auto-trigger `bill_changelog` generation on a new scraped bill version
 ## ddp-sync runs as three independent instances -- settings do not carry across them
 
 There are three separate, independently-configured deployments of this same codebase, not
-one: the **Mac Studio** instance (the only one with CAMS/LegBot/MLX access — it runs the
-scheduler for most jurisdictions' scraping into local Postgres), the **EC2-broker**
+one: the **workstation** instance (the only one with CAMS/LegBot/MLX access — it runs the
+scheduler for most jurisdictions' scraping into local Postgres), the **cloud broker-host**
 instance (OPEN-193, co-located with production `ddp-broker-py` — it owns Fargate-based
 scraping + RDS loading for a specific, configured list of jurisdictions), and the
-**votebot/ddp-api EC2** instance (co-located with VoteBot and `ddp-api` — keeps the
+**cloud API-host** instance (co-located with VoteBot and `ddp-api` — keeps the
 (deprecated) Webflow CMS current and populates Pinecone for VoteBot's knowledge base; this
-is README's older "EC2 civic" row). Exactly one instance owns any given jurisdiction's
+is the README's older cloud-civic row). Exactly one instance owns any given jurisdiction's
 scraping (`_cloud_path_owns()`); a jurisdiction never runs on both of the scraping-capable
 instances.
 
 **The votebot/ddp-api instance is planned for retirement (~Dec 2026, once Webflow is fully
 removed)**, with its Pinecone/VoteBot-knowledge-base ingestion job eventually folding into
-the EC2-broker instance's own pipeline instead (which already runs scrape → archive →
+the cloud broker-host instance's own pipeline instead (which already runs scrape → archive →
 extract → LegBot-summarize for every bill — appending "send to Pinecone" there is the
 planned long-term home, not a fourth instance). Given that horizon, this instance
-deliberately runs its own permanently-diverged branch (`feat/rds-openstates-routing-
-standalone` as of 2026-09-16) rather than being kept current with `main` — it needed
+deliberately runs its own permanently-diverged branch (see that branch's own `README.md`) rather than being kept current with `main` — it needed
 OpenStates-replica routing (SYNC-6/SYNC-8's capability, reimplemented by hand on its old
 pin) without also taking on `main`'s newer `ddp-broker-py` Flow 2 dependency or LegBot/
 Fargate machinery it will never use. **Do not "fix" this by pulling it up to `main`** —
 that's a deliberate, reviewed decision, not drift; see that branch's own `README.md`
-guardrail note and the `notes/ops-handoff` branch (dated 2026-09-15/16) for the full
-reasoning and history. No PLAN doc/ticket for the retirement + consolidation plan itself
-existed as of 2026-09-17 — check `ddp-infra` and Jira for one before assuming it's still
-unplanned.
+guardrail note and the `notes/ops-handoff` branch for the full reasoning and history. Check
+`ddp-infra` and Jira for the retirement + consolidation plan before assuming there is none.
 
 Because these are separate processes, **an env var/setting set on one has no effect on the
-other** — there is no shared config store. This bit SYNC-59 directly: the EC2 instance now
-reaches the Mac's `ddp-sync` over the existing WireGuard mesh (`MAC_DDP_SYNC_BASE_URL`,
-same live pattern `ddp-api`'s proxy already uses to reach the Mac's local api-v3, API-6) to
+other** — there is no shared config store. This bit SYNC-59 directly: the cloud instance now
+reaches the workstation's `ddp-sync` over the existing private network (`MAC_DDP_SYNC_BASE_URL`,
+same live pattern `ddp-api`'s proxy already uses to reach the workstation's local api-v3, API-6) to
 trigger LegBot after a cloud-owned scrape+RDS-load finishes. The gate for this,
 `LEGBOT_SCRAPE_COMPLETION_TRIGGER_ENABLED`, is checked independently on **both** sides —
-enabling it only on the Mac (already the case for the pre-existing in-process scrape hook)
+enabling it only on the workstation (already the case for the pre-existing in-process scrape hook)
 does **not** also enable the cloud path; both deployments need their own copy turned on.
 If a cloud-owned jurisdiction's LegBot trigger looks silently inactive, check both
 instances' own env, not just one.
-
-**Known, deliberate gap as of 2026-09-11 (SYNC-59) — superseded, see the section below.**
-This originally said cloud-owned jurisdictions with no single, explicitly-configured
-session (VA/UT/MI/MA/AZ/NC) couldn't trigger LegBot at all, pending an RDS-facing read
-replica. That replica shipped and went live 2026-09-13 (OPEN-269 epic) — the real
-remaining gap by 2026-09-16 was narrower and different in kind (a trigger-path
-endpoint-duplication bug, then a silent session-resolution failure), both fixed. Kept
-here as a historical marker only; the section immediately below is current.
 
 ## Crash-survivable LegBot dispatch tracking, and the RDS-replica gates layered on top of it (SYNC-61/275/276)
 
@@ -84,17 +73,17 @@ sweep, then a live dispatch's own completion log line) were both fixed here, at 
 rather than patched at each call site individually. If you add a new caller of a CAMS task
 result, it goes through this function; don't re-implement your own JSON read.
 
-**A real mechanism for reading RDS-loaded data on the Mac is a *different shape* than the
+**A real mechanism for reading RDS-loaded data on the workstation is a *different shape* than the
 `RDS_OPENSTATES_API_BASE` override above, and the two have not been fully reconciled.**
 `ddp-infra`'s `PLAN-rds-local-postgres-replication.md` sets up Postgres logical replication
-from RDS into the Mac's own local Postgres (a `ddp_local_replication` subscription,
+from RDS into the workstation's own local Postgres (a logical-replication subscription,
 publishing all tables for every jurisdiction RDS holds any data for) — the idea being that
-the Mac's *existing* `local_openstates_api_base` read path becomes correct for cloud-owned
+the workstation's *existing* `local_openstates_api_base` read path becomes correct for cloud-owned
 jurisdictions too, once replication has caught up, rather than reading through a second,
 separate RDS-facing api-v3 instance. Two gates sit in `session_pipeline_runner.py`'s
 `_process_bill_inner`, both from the `PLAN-rds-local-postgres-replication.md`/OPEN-269 epic:
 - `REPLICA_FRESHNESS_CHECK_ENABLED` (OPEN-275) — before dispatching a bill, compares an
-  `md5(raw_text)` content hash between RDS's current version-document row and the Mac's
+  `md5(raw_text)` content hash between RDS's current version-document row and the workstation's
   local replica, failing closed (skip, no `BillArtifact` write) on any mismatch or error.
   Independently overridable via `REPLICA_FRESHNESS_CONTENT_CHECK_ENABLED` (OPEN-289
   follow-up) — set `False` in production for now, since OPEN-274's own health-check script
@@ -113,16 +102,11 @@ separate RDS-facing api-v3 instance. Two gates sit in `session_pipeline_runner.p
   bill, and the archive hook and `trigger_scraper_session_pipeline` refuse a state whose `legbot_replica` is false
   before any run starts (North Dakota and Kentucky started real runs on 2026-11-22 that only the per-bill check stopped).
 
-**As of 2026-09-13, both are live in production**, not just built: real logical replication
-from production RDS is up (OPEN-271/272/273/274 all Done, independently verified), and
-the LegBot allowlist (then `LEGBOT_RDS_REPLICA_JURISDICTION_ALLOWLIST`, now the manifest's `legbot_replica`) covered 9 of the 10 tracked jurisdictions
-(`mi,ut,fl,va,wa,us,ma,az,nc` — only `al` excluded, since it never migrated to the RDS/cloud
-path at all). If asked to make a cloud-owned jurisdiction trigger LegBot end-to-end and it's
-not already working: **check `PLAN-rds-local-postgres-replication.md` and this epic's own
-Jira tickets for current status** before assuming either this mechanism or SYNC-59's own
-`RDS_OPENSTATES_API_BASE` needs building — most of this epic's build work is done; what's
-most likely still open is the specific per-jurisdiction session-resolution gap SYNC-59's own
-section above describes.
+**Both mechanisms are built and were validated in production** (the OPEN-269 epic; the allowlist is now the manifest's
+`legbot_replica`). If asked to make a cloud-owned jurisdiction trigger LegBot end-to-end and it's not already working:
+**check `PLAN-rds-local-postgres-replication.md` and this epic's own Jira tickets for current status** before assuming either
+this mechanism or SYNC-59's own `RDS_OPENSTATES_API_BASE` needs building; the likeliest remaining gap is a per-jurisdiction
+session-resolution problem.
 
 **OPEN-290 (2026-09-14): the two HTTP entry points into this dispatch machinery
 (`/trigger/scraper-session-legbot`, automated-only; `/trigger/bill-artifact-generation`,
@@ -132,7 +116,7 @@ incident (two full FL/2026E runs dispatched 20 seconds apart, invisible to each 
 proved this. `/trigger/scraper-session-legbot` is deleted; `/trigger/bill-artifact-generation`
 now routes through `trigger_scraper_session_pipeline` (the lock wrapper) for every caller,
 manual or automated. An `X-DDP-Automated-Trigger` header on the request is what still lets
-the automated (WireGuard-relayed, archive-completion-hook) caller be gated independently by
+the automated (private-network-relayed, archive-completion-hook) caller be gated independently by
 `LEGBOT_SCRAPE_COMPLETION_TRIGGER_ENABLED` — a plain manual call omits that header and is
 never subject to that flag. The lock key is case-normalized (`.upper()` on both jurisdiction
 and session) specifically because the two callers didn't agree on casing before this.
@@ -193,9 +177,9 @@ of the session's bill list in api-v3's default order (`updated_desc`) taken *bef
 bills, US 119th ≈ 18.5k) it left out the least recently updated bills, run after run, until
 something touched them. It is now `None` (unlimited) unless `LEGBOT_SCRAPE_COMPLETION_TRIGGER_LIMIT`
 is set to a positive integer (blank = unlimited; a non-integer or ≤ 0 raises at startup). The
-EC2 relay sends that value as JSON `null` to `/trigger/bill-artifact-generation`, whose `limit`
-field is nullable but still required — **deploy the Mac first**, or an EC2 host that has the
-new code will get a 422 from a Mac that doesn't. Expect long runs: ~170 bills/hour per run
+cloud relay sends that value as JSON `null` to `/trigger/bill-artifact-generation`, whose `limit`
+field is nullable but still required — **deploy the workstation first**, or a cloud host that has the
+new code will get a 422 from a workstation that doesn't. Expect long runs: ~170 bills/hour per run
 (MA ≈ 66 h, US ≈ 107 h), holding the shared worker slots the whole time, so another
 triggered run queues behind it.
 
@@ -213,7 +197,7 @@ specific connection-failure mode that was confirmed transient in production. **I
 this function, remember `None` and `[]` mean different things to every caller — don't
 special-case "falsy" without checking which one you actually got.**
 
-**SYNC-185 (2026-11-22): the Mac's LegBot slots are a fair line, not first come.**
+**SYNC-185 (2026-11-22): the workstation's LegBot slots are a fair line, not first come.**
 `get_legbot_line()` (`LegBotLine` in `pipelines/session_pipeline_runner.py`) replaces the
 SYNC-72 semaphore, with the same `session_pipeline_concurrency` cap across all runs. A freed slot
 goes to a **polled** bill first (each run reads its state's polled bills once at start:
@@ -238,10 +222,10 @@ originally had to.
 ## ddp-sync reads only our own api-v3 and only the manifest's states (SYNC-157, 2026-11-12)
 
 Every OpenStates read goes to this host's own api-v3 through ONE function, `services/openstates_route.api_v3(settings,
-jurisdiction)`: the RDS-backed api-v3 on EC2 (no `cams_api_token`, `RDS_OPENSTATES_API_BASE` set), the local one on the
-Mac. There is no public base (`OPENSTATES_API_BASE`), no public key (`OPENSTATES_API_KEY`) and no routing list
+jurisdiction)`: the RDS-backed api-v3 on the cloud host (no `cams_api_token`, `RDS_OPENSTATES_API_BASE` set), the local one on the
+the workstation. There is no public base (`OPENSTATES_API_BASE`), no public key (`OPENSTATES_API_KEY`) and no routing list
 (`DDP_OPENSTATES_JURISDICTIONS`): before this, any state missing from that per-host list fell through to
-v3.openstates.org (on 2026-11-12 EC2's list lacked pa, ne and la). A state not in ddp-open-states' `jurisdictions.yaml`
+v3.openstates.org (on 2026-11-12 the cloud host's list lacked pa, ne and la). A state not in ddp-open-states' `jurisdictions.yaml`
 raises `NoOpenStatesRoute` and alerts once; an empty base raises too. The callers' `_get_api_base_and_key` methods
 (bill_sync, legislator_sync, the OpenStates source, the people client, the federal cache) all delegate to it, and the
 opaque-id lookups (`/bills/{id}`, `/people?id=`) and no-state crawls go to our api-v3 as well. **Never add a public base,
@@ -263,7 +247,7 @@ unrelated to RDS routing at all — present since this codebase's first commit),
 **SYNC-78** (`_get_sponsor_name()` never passed `jurisdiction` through to the routing
 helper it already had access to). Full writeups: `notes/ops-handoff` branch.
 
-**Still open as of 2026-09-27 (SYNC-80): `fetch_sponsored_bills()` returns 0 bills for
+**Open when written (SYNC-80; check the ticket for current status): `fetch_sponsored_bills()` returns 0 bills for
 every RDS-routed federal legislator, prolific or not** — confirmed against five
 long-serving sponsors (Grassley, Pelosi, DeLauro, McConnell, Blumenthal), not just
 recently-seated ones, ruling out "too new to have sponsored anything." The replica's
@@ -281,7 +265,7 @@ lookups must work" turned out to be for bills.
 
 ## An api-v3 key never goes in a URL (SYNC-68)
 
-Every call to an api-v3 (the Mac's local one, the RDS-backed one, the public API) sends its key as the
+Every call to an api-v3 (the workstation's local one, the RDS-backed one, the public API) sends its key as the
 `x-api-key` header. It used to ride in the query string for the DDP instances (`?apikey=`), and httpx logs
 the full request URL at INFO, so the real key was written to every log sink on every call, twice noticed in
 production (2026-09-16, 2026-10-06). `local_openstates_client._auth_headers()` is the helper; the other
@@ -505,33 +489,26 @@ and stays live until VoteBot has cut over (SYNC-92) and soaked. Read `primitives
 - **The yaml is ON since 2026-10-05; the environment is the real gate, per host.** `config/
   sync_schedule.yaml` is shared by every ddp-sync host and now has `openstates_archive.
   knowledge_base_embedding.enabled: true` (bill embedding) and `bill_search_refresh.enabled: true`
-  (refresh of api-v3's `ddp_bill_search`; always the RDS-backed api-v3, never the Mac's local one). A host
+  (refresh of api-v3's `ddp_bill_search`; always the RDS-backed api-v3, never the workstation's local one). A host
   acts only if it also has the matching environment: the embedding hook needs
   `KNOWLEDGE_BASE_INDEX_NAME` (without it the hook logs `knowledge_base_embedding_enrolled_but_index_unset`
   and returns), the refresh needs `RDS_OPENSTATES_API_BASE` and its key. **Set the index name on exactly
   one host**: every host has its own Redis version cache, so a second host would embed the same changes
-  again and pay twice. It is set only on the EC2 broker host; this Mac has it unset (checked 2026-10-05),
-  so the shared file is inert here. Never set it on the votebot/ddp-api EC2 instance. The manual routes
+  again and pay twice. It is set only on the cloud broker host; this workstation has it unset (checked 2026-10-05),
+  so the shared file is inert here. Never set it on the cloud API-host instance. The manual routes
   `/trigger/knowledge-base-backfill/{jurisdiction}` and `/trigger/knowledge-base-entities/organizations`
   still default to `dry_run=true`.
 
-**State as of 2026-10-05 (from the EC2 host's operator notes in `ddp-broker-py`'s `notes/ops-handoff`;
-re-check before relying on it).** The staged backfill is complete: all 21 stages (`current`,
-`prior-sessions`, `history` for FL, US, VA, MI, WA, AZ, UT) are done with no failed bills, and
-`ddp-knowledge-base` holds 426,166 vectors, exactly what the checkpoints recorded. **Not run:** the
-backfill's `diffs` stage (keeping version-diff documents is still undecided, SYNC-94; **but the live hook
-uses the default `EmbedScope`, which includes diffs, so once a host runs it, it writes `bill-version-diff`
-documents for every bill it touches**) and organizations (the
-ddp-broker-py Organization import, BROKER-144's data steps, has not run, so `/api/organizations/` is
-empty and an organization run would embed nothing). Votes and legislator profiles are not embedded
-(SYNC-94). api-v3 on the RDS-backed instance serves the OPEN-311 fields and the OPEN-317 XML-first
-version pick; the Mac's local api-v3 is a separate deploy. SYNC-93's routing fix (2026-10-02) and SYNC-94's
-removal of votes and legislators (2026-10-03) were deployed on the EC2 host. Whether a particular host is *running* the live hook
-depends on it having pulled the 2026-10-05 yaml and recreated ddp-sync; verify on the host.
+**What to know before relying on the live hook** (status of the staged backfill and which host runs it is on the tickets and the
+operator notes, not here; check BROKER-144 and SYNC-94): the backfill's `diffs` stage and organizations were left out on purpose
+(keeping version-diff documents is SYNC-94's open question), **but the live hook uses the default `EmbedScope`, which includes
+diffs, so once a host runs it, it writes `bill-version-diff` documents for every bill it touches**. Votes and legislator profiles
+are not embedded (SYNC-94). Whether a particular host is *running* the live hook depends on it having the current yaml and a
+recreated ddp-sync; verify on the host.
 
 ## The shared Redis is a single point of failure for several things at once
 
-ddp-sync's Redis (`redis://localhost:6379/0`) is the same `ddp-agents-redis-1` container CAMS uses.
+ddp-sync's Redis (`redis://localhost:6379/0`) is the same Redis container CAMS uses.
 When it restarts, `/health` reports `redis: error`, ddp-sync logs `Redis is loading the dataset in
 memory`, and everything that is built to fail soft does (lock renewals, LegBot task records, version
 caches), but a long restart can let a run's overlap-lock lease lapse. Observed twice on 2026-09-30/10-01
@@ -539,49 +516,41 @@ caches), but a long restart can let a run's overlap-lock lease lapse. Observed t
 nearly all `cams:state:*` (CAMS's own state), only 3,430 of them with an expiry, and `maxmemory` unset;
 why the container keeps restarting is an open question, recorded in the `notes/ops-handoff` session
 note (it is not ddp-sync's data, so not ddp-sync's to fix). Before concluding a pipeline "stopped",
-check the Redis container first (`docker ps`, `docker logs ddp-agents-redis-1`).
+check the Redis container first (its container logs).
 
 ## Dev/prod checkout discipline
 
-`~/Developer/repos/ddp-sync` is **production** — the `com.ddp.ddp-sync` LaunchDaemon
-(`/Library/LaunchDaemons/com.ddp.ddp-sync.plist`) runs `scripts/start-ddp-sync.sh` directly out
-of that checkout, `RunAtLoad`+`KeepAlive`, with no separate dev instance. It can also carry real
-in-progress uncommitted work on a feature branch at any time (confirmed 2026-08-02: it was
-sitting on a feature branch with an uncommitted diff) — treat it the same way as
-`ddp-open-states`'s production checkout: **do not edit files or switch branches there.**
-Read-only operations (checking `git log`/`git status`, reading logs, checking which branch is
-live) are fine.
+The production checkout of this repo is what the live service runs from (a daemon starts `scripts/start-ddp-sync.sh` directly out
+of it, restarting on failure, with no separate dev instance). It can also carry real in-progress uncommitted work on a feature
+branch at any time, so treat it the same way as `ddp-open-states`'s production checkout: **do not edit files or switch branches
+there.** Read-only operations (`git log`/`git status`, reading logs, checking which branch is live) are fine.
 
-**`~/Developer/repos/ddp-sync-dev`** is the isolated checkout for actual code changes — a plain
-`git clone` of the same remote, created 2026-08-02 (OPEN-22) precisely because no such split
-existed yet and the production checkout couldn't safely be used for development. Do all edits,
-and run tests, there instead.
+The **dev checkout** (`ddp-sync-dev`, a plain `git clone` of the same remote, made for OPEN-22 because the production checkout
+couldn't safely be used for development) is the isolated checkout for actual code changes. Do all edits, and run tests, there.
 
-**Running tests:** this clone has no venv of its own. Reuse the production checkout's
-(`~/Developer/repos/ddp-sync/.venv` — Python 3.12, pytest + ruff already installed) but override
-`PYTHONPATH` to point at *this* clone's `src/`, e.g.:
+**Running tests:** the dev clone has no venv of its own. Reuse the production checkout's venv (Python 3.12, pytest + ruff
+installed) but override `PYTHONPATH` to point at *the dev clone's* `src/`, e.g.:
 
 ```
-cd ~/Developer/repos/ddp-sync-dev
-PYTHONPATH="$PWD/src" ~/Developer/repos/ddp-sync/.venv/bin/python -m pytest tests/ -q
-PYTHONPATH="$PWD/src" ~/Developer/repos/ddp-sync/.venv/bin/ruff check src/ tests/
+cd <dev-checkout>
+PYTHONPATH="$PWD/src" <production-checkout>/.venv/bin/python -m pytest tests/ -q
+PYTHONPATH="$PWD/src" <production-checkout>/.venv/bin/ruff check src/ tests/
 ```
 
-`ddp_sync` is installed **editable**, pointing at the production checkout's `src/` — without the
-`PYTHONPATH` override, you'd silently run tests against the live checkout's code instead of this
-clone's.
+`ddp_sync` is installed **editable**, pointing at the production checkout's `src/` — without the `PYTHONPATH` override, you'd
+silently run tests against the live checkout's code instead of the dev clone's.
 
-**Run tests from a checkout or worktree that is NOT inside `~/Developer/repos/ddp-sync/` (SYNC-148).** `config._load_from_env()`
-calls `load_dotenv()`, which walks up from the code's folder, so a worktree under `ddp-sync/.worktrees/` finds the production
-checkout's real `.env` (a live alert route and tokens). `tests/conftest.py` now blocks that and fails any test that tries a real
+**Run tests from a checkout or worktree that is NOT inside the production checkout's folder (SYNC-148).** `config._load_from_env()`
+calls `load_dotenv()`, which walks up from the code's folder, so a worktree under the production checkout's `.worktrees/` finds its
+real `.env` (a live alert route and tokens). `tests/conftest.py` now blocks that and fails any test that tries a real
 alert post, but a worktree inside the production folder also shows about 28 spurious failures on `main` from the same `.env`.
-On 2026-11-03 such a run sent two real false alerts ("scrape failed for va / mi") to #automation-errors. `ddp-sync-dev/` and a
-worktree of it outside any repo folder are fine.
+Such a run once sent real false "scrape failed" alerts to the operator alert channel. The dev checkout and a worktree of it
+outside any repo folder are fine.
 
 **Work developed here must land in production via a pull request** — same discipline as
 `ddp-open-states`: branch, commit, push, open a PR against this repo's `main` on GitHub. Never
 push directly to `main` or fast-forward-merge locally and push. After a PR merges, updating the
-live checkout (`git checkout main && git pull origin main` in `~/Developer/repos/ddp-sync`) is a
+live checkout (`git checkout main && git pull origin main` there) is a
 separate, deliberate step — check `git status`/`git log` there first to confirm it's actually on
 `main` with no uncommitted work before pulling.
 
@@ -659,13 +628,9 @@ check, use the same helper.
   (see "Writing BillArtifacts" above: leave `model_version`/`prompt_version`/`prompt_hash` unset so a
   rewrite lands on the same row).
 
-**State and procedure as of 2026-10-14 (the Utah 2026 cleanup, SYNC-111; re-check before relying on it).**
-BROKER-217 is deployed on the production broker (`643bd802`, 14:22 UTC) and a real status read shows
-`review_status` in both shapes. Production runs `BILL_ARTIFACT_REQUIRE_REVIEW=false` and
-`CONCEPT_STATEMENT_REQUIRE_REVIEW=false`. The production agent rejected all 1,567 Utah 2026
-`bill_changelog` rows (311 bills; none deleted) and the Utah run was started from the Mac the same
-evening: `/trigger/bill-artifact-generation`, `jurisdiction_iso2=ut`, `session_code=2026`,
-`artifact_types=["bill_changelog"]`, no org research, no concept statements, `limit=null`.
+**Lessons from the Utah 2026 cleanup (SYNC-111; its dated status and counts are on that ticket, re-check before relying on any of this).**
+The production agent rejected the stored `bill_changelog` rows (none deleted) and the Utah run was started with
+`/trigger/bill-artifact-generation`, `artifact_types=["bill_changelog"]`, no org research, no concept statements, `limit=null`.
 - **Reject the whole set, not just the bad rows.** A first plan matched each stored changelog's
   (compared-against, new) version pair to what api-v3 returns now, but it matched by version note, so
   it could wrongly *keep* a bad row. Rejecting everything is simpler and has one count to check. The
@@ -676,15 +641,15 @@ evening: `/trigger/bill-artifact-generation`, `jurisdiction_iso2=ut`, `session_c
   you want to compare *before* the run.
 - **To test one bill against the dev broker**, send `X-DDP-Environment: dev` to
   `/trigger/bill-artifact-generation` (it reads `ONDEMAND_BROKER_API_*_DEV`; without the header it uses
-  the global `DDP_BROKER_API_BASE`, which is **production** in the Mac's `.env`: the last duplicate
+  the global `DDP_BROKER_API_BASE`, which is **production** in the workstation's `.env`: the last duplicate
   line wins). The dev broker is a copy of production data, so **reject that bill's rows in dev first**
   or the run skips them as present. A real run took 141 s for 5 changelogs (about 28 s each).
 - **A rejected row that is not a real version pair stays rejected on purpose.** After the fixes, the
   "Comparison to ..." and "Amended Excerpts ..." documents are outside the diff lineage, so they get no
   transition and nothing rewrites their changelogs; they remain `rejected` and never show publicly.
-- **The EC2-broker host's ddp-sync cannot read artifact status.** Its `DDP_BROKER_API_TOKEN` is the
+- **The cloud broker-host host's ddp-sync cannot read artifact status.** Its `DDP_BROKER_API_TOKEN` is the
   placeholder `public-endpoint-no-auth` (`infrastructure/docker-compose.prod.yml`), so a status read
-  there returns 401. That host relays LegBot to the Mac and does not generate; it is on `b6d5efa`
+  there returns 401. That host relays LegBot to the workstation and does not generate; it is on `b6d5efa`
   (2026-10-28: SYNC-130's FL change and the OPEN-330 drift check). Do not run bill artifact generation on it without fixing that first.
 - **Known quality gaps in the rewritten text** (SYNC-117, not part of the cleanup): the closing "Key
   Policy Implications" paragraph can contradict the diff; a change can land under the wrong heading;
@@ -692,13 +657,10 @@ evening: `/trigger/bill-artifact-generation`, `jurisdiction_iso2=ut`, `session_c
   `recover_stale_legbot_dispatches` retries a recovered answer forever when the broker has no such bill
   (SYNC-116, seen as three refused `POST /api/bill-artifacts/` every 30 minutes).
 
-**Outcome of that run (2026-10-15; the review-status count has not been done yet).** It started 19:21 UTC
-on 10-14 and ended itself at 12:11 UTC on 10-15 (16.8 h, all 1,016 bills considered). Utah needs 2,041
-changelogs on 761 bills, not the 1,567 that were rejected: the run also writes for bills that never had
-one (444 new rows, `created=True`). It wrote 2,020. **Six bills are still short (21 changelogs):** HB 475
-(the answer came back as a string, not a dict) and HB 68, SB 38, HB 474, HB 361, SB 41 (each hit the
-10,000 s inference timeout, holding a worker about 2.8 h for nothing). Redo only those six with
-`bill_candidates`; the timeouts are the biggest bills (4 to 14 versions) and may repeat.
+**What that run taught** (numbers are on SYNC-111): a rewrite run also writes changelogs for bills that never had one, so the
+count to expect is the number of version pairs api-v3 reports, not the number of rows that were rejected; a few of the biggest bills
+(4 to 14 versions) hit the inference timeout and hold a worker for hours, so redo those with `bill_candidates` and expect them
+to repeat; one answer that comes back as a string instead of a dict also needs a redo.
 - **Count progress from the log, not by guessing.** Log times are local (EDT). In `logs/ddp-sync.log`,
   count `BillArtifact written ... artifact_type=bill_changelog` after the `scraper_triggered_legbot_start`
   line, and compare per bill with `get_archived_version_transitions` (what api-v3 says each bill needs).
@@ -706,14 +668,16 @@ one (444 new rows, `created=True`). It wrote 2,020. **Six bills are still short 
 - **A scheduled US 119 scan shares the workers and is mostly skipping.** It checks all 19,643 bills in
   about 3.5 h but generates almost nothing (already covered), so MLX looks idle. Bills with no archived
   text yet show as "failed" in its counts (`session_pipeline_no_version_identity`); that is not a failure.
-- **`LEGBOT_POLL_RETRY_MAX_ATTEMPTS=60` is set in the Mac's `.env`** (code default 5, 2 s apart): about two
+- **`LEGBOT_POLL_RETRY_MAX_ATTEMPTS=60` is set in the workstation's `.env`** (code default 5, 2 s apart): about two
   minutes of CAMS downtime no longer fails a bill. It is host config, not code, and a longer reload still
   falls through to the queue-wait and dispatch deadlines.
 
-## No CI
+## CI is narrow: do not take a PR's "tests pass" on trust
 
-None of `ddp-open-states`, `openstates-core`, `openstates-scrapers`, or `ddp-sync` have CI
-configured — a PR's "tests pass" claim (including CodeBot's own PRs) is self-reported only.
-Before merging anything, check out the actual branch in `ddp-sync-dev` (with its real
-cross-repo/cross-branch dependencies checked out too, if any) and run the test suite yourself
-rather than trusting the PR description.
+Each repo's CI is a different, small thing (read the workflow files on its default branch, they change):
+`ddp-sync` has only an advisory job comparing its jurisdiction lists with the manifest (`.github/workflows/jurisdiction-drift.yml`,
+`continue-on-error` on purpose, see that file) and **no job that runs this repo's tests**; `ddp-open-states` validates its
+jurisdiction manifest; `openstates-core` runs its tests and builds images; `openstates-scrapers` runs lint and builds images.
+So for a ddp-sync PR (including CodeBot's own) "tests pass" is self-reported unless you ran them. Before merging anything, check
+the PR's CI state, then check out the actual branch in the dev checkout (with its real cross-repo/cross-branch dependencies
+checked out too, if any) and run the test suite yourself rather than trusting the PR description.
