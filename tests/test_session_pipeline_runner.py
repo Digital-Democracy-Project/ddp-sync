@@ -21,6 +21,7 @@ from ddp_sync.pipelines.session_pipeline_runner import (
 )
 from ddp_sync.services.broker_client import BrokerClientError
 from ddp_sync.services.legbot_client import LegBotDispatchError
+from ddp_sync.services.local_openstates_client import TextSourceUnreachable
 
 # SYNC-186: the LegBot gate reads the stand-in manifest (tests/conftest.py), not this host's checkout.
 pytestmark = pytest.mark.usefixtures("legbot_stand_in_manifest")
@@ -3739,3 +3740,83 @@ async def test_a_dry_run_whose_api_v3_cannot_be_read_fails_and_never_reports_zer
                 "fl", "2026F", ["bill_summary"], False, limit=10, dry_run=True,
                 include_concept_statements=False, retry_failed=False,
             )
+
+
+# ---------------------------------------------------------------------------
+# SYNC-259: an unreachable text source fails the bill and the run says so
+# ---------------------------------------------------------------------------
+
+async def _run_with(generate_mock, archived_text=None, retry=False):
+    with _patch_lister([_CANDIDATE]), _patch_coverage(None), _patch_version(), _patch_archived_text(archived_text), \
+         _patch_ensure(), patch("ddp_sync.pipelines.session_pipeline_runner.generate_and_store_bill_artifact",
+                                new=generate_mock), _patch_org_status({"has_rows": True, "row_count": 0}):
+        return await run_legbot_pipeline(
+            "fl", "2026F", ["bill_summary", "bill_topics"], False, limit=10,
+            include_concept_statements=False, retry_failed=retry,
+        )
+
+
+@pytest.mark.asyncio
+async def test_unreachable_text_source_fails_the_bill_and_is_counted_in_the_summary():
+    result = await _run_with(AsyncMock(side_effect=TextSourceUnreachable("down")))
+    bill = result["results"][0]
+    assert bill["artifacts_failed"] == ["bill_summary", "bill_topics"]
+    assert bill["artifacts_not_applicable"] == []
+    assert bill["text_source_unreachable"] is True
+    assert session_pipeline_runner._bill_outcome(bill) == "failed"
+    assert result["bills_text_source_unreachable"] == 1
+    assert result["status"] == "failed"  # every bill of the run failed for it
+
+
+@pytest.mark.asyncio
+async def test_all_not_applicable_while_the_text_is_present_is_flagged_and_failed():
+    result = await _run_with(AsyncMock(return_value={"status": "not_applicable"}), archived_text="a real bill text that is long enough to read")
+    bill = result["results"][0]
+    assert bill["all_not_applicable_with_text"] is True
+    assert session_pipeline_runner._bill_outcome(bill) == "failed"
+    assert result["bills_all_not_applicable_with_text"] == 1
+    assert result["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_all_not_applicable_for_a_bill_with_genuinely_no_text_is_unchanged():
+    result = await _run_with(AsyncMock(return_value={"status": "not_applicable"}), archived_text=None)
+    bill = result["results"][0]
+    assert "all_not_applicable_with_text" not in bill and "text_source_unreachable" not in bill
+    assert session_pipeline_runner._bill_outcome(bill) == "skipped"
+    for key in ("status", "bills_text_source_unreachable", "bills_all_not_applicable_with_text"):
+        assert key not in result  # a clean run's summary keeps its old shape
+
+
+@pytest.mark.asyncio
+async def test_one_failed_bill_of_two_makes_the_run_partial():
+    other = {**_CANDIDATE, "gov_id": "HB 1", "bill_openstates_id": "a3afb726-0000-0000-0000-000000000002"}
+    calls = {"n": 0}
+
+    async def gen(**kwargs):
+        calls["n"] += 1
+        if kwargs["bill_openstates_id"] == _CANDIDATE["bill_openstates_id"]:
+            raise TextSourceUnreachable("down")
+        return {"status": "complete"}
+
+    with _patch_lister([_CANDIDATE, other]), _patch_coverage(None), _patch_version(), _patch_archived_text(None), \
+         patch("ddp_sync.pipelines.session_pipeline_runner.generate_and_store_bill_artifact", new=AsyncMock(side_effect=gen)), \
+         _patch_org_status({"has_rows": True, "row_count": 0}):
+        result = await run_legbot_pipeline("fl", "2026F", ["bill_summary"], False, limit=10,
+                                           include_concept_statements=False, retry_failed=False)
+    assert result["bills_text_source_unreachable"] == 1
+    assert result["status"] == "partial"
+
+
+@pytest.mark.asyncio
+async def test_a_type_already_present_keeps_a_not_applicable_neighbour_from_being_flagged():
+    with _patch_lister([_CANDIDATE]), _patch_coverage({"artifacts": {"bill_summary": {"status": "complete"}}}), \
+         _patch_version(), _patch_archived_text("a real bill text that is long enough to read"), _patch_ensure(), \
+         patch("ddp_sync.pipelines.session_pipeline_runner.generate_and_store_bill_artifact",
+               new=AsyncMock(return_value={"status": "not_applicable"})), \
+         _patch_org_status({"has_rows": True, "row_count": 0}):
+        result = await run_legbot_pipeline("fl", "2026F", ["bill_summary", "bill_topics"], False, limit=10,
+                                           include_concept_statements=False, retry_failed=False)
+    bill = result["results"][0]
+    assert bill["artifacts_skipped_present"] == ["bill_summary"]
+    assert "all_not_applicable_with_text" not in bill

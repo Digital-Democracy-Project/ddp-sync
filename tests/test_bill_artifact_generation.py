@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
+from ddp_sync.services.local_openstates_client import TextSourceUnreachable
 from ddp_sync.pipelines.bill_artifact_generation import (
     ArchivedVersionMismatchError,
     _broker_api_token_for_base,
@@ -564,7 +565,7 @@ async def test_archived_text_found_is_used_for_dispatch(archived_text_by_default
         )
 
     assert result == {"id": 7, "created": True, "status": "complete"}
-    archived_text_by_default.assert_awaited_once_with(_COMMON_KWARGS["bill_openstates_id"])
+    archived_text_by_default.assert_awaited_once_with(_COMMON_KWARGS["bill_openstates_id"], raise_if_unreachable=True)
     mock_dispatch.assert_awaited_once_with("ARCHIVED FULL BILL TEXT", "summary_500char", topic_list=None)
 
 
@@ -599,7 +600,7 @@ async def test_no_archived_text_skips_dispatch_and_write_entirely(archived_text_
         )
 
     assert result == {"status": "not_applicable"}
-    archived_text_by_default.assert_awaited_once_with(_COMMON_KWARGS["bill_openstates_id"])
+    archived_text_by_default.assert_awaited_once_with(_COMMON_KWARGS["bill_openstates_id"], raise_if_unreachable=True)
     mock_dispatch.assert_not_awaited()
     mock_write.assert_not_awaited()
 
@@ -3004,3 +3005,30 @@ async def test_without_a_request_id_the_legbot_dispatch_is_called_exactly_as_bef
 
     assert "request_id" not in mock_dispatch.await_args.kwargs and "redo" not in mock_dispatch.await_args.kwargs
 
+
+
+# ---------------------------------------------------------------------------
+# SYNC-259: an unreachable text source is a failure, never "no archived text"
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_unreachable_text_source_raises_and_dispatches_and_writes_nothing(archived_text_by_default):
+    archived_text_by_default.side_effect = TextSourceUnreachable("api-v3 did not answer (ConnectError)")
+    with patch("ddp_sync.pipelines.bill_artifact_generation.dispatch_bill_question", new=AsyncMock()) as mock_dispatch, \
+         patch("ddp_sync.pipelines.bill_artifact_generation.write_bill_artifact", new=AsyncMock()) as mock_write:
+        with pytest.raises(TextSourceUnreachable):
+            await generate_and_store_bill_artifact(**_COMMON_KWARGS, artifact_type="bill_summary")
+    mock_dispatch.assert_not_called()
+    mock_write.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_changelog_asks_for_the_strict_read_and_lets_an_unreachable_source_raise():
+    with patch(
+        "ddp_sync.pipelines.bill_artifact_generation.get_archived_version_transitions",
+        new=AsyncMock(side_effect=TextSourceUnreachable("down")),
+    ) as mock_read, patch("ddp_sync.pipelines.bill_artifact_generation.write_bill_artifact", new=AsyncMock()) as mock_write:
+        with pytest.raises(TextSourceUnreachable):
+            await generate_and_store_bill_changelog(**_CHANGELOG_KWARGS)
+    mock_read.assert_awaited_once_with(_CHANGELOG_KWARGS["bill_openstates_id"], raise_if_unreachable=True)
+    mock_write.assert_not_called()

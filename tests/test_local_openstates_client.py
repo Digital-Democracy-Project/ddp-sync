@@ -15,6 +15,7 @@ import pytest
 
 from ddp_sync.services.local_openstates_client import (
     CandidateListError,
+    TextSourceUnreachable,
     find_bill,
     get_archived_bill_text,
     get_archived_changelog_inputs,
@@ -2070,3 +2071,56 @@ async def test_resolve_touched_sessions_empty_when_override_api_base_is_empty_st
         )
 
     assert result == []
+
+
+# ---------------------------------------------------------------------------
+# SYNC-259: "the source did not answer" is told apart from "the source answered, no text"
+# ---------------------------------------------------------------------------
+
+def _client_returning(status_code=None, error=None, payload=None):
+    mock_client = AsyncMock()
+    if error is not None:
+        mock_client.get = AsyncMock(side_effect=error)
+    else:
+        response = MagicMock()
+        response.status_code = status_code
+        response.json.return_value = payload if payload is not None else {}
+        mock_client.get = AsyncMock(return_value=response)
+    return mock_client
+
+
+async def _read(fn, client, **kwargs):
+    with patch("ddp_sync.services.local_openstates_client.get_settings", return_value=_FakeSettings()), \
+         _patch_async_client(client):
+        return await fn("a3afb726-fac4-41e7-b428-0cae1f4ddada", **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fn", [get_archived_bill_text, get_archived_version_transitions])
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.ReadTimeout("slow"),
+                                    httpx.RemoteProtocolError("Server disconnected")])
+async def test_strict_read_raises_when_api_v3_does_not_answer(fn, error):
+    with pytest.raises(TextSourceUnreachable):
+        await _read(fn, _client_returning(error=error), raise_if_unreachable=True)
+    assert await _read(fn, _client_returning(error=error)) is None  # default: unchanged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fn", [get_archived_bill_text, get_archived_version_transitions])
+async def test_strict_read_raises_on_a_5xx(fn):
+    with pytest.raises(TextSourceUnreachable):
+        await _read(fn, _client_returning(status_code=503), raise_if_unreachable=True)
+    assert await _read(fn, _client_returning(status_code=503)) is None  # default: unchanged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fn", [get_archived_bill_text, get_archived_version_transitions])
+@pytest.mark.parametrize("status", [404, 401])
+async def test_strict_read_does_not_raise_when_the_source_answered_without_text(fn, status):
+    assert await _read(fn, _client_returning(status_code=status), raise_if_unreachable=True) is None
+
+
+@pytest.mark.asyncio
+async def test_strict_read_returns_none_for_an_answered_bill_with_no_versions():
+    client = _client_returning(status_code=200, payload={"versions": []})
+    assert await _read(get_archived_bill_text, client, raise_if_unreachable=True) is None
