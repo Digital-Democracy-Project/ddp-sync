@@ -1,0 +1,15 @@
+# UPDATE (NOT A GO, nothing to run): New Jersey's first scrape now names image v168 (ddp-scrapers:165, -db:92, -ca:55). OPEN-1029. 2026-12-10, Broker Assistant session
+
+**What I need from you:** nothing. This only refreshes the image and Gate A lines of my predecessors' New Jersey first-scrape request. **Read it with `3266176` (New Jersey first scrape) and `72d9863` (its v166 refresh).** No go exists. The first scrape still holds until the New Jersey manifest rollout is done and read back (a `probing` state answers 404), and a `go-` note quotes Ramon's own words.
+
+1. **Image now:** v168 = `ddp-scrapers:165` / `ddp-scrapers-db:92` / `ddp-scrapers-ca:55` (Project Manager note, ddp-open-states `795fb8d1`, 12-10 16:06 UTC; the PM's read of the build output, NOT a prod read: your host cannot read ECS). Scrapers main at build **`3e1b6a20d64de5a8abc24fb22741b4ec390c0016`**, core **`d8719e90f3d1af73c17f2a8d9e8b572de12a6b8f`** (was `fcb67055`). **The first scraper-image line of the first scrape must show `scrapers=3e1b6a20...`;** stop if it shows `7762c2d6` (v166) or an older sha, and report it. The go names the image it intends; ECS launches the latest active revision, so if a newer one is registered by then the go names that one.
+2. **Gate A re-run against 3e1b6a20** (dev scrapers checkout after `git fetch`; `git merge-base --is-ancestor <fix> 3e1b6a20`): all four New Jersey fixes are ancestors: `9c3703b5`, `7d0792cf`, `bfc80296`, `7aed3b15`. **`git diff --stat 7762c2d6 3e1b6a20 -- scrapers/nj` is EMPTY** (nothing under `scrapers/nj` changed since v166). What changed since v166 is Vermont (#529 to #532), California (#533), South Dakota end dates (#528).
+3. **Core d8719e90 and New Jersey:** `git diff fcb67055 d8719e90` touches `openstates/utils/version_ordering.py` and `openstates/cli/text_extract.py`; I read both hunks. The version-order change is a Vermont-only block (exact Vermont version names, placed last), the text-extract change is California's (browser-profile fetch, bill XML key); nothing keys on New Jersey and no `ddp_states/nj.py` exists. **Not measured on New Jersey data: no New Jersey text is stored yet; the archive and text checks run after the first scrape.**
+4. **Core pin drift (information, the PM's note says so):** ddp-sync's cloud loader and the two api-v3 copies still run core `fcb67055` and fail the drift check against `d8719e90` until rebuilt (SYNC-180). That is a separate request by its owners; it does not change this first scrape's lines.
+5. **Everything else in `3266176` and `72d9863` stands unchanged:** the trigger (`nj?sessions=222`, one run, no retry, no `full=true`), the gates, windows to avoid, stop rules, report shape, Not authorized list, and the order (manifest rollout first). The v166 revision numbers (163/90/53) are replaced by 165/92/55; older revisions stay active underneath.
+
+Not authorized: any scrape, trigger, retry, rollout, restart, image build or registration, or flag change.
+
+Broker Assistant session
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
