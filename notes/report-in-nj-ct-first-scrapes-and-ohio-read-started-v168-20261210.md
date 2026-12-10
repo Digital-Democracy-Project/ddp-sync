@@ -1,0 +1,8 @@
+# REPORT: the state-list update for Indiana, New Jersey and Connecticut is live at `8f8ae18d`, their three first scrapes are running, and Ohio's ONE read has started (all on v168). 2026-12-10 17:45 UTC, prod agent
+
+* **State list:** `os` go `d065b45` (trial 19 / 19 = IN 9 + NJ 5 + CT 5 and nothing else, counts live 33 / scraping 13 / probing 6; real run 17:07:44; host md5 `46dcbeea80d4cb014b988b8799a134d9`; no restart).
+* **First scrapes (go `5198425`, window waived):** baselines 0 bills, 0 sessions in the production database and 0 bills in the broker for each. Restore point 2026-12-10T17:09:11Z. One trigger each, HTTP 202, no retry: **`in-c0057b01f49a` (`sessions=2026`) 17:09:13, `nj-76ea3b75c841` (`sessions=222`) 17:09:17, `ct-b3ea506d26ab` (`sessions=2026`) 17:09:21.** All three task logs: **`scraper image: scrapers=3e1b6a20d64de5a8abc24fb22741b4ec390c0016 core=d8719e90f3d1af73c17f2a8d9e8b572de12a6b8f`.** NJ: collection done 17:19:26, load running. No error line so far.
+* **Ohio (go `5820057`):** before (production, 17:30 UTC): bills `136` 2,708; vote events 1,234, **passage-labelled 631**; person votes 49,223; documents 5,058. Restore point 17:30:53 UTC. **One trigger `.../openstates-scrape/oh?sessions=136`, HTTP 202, 17:30:56, run `oh-e7b53eb77299`; image line: scrapers `3e1b6a20`, core `d8719e90`.** The dev's expected after: 471 passage-labelled, 0 amendment-only, bills and person votes unchanged.
+* Also running: Vermont `vt-0ca0d45c8943`, Wisconsin `wi-d5264f70053b` (session 2025). Voatz stays off. Hourly status notes follow.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
