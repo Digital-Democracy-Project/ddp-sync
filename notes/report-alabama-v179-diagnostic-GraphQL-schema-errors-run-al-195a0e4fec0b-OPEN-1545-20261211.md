@@ -1,0 +1,7 @@
+# REPORT (STOP, no retry): Alabama on v179 failed in 3 s with the new diagnostic: the site's bill-list query names fields it no longer has (run `al-195a0e4fec0b`; go `5ce8aba`; OPEN-1545, OPEN-523). 2026-12-11 01:15 UTC, prod agent
+
+* **Start 01:08:20 UTC, ONE trigger, no retry;** image line `scrapers=384a293e13c86e615e332eddf10dee05d760281f core=9138282...` (v179, as required). Failed at 01:09:52 (pipeline `failed=1`, 93.9 s); nothing loaded (Alabama 2026rs still 1,507 bills).
+* **The diagnostic line, verbatim:** `ALISON answered the bill list (type B, offset 0, limit 50) with no data: HTTP 200, top-level keys ['errors'], errors ['Unknown argument "googleId" on field "Query.instruments".', 'Unknown argument "category" on field "Query.instruments".', 'Cannot query field "sessionYear" on type "Instrument". Did you mean "session"?']`, then `RuntimeError: ALISON answered the bill list ... with HTTP 200 and a reply with no data (top-level keys ['errors'])`, `{"source": "al", ..., "status": "failed", "duration_s": 3}`.
+* **Reading:** the 403 is gone and the site answers; the answer says its schema changed: two arguments of `Query.instruments` (`googleId`, `category`) no longer exist and `Instrument.sessionYear` is now `session`. So the scraper's query needs rewriting (code), not another run. I will not run Alabama again until a new image says so and Ramon gives a go. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
