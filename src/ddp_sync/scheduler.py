@@ -397,6 +397,7 @@ class UpdateScheduler:
 
         # --- Michigan WAF cookie publish (OPEN-188, independent of scrape schedule) ---
         self._register_mi_cookie_publish_job()
+        self._register_cookie_age_alert_job()
 
         # Two scheduled LegBot batch jobs are retired: concept-statement dispatch (SYNC-32) and the
         # session-targeted BillArtifact batch (SYNC-135). New bills get LegBot after archiving.
@@ -1359,6 +1360,34 @@ class UpdateScheduler:
             misfire_grace_time=3600,
         )
         logger.info("mi_cookie_publish: registered", **schedule)
+
+    def _register_cookie_age_alert_job(self) -> None:
+        """SYNC-261: daily read-only check that every published WAF cookie is recent (cookie_age_alert.py). Registered next to the
+        publish job but on its own flag: default-off env flag ANDed with the shared yaml gate. Only the host that runs the publish
+        job (the Mac) sets COOKIE_AGE_ALERT_ENABLED, so one stale cookie is one alert."""
+        from ddp_sync.pipelines.cookie_age_alert import run_cookie_age_alert
+
+        config = self._sync_config.get("openstates_scrape", {})
+        age_cfg = config.get("cookie_age_alert", {})
+        if not (self.settings.cookie_age_alert_enabled and age_cfg.get("enabled", False)):
+            logger.info("cookie_age_alert: disabled — skipping")
+            return
+        hour, minute = map(int, age_cfg.get("sync_time_utc", "09:00").split(":"))
+
+        async def _cookie_age_alert_wrapper():
+            return await run_cookie_age_alert(config)
+
+        self._add_job_replacing(
+            _cookie_age_alert_wrapper,
+            trigger=CronTrigger(hour=hour, minute=minute, timezone=_UTC),
+            id="cookie_age_alert",
+            name="OpenStates: published WAF cookie age alert",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
+        logger.info("cookie_age_alert: registered", sync_time_utc=f"{hour:02d}:{minute:02d}")
 
     def _register_grantbot_similarity_refresh_job(self) -> None:
         """Register GrantBot's twice-yearly grantee-similarity refresh trigger (AGENTS-128).

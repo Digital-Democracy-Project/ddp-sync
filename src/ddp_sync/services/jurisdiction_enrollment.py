@@ -81,6 +81,9 @@ _FEATURES = {
     "scrape_retry": (lambda e: e["scrape"]["retry"], True),
     "cadence_escalation": (lambda e: e["scrape"]["cadence_escalation"], True),
     "scrapebot_fallback": (lambda e: e["waf"]["scrapebot_fallback"], True),  # the scrape spells the federal one "usa"
+    # SYNC-261: the states whose WAF cookie only the Mac can mint and publish (profile cookie_provider, not fargate_safe). The
+    # cookie-age alert reads each one's published file. A missing fargate_safe counts as not safe, so such a state is checked.
+    "cookie_published": (lambda e: e["waf"]["profile"] == "cookie_provider" and not e["waf"].get("fargate_safe", False), False),
     "scrapebot_fallback_archive": (lambda e: e["waf"]["scrapebot_fallback"], False),  # the archive spells it "us"
     "broker_bill_event_signal": (lambda e: e["enrollment"]["broker_bill_event_signal"], False),
     # BROKER-541: the states ddp-open-states' run-people-refresh.sh imports (it reads the same field), spelled "us".

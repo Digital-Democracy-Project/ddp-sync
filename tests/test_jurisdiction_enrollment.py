@@ -470,3 +470,15 @@ def test_replica_routing_is_no_longer_a_feature(root):
     assert "replica_routing" not in je._FEATURES
     with pytest.raises(KeyError):
         je.manifest_codes("replica_routing", root)
+
+
+def test_cookie_published_feature_is_cookie_provider_and_not_fargate_safe(tmp_path):
+    """SYNC-261: the states whose cookie the Mac publishes. A cookie_provider with no fargate_safe counts as not safe."""
+    manifest = {
+        "aa": {"waf": {"profile": "cookie_provider", "fargate_safe": False}},
+        "bb": {"waf": {"profile": "cookie_provider", "fargate_safe": True}},
+        "cc": {"waf": {"profile": "none", "fargate_safe": False}},
+        "dd": {"waf": {"profile": "cookie_provider"}},
+    }
+    (tmp_path / "jurisdictions.yaml").write_text(yaml.safe_dump(manifest))
+    assert je.manifest_codes("cookie_published", str(tmp_path)) == ["aa", "dd"]
