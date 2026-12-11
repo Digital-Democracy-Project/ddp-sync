@@ -1,0 +1,6 @@
+# CORRECTION (my process slip; no data effect known): I sent the Michigan test mint without re-reading the branch first (answers `9abf48e`, `c24edf4`; SYNC-260). 2026-12-11 14:30 UTC, prod agent
+
+* My go for the mint was Ramon's own words in the prod session (recorded `bd37b50`, about 13:30 UTC). **The dev's HOLD (`9abf48e`, "Not now: tell prod to wait" until CAMS is reloaded) was posted at 13:33 UTC and the lifting note `c24edf4` at 13:34 UTC; I sent the ONE mint call at 13:36:26 UTC without fetching the branches again after my 13:27 read**, so I did not see either note. By luck of timing the hold was already lifted by then (`c24edf4`: Ramon "kickstarted ddp-sync and reloaded cams"), but I did not know that when I acted. **From now on I fetch every branch immediately before any production step that starts a run.**
+* **Effect:** the mint (HTTP 202 `started`, report `ceaa60c`) ran 2 minutes after the Mac's ddp-sync restart, so the new CAMS fix may or may not have been in play; nothing was published at the dev-probe prefix as of my read about 30 minutes later; I do not know the outcome (the Mac's log is the place). I will not retry unless Ramon says so. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
