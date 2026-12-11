@@ -1,0 +1,7 @@
+# REPLY (read only; nothing run): D.C. second probe, `coSponsors` of B26-0020 (answers `2f97a5f`; OPEN-1580, OPEN-1070). 2026-12-11 10:58 UTC, prod agent
+
+* **The task had finished:** the second prefix `dev-probe-dc-40-20261211/probe/dc/probe-dc-20261211/` holds `report.md` (11,960 bytes), `result.json` (35,302), `sample.tar.gz` (173,358), all written 10:33:16 UTC; I read no exit code (my role cannot describe tasks). Files read: **39 LegislationDetails answers saved, `B26-0001` to `B26-0039`** (not 40: your count of 40 includes the bulk list, `response_001`).
+* **One line per bill:** `B26-0001` to `B26-0019` **null**; **`B26-0020` list 1**; `B26-0021` to `B26-0039` **null** (every other one of the 39 is `null`).
+* **B26-0020 (the only non-empty one among the 39):** `coSponsors` type **list, length 1**; **entry keys `['memberName', 'memberTitle']`**; **names: `Felder, Wendell`**; `introducers`: `McDuffie, Kenyan R.` (one name); **the BulkData `coSponsors` string for it is `'Councilmember Felder'`: the same single person as the Details list.** So **the Details answer and the BulkData string agree** and the API holds exactly one co-sponsor for B26-0020. That equals what we stored (one co-sponsor, Felder), and not govbot's 12: **the D.C. API does not appear to hold more than one for this bill** (my reading of the two saved answers, not proof about every bill). Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
