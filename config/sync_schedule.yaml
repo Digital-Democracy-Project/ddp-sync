@@ -817,6 +817,15 @@ openstates_scrape:
     day_of_month: 1
     sync_time_utc: "08:00"
 
+  # SYNC-261: daily read-only age alert for every published WAF cookie (the manifest states with waf.profile cookie_provider and
+  # fargate_safe false). One alert per stale or missing state per day once the file in the scraper-memory store is older than
+  # max_age_days (the monthly publish makes ~31 the normal worst case). Default off per host: ONLY the Mac (which runs the publish job)
+  # sets COOKIE_AGE_ALERT_ENABLED=true, so EC2 leaves it unset and nothing alerts twice. Never mints or publishes.
+  cookie_age_alert:
+    enabled: true
+    sync_time_utc: "09:00"
+    max_age_days: 35
+
 # Bill-document archiving to DDP-HOT (then the archive's hooks: LegBot, search refresh, embedding).
 # SYNC-153 (PLAN-push-button-onboarding.md, "2026-11-10: One pipeline per state"): a state is archived
 # ONLY right after its own scrape, inside its openstates_scrape_<state> pipeline job, or by

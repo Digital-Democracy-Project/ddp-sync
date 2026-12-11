@@ -184,6 +184,9 @@ class SyncSettings:
     # Daily check that this host's jurisdiction lists agree with jurisdictions.yaml (OPEN-330). Default OFF: a host
     # opts in with JURISDICTION_DRIFT_CHECK_ENABLED=true.
     jurisdiction_drift_check_enabled: bool = False
+    # SYNC-261: daily age alert for the published WAF cookies. Default OFF: ONE host (the Mac, which also runs the publish job) opts in
+    # with COOKIE_AGE_ALERT_ENABLED=true; two hosts would each send the same alert.
+    cookie_age_alert_enabled: bool = False
     grantbot_scrape_enabled: bool = True
     grantbot_similarity_refresh_enabled: bool = True
     # SYNC-127: default OFF like the people pull. Exactly one host reads #legislation each night (the
@@ -694,6 +697,7 @@ _TASK_ENABLE_FLAG_ENV_VARS: dict[str, str] = {
     "session_date_check_enabled": "SESSION_DATE_CHECK_ENABLED",
     "session_list_preflight_enabled": "SESSION_LIST_PREFLIGHT_ENABLED",
     "jurisdiction_drift_check_enabled": "JURISDICTION_DRIFT_CHECK_ENABLED",
+    "cookie_age_alert_enabled": "COOKIE_AGE_ALERT_ENABLED",
     "slack_citations_enabled": "SLACK_CITATIONS_ENABLED",
     "wikipedia_descriptions_enabled": "WIKIPEDIA_DESCRIPTIONS_ENABLED",
     "docker_cleanup_enabled": "DOCKER_CLEANUP_ENABLED",
@@ -702,7 +706,7 @@ _TASK_ENABLE_FLAG_ENV_VARS: dict[str, str] = {
 
 # SYNC-102: flags that stay off unless the host's environment says "true".
 _TASK_FLAGS_DEFAULT_OFF = {"openstates_people_pull_enabled", "fork_upstream_check_enabled", "jurisdiction_drift_check_enabled",
-                           "session_date_check_enabled", "session_list_preflight_enabled",
+                           "cookie_age_alert_enabled", "session_date_check_enabled", "session_list_preflight_enabled",
                            "slack_citations_enabled", "wikipedia_descriptions_enabled",
                            "docker_cleanup_enabled", "organization_logo_catch_up_enabled"}
 

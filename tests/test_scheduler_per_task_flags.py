@@ -328,3 +328,34 @@ async def test_webflow_batch_never_registers_the_org_merge():
         }
     finally:
         sched.stop()
+
+
+# --- SYNC-261: the cookie-age alert is its own flag, default off, ANDed with its yaml gate -----------------
+
+_AGE_YAML = """
+        openstates_scrape:
+          cookie_age_alert:
+            enabled: true
+            sync_time_utc: "09:00"
+"""
+
+
+@pytest.mark.asyncio
+async def test_cookie_age_alert_registers_only_with_its_env_flag_and_the_yaml_gate():
+    on = _scheduler_with_yaml(_AGE_YAML, cookie_age_alert_enabled=True)
+    off = _scheduler_with_yaml(_AGE_YAML, cookie_age_alert_enabled=False)
+    no_yaml = _scheduler_with_yaml("openstates_scrape: {}\n", cookie_age_alert_enabled=True)
+    for sched, expected in ((on, True), (off, False), (no_yaml, False)):
+        sched.start()
+        try:
+            assert ("cookie_age_alert" in {j.id for j in sched.scheduler.get_jobs()}) is expected
+        finally:
+            sched.stop()
+
+
+def test_cookie_age_alert_flag_defaults_off_and_has_its_env_name():
+    from ddp_sync import config
+
+    assert config.SyncSettings.cookie_age_alert_enabled is False
+    assert config._TASK_ENABLE_FLAG_ENV_VARS["cookie_age_alert_enabled"] == "COOKIE_AGE_ALERT_ENABLED"
+    assert "cookie_age_alert_enabled" in config._TASK_FLAGS_DEFAULT_OFF
