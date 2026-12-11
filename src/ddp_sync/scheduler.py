@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from ddp_sync.config import Settings, get_settings
@@ -68,6 +69,25 @@ def _cadence_excluded(scrape_config: dict | None) -> set[str]:
     if scraped is None or escalating is None:
         return set()
     return set(scraped) - set(escalating)
+
+
+async def _cookie_last_run(now: datetime) -> datetime | None:
+    """SYNC-262: when the cookie publish last succeeded = the published file's age (SYNC-261's read_cookie_age, unrounded).
+    None (with the reason in one INFO line) when there is no usable record; an exception propagates to monthly_catch_up, which
+    logs it and keeps start-up alive."""
+    from ddp_sync.pipelines.cookie_age_alert import read_cookie_age
+    from ddp_sync.pipelines.mi_cookie_publish import DEFAULT_SCRAPER_MEMORY_S3_BUCKET, JURISDICTION
+
+    prefix = os.environ.get("SCRAPER_MEMORY_PREFIX")
+    if not prefix:
+        logger.info("monthly catch-up: no last-run record: SCRAPER_MEMORY_PREFIX is not set", job="mi_cookie_publish")
+        return None
+    bucket = os.environ.get("SCRAPER_MEMORY_S3_BUCKET", DEFAULT_SCRAPER_MEMORY_S3_BUCKET)
+    entry = await asyncio.to_thread(read_cookie_age, JURISDICTION, bucket, prefix, now)
+    if entry["status"] != "read":
+        logger.info(f"monthly catch-up: no last-run record: the published cookie is {entry['status']}", job="mi_cookie_publish", status=entry["status"])
+        return None
+    return now - timedelta(days=entry["age_days"])
 
 
 class UpdateScheduler:
@@ -1331,8 +1351,13 @@ class UpdateScheduler:
             logger.info("mi_cookie_publish: disabled — skipping")
             return
 
+        # SYNC-262: the scheduled fire and the start-up catch-up share one lock, so they never mint at the same time, and the
+        # catch-up re-reads the file's age after getting it (a fire that just finished makes it fresh).
+        publish_lock = asyncio.Lock()
+
         async def _mi_cookie_publish_wrapper():
-            return await run_mi_cookie_publish_job(config)
+            async with publish_lock:
+                return await run_mi_cookie_publish_job(config)
 
         # A real Michigan cookie lives about a year, so this runs monthly on a fixed calendar
         # day (`day_of_month` + `sync_time_utc`), not every N hours. An IntervalTrigger counts
@@ -1344,6 +1369,8 @@ class UpdateScheduler:
             hour, minute = map(int, publish_cfg.get("sync_time_utc", "08:00").split(":"))
             trigger = CronTrigger(day=day_of_month, hour=hour, minute=minute, timezone=_UTC)
             schedule = {"day_of_month": day_of_month, "sync_time_utc": f"{hour:02d}:{minute:02d}"}
+            self._schedule_monthly_catch_up(
+                "mi_cookie_publish", int(day_of_month), hour, minute, publish_lock, run_mi_cookie_publish_job, config)
         else:
             interval_hours = publish_cfg.get("interval_hours", 6)
             trigger = IntervalTrigger(hours=interval_hours)
@@ -1360,6 +1387,33 @@ class UpdateScheduler:
             misfire_grace_time=3600,
         )
         logger.info("mi_cookie_publish: registered", **schedule)
+
+    def _schedule_monthly_catch_up(self, job_id: str, day_of_month: int, hour: int, minute: int, lock: asyncio.Lock, run_job, config) -> None:
+        """SYNC-262: one extra run shortly after start-up that catches up a missed monthly fire of the cookie publish
+        (pipelines/monthly_catch_up.py). The last successful run is the published file's age (SYNC-261's read_cookie_age).
+        Same gating as the job (it is only called once the job is registered); the cron itself is not touched."""
+        from ddp_sync.pipelines.monthly_catch_up import monthly_catch_up
+
+        # Judged as of the moment the process started, not when the delayed job runs: a start-up just before a fire leaves that
+        # fire to the cron (it is registered in memory right now), so the catch-up never considers it.
+        started = datetime.now(_UTC)
+
+        async def _catch_up():
+            async with lock:
+                return await monthly_catch_up(job_id, day_of_month, hour, minute, _cookie_last_run, lambda: run_job(config),
+                                              clock=lambda: started)
+
+        delay = int(self._sync_config.get("openstates_scrape", {}).get("mi_cookie_publish", {}).get("startup_catch_up_delay_s", 60))
+        self._add_job_replacing(
+            _catch_up,
+            trigger=DateTrigger(run_date=datetime.now(_UTC) + timedelta(seconds=delay)),
+            id=f"{job_id}_catch_up",
+            name="OpenStates: monthly catch-up of the WAF cookie publish (start-up)",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
 
     def _register_cookie_age_alert_job(self) -> None:
         """SYNC-261: daily read-only check that every published WAF cookie is recent (cookie_age_alert.py). Registered next to the
