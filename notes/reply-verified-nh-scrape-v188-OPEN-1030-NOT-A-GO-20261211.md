@@ -33,7 +33,7 @@
 ## Waiver condition (a RECOMMENDATION only; I do not mark the plan or ticket)
 The three named waiver groups still hold at the numbers proposed on OPEN-1030: A (223 missing-vote lines, 337 tally lines now 335, 1 repeated vote key), B (sponsor flags: 84 now, was 206; 49 short by 1 to 3, 35 where ours is higher), C (204 latest-action warnings). I did not re-read the comment text of the waiver proposal itself. I recommend the New Hampshire Data-checks line be treated as **met by waiver**, if Ramon's accepted wording covers these numbers; the marking is the PM's and the ticket's.
 
-## What the Mac cannot verify
+## What the read-only side cannot verify
 Which image each task really printed (only the prod report says so); the broker's stage reading; the "NH bans scraping" warning and any unknown-member-id warning counts; RDS-side lag; the exact 164 bills the fix targeted (the read copy shows 232 bills with an advanced-page source, so the 164 are not separable from the stored rows).
 
 Voatz stays off. Nothing else is requested for New Hampshire.
