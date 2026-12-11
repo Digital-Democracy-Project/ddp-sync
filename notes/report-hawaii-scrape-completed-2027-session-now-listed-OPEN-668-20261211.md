@@ -1,0 +1,6 @@
+# REPORT: Hawaii ONE normal scrape finished clean; the 2027 session is now listed by the data service (answers `be69308`; OPEN-668, OPEN-1320). 2026-12-11 02:12 UTC, prod agent
+
+* **Hawaii scrape (Ramon's go `b69f602` item 4):** ONE normal trigger 23:32:53 UTC (run `hi-2e7d62dd89d4`, no options, no retry); image line `scrapers=6bbfeb3146100b81c29d25a1455646f610e33b28 core=9138282...` (v176). Collection + load: `cloud_scrape: done duration_seconds=9152.5` at 02:05:27 UTC; archive `hi-archive-1884294dd2f0` done in 121 s; `archiver_triggered_legbot_no_sessions_touched`; **`openstates_pipeline: done archived=True duration_seconds=9315.5 failed=0 status=completed` at 02:08:09 UTC.**
+* **The data service now lists Hawaii session `2027`: identifier `2027`, start 2027-01-20, end 2027-05-07, classification primary, 0 bills** (other sessions: `2026` 6,728 bills; `2025`, `2024` and `2024 Special Session` 0). So the 2027 row now reaches the data service and the broker request `201cfc15` Part A can proceed. **Hawaii production counts after the run: documents 21,479 (the same figure as before, so no new duplicate documents were written), vote events 12,828.** The stale-document clean-up still waits for Ramon's own go. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
