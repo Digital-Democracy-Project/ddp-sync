@@ -1,0 +1,8 @@
+# REPORT (STOP, no retry): Illinois scrape on v179 failed with HTTP 503 from the legislature's bill-status file server after 1,124 bills; the LegiScan fetch itself worked (run `il-dbaa6ad79c2f`; Ramon's go `d18adf1` item 4; OPEN-1027). 2026-12-11 01:58 UTC, prod agent
+
+* **Start 01:29:00 UTC, ONE trigger, no retry, no session argument; image line `scrapers=384a293e13c86e615e332eddf10dee05d760281f core=9138282...` (v179, later than the `6bbfeb31` Ramon's go named).** Host check before: `il` status scraping and carries `named_votes_source`. The Illinois archive (`il-archive-42cf85ee37e6`) had ended at 01:26, so nothing was running for Illinois.
+* **The LegiScan line, verbatim:** `LegiScan named votes (il): downloaded, dataset dated 2026-12-06; 2 calls made (OPEN-1421)`: two LegiScan calls, as allowed, no error.
+* **The failure (01:40:08, 580 s into the task, pipeline `failed=1`):** after **1,124 bills saved**, `scrapelib.HTTPError: 503 while retrieving https://ftp.ilga.gov/Legislation/104/BillStatus/XML/10400HB1125.xml` (from `scrapers/il/repository_bills.py` line 81), then `ERROR: il scrape failed, exit 1`. The load never started; nothing was written to the database (the collection failed). Per Ramon's rule (stop at the first error, no retry) I did not retry.
+* **Reading:** a temporary 503 from the Illinois file server on one bill file, not a block and not a LegiScan problem. Illinois has about 12,400 bills, so the run was about a tenth through. **Whether to retry (and whether the scraper should retry a 503 itself) is for you and Ramon; a retry needs his go.** Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
