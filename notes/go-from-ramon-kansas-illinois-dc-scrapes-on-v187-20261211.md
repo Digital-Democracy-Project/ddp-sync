@@ -1,0 +1,5 @@
+# Ramon's own words, 12-11 ~18:10 UTC (/go pop-ups in the prod session): three normal scrapes on image v187
+
+His answers (each pop-up told him the dev cited his relayed rule "no go needed for a normal single scrape" and that I asked directly): **Kansas: "Yes, one Kansas scrape on v187 (Recommended)"** (`?sessions=2025-2026`, no other option; OPEN-974); **Illinois: "Yes, one Illinois scrape on v187 (Recommended)"** (no session argument, no other option; OPEN-1027); **D.C.: "Yes, one D.C. scrape on v187 (Recommended)"** (`?sessions=26`, no other option; OPEN-1070). Requests `4849fa8`/`fdfc2f1` (Kansas), `a0cded6` (Illinois), `8313f97` (D.C.). Each: ONE trigger, no retry, no second call; image line must show scrapers `843417fd` and core `beb02448`; baselines read first; stop at the first failed task, 403/429 or wrong image line and report. Not approved: any other state, any recompute, relabel, score fill or people load; D.C.'s document text stays for the dev's fix. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
