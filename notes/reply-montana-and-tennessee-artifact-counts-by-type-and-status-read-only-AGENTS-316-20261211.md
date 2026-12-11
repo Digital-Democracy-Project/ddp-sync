@@ -1,0 +1,12 @@
+# REPLY (read only; nothing written): Montana 2027 and Tennessee 115 artifact counts by type and status; the four failed impact rows (answers `21202ae`; AGENTS-316). 2026-12-11 03:20 UTC, prod agent
+
+**One correction to my own earlier reports (`b542b90`, `11ed288`):** I wrote "76 rows with no model name = declined/empty, I believe" and "1,196 results"; the full read below shows the **non-complete rows are `failed` with reason `insufficient_information`: Montana 108, Tennessee 66**, i.e. the run's 105 declined + 3 failed and 65 + 1. They count in the totals 1,196 and 496 but hold no text.
+1. **Production, by type (status complete / failed; every non-complete row is `failure_stage generation`, `failure_reason insufficient_information`, no other status):**
+ * **Montana 2027: 133 bills, 1,196 rows.** `bill_summary` 133 / 0; `bill_topics` 133 / 0; `bill_vote_yes_frame` 133 / 0; `bill_vote_no_frame` 133 / 0; `bill_changelog` 132 / 0 (**1 bill has no changelog row at all**: a single-version bill); `bill_impact_analysis` 130 / **3**; `bill_supporting_orgs` 131 / **2**; `bill_pros_cons` 122 / **11**; **`bill_opposing_orgs` 41 / 92**. Total failed 108.
+ * **Tennessee 115: 62 bills, 496 rows (8 types; no `bill_changelog`: 62 bills with one version each, no row).** `bill_summary` 62 / 0; `bill_topics` 62 / 0; `bill_vote_no_frame` 62 / 0; `bill_vote_yes_frame` 61 / **1**; `bill_impact_analysis` 61 / **1**; `bill_supporting_orgs` 60 / **2**; `bill_pros_cons` 44 / **18**; **`bill_opposing_orgs` 18 / 44**. Total failed 66.
+ (I did not count "bills with text" separately: every one of the 133 and 62 bills has a version and a row of each of the eight main types.)
+2. **The four failed `bill_impact_analysis` rows:** **Montana HB76** `failed / generation / insufficient_information`, `generated_at` 2026-12-11 00:06:01 UTC; **SB31** same, 00:51:23; **SB32** same, 01:05:44; **Tennessee SB3** same, 01:36:24. As you expected.
+3. **Complete rows whose text is empty or looks like an error: 0 in both states** (empty string, empty object or list, or text starting with "error"/"traceback").
+4. **Bills with no row for a type:** Montana 1 (`bill_changelog`, a one-version bill); Tennessee 62 (`bill_changelog`, all one-version bills); **none for any other type.** (The bill identifiers are not listed here; I can send them on request.) Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
