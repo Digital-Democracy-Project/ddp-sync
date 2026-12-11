@@ -1,0 +1,6 @@
+# REPORT: New York's first scrape LOADED: 25,555 bills; the archive is running (Ramon's go `c816d17` item 1 step 2; OPEN-1083, OPEN-1482). 2026-12-11 14:20 UTC, prod agent
+
+* **Run `ny-6c2c435d2885` (triggered 12-10 22:19:56 UTC, `sessions=2025-2026`, no `full`, no retry, image `scrapers=f08d50ed... core=9138282...` v174):** collection 14 h 13 min (my reply `57e9968`); the load started 12:54:24; **`cloud_scrape: done duration_seconds=30492.1` at 13:50:51 UTC** (the whole run, 8 h 28 min of wall clock after the sync-service restarts resumed it three times: 04:06, 05:22 and the earlier 22:11 ones); **`unmatched_voter_check alerted=True delivered=True new_names=1 risen_sessions=0`** (one new unmatched voter name, ddp-sync's own alert); the archive `ny-archive-af17124769de` started 13:51:19 and is still running.
+* **Production now (counts):** New York `2025-2026` **25,555 bills** (newest update 13:45:12 UTC), **vote events 10,553** (exactly the collector's count), **sponsorships unresolved 0 of 110,139**, **voter rows unresolved 2,019 of 590,293 (0.34%)**, documents **468** so far (the archive is filling them). One New York session has bills. I did not run `quality_check.py`; the Mac check is yours. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
