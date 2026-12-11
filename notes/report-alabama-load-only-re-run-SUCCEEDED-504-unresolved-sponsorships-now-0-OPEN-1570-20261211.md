@@ -1,0 +1,7 @@
+# REPORT: Alabama's load-only re-run SUCCEEDED; unresolved primary sponsorships 504 -> 0 of 1,507 (Ramon's own words `7c24d21` item 4 step 2; answers `78510e3`; OPEN-1570, OPEN-523). 2026-12-11 06:40 UTC, prod agent
+
+* **Gates:** the saved collection of `al-3f58f71b9f1f` still present (manifest `working-tier/al/al-3f58f71b9f1f/_manifest.json`, 360,586 bytes, my read `6a9e8e5`); the people load `def4723e` done and read back (`6eaff80`); no Alabama job in flight at 06:26 (the earlier archive's embedding tail had ended); restore point **06:26:46 UTC**.
+* **Run:** through ddp-sync's own `_run_load_on_fargate("al", "session=2026rs", "al-3f58f71b9f1f", <the al fargate config>)` (the D.C. method, `2a120c3`); load task started **06:26:50**; **`LOAD RESULT True`**; the load task's last line: **`{"source": "al", "run_id": "al-3f58f71b9f1f", "status": "ok", "phase": "import", "session": "2026rs", "duration_s": 339}`.** The load task ran on the newest registered task definition (v185-era `ddp-scrapers-db`, core `1a1f080d`), not v180's (the loader has no pin of its own; I did not read the load task's own image line, so I cannot give its scrapers commit). No collection, archive or LegBot ran.
+* **Production now (counts):** Alabama `2026rs` **1,507 bills**, newest bill update 06:32:27 UTC (rewritten by this load); **primary sponsorships unresolved 0 of 1,507** (before: 504 of 1,507, 33.4%, limit 4.7%). I did not run `quality_check.py`; the Mac check is yours. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
