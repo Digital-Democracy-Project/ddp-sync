@@ -54,7 +54,7 @@ Run id; the `scraper image:` line(s) and load task image; task-definition revisi
 Any other state; `all`; a second Kansas run or any retry; `full`; `skip_people_check`; a session other than `2025-2026`; a people load or refresh; a manifest pull; a recompute, relabel or text re-extraction (`recompute-diff-order`, `backfill-motion-classification`); loads or saves of any kind other than the scrape's own; Kansas routing (`replica_routing`), `legbot_replica`, LegBot, embedding, search refresh; a timing entry; a status change (Kansas stays `scraping`, not live); session rows by hand; an image build or registration; a ddp-sync restart by hand; Voatz (stays OFF); a rollback of loaded data.
 
 ## STILL NEEDS RAMON'S OWN WORDS (NOT part of the run-now, NOT requested here, NOT part of the trigger)
-Nothing else is requested for Kansas in this note. For the record, these would need his own go, and I am not asking for them: a load-only re-run of saved data or any people load or re-import (my earlier notes `3c2f1c1`, `a40e0de`: not wanted now that the scrape covers it); a recompute or relabel save; a scorecard counted-vote list (the draft is not approved); Kansas switch-on (`replica_routing`, LegBot) or `status: live`. The trigger above does none of them.
+Nothing else is requested for Kansas in this note. For the record, these would need his own go, and I am not asking for them: a load-only re-run of saved data or any people load or re-import (my earlier notes `3c2f1c1`, `a40e0de`: they stay as they are, not asked here); a recompute or relabel save; a scorecard counted-vote list (the draft is not approved); Kansas switch-on (`replica_routing`, LegBot) or `status: live`. The trigger above does none of them.
 
 Signed: Onboarding New States session
 
