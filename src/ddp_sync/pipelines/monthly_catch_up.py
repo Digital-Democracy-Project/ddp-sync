@@ -74,5 +74,5 @@ async def monthly_catch_up(
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - a catch-up must never crash the scheduler
-        logger.error("monthly catch-up: failed", job=job, error=str(exc))
+        logger.error("monthly catch-up: failed (reading the last run or running the job)", job=job, error=type(exc).__name__ + ": " + str(exc))
         return False

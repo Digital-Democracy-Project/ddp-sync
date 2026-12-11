@@ -166,3 +166,80 @@ async def test_start_up_just_before_a_fire_leaves_that_fire_to_the_cron(monkeypa
     job = [p[0] for p in sched.scheduler._pending_jobs if p[0].id == "mi_cookie_publish_catch_up"][0]
     await job.func()
     assert published == []
+
+
+# ---- adapter level: the real reader's result shape ({"status": "read", "age_days": unrounded float}) ----
+
+def _patch_reader(monkeypatch, result=None, exc=None):
+    from ddp_sync.pipelines import cookie_age_alert
+
+    def fake(state, bucket, prefix, now, s3_client=None):
+        if exc:
+            raise exc
+        return result(now) if callable(result) else result
+
+    monkeypatch.setattr(cookie_age_alert, "read_cookie_age", fake)
+
+
+def _written(minutes_before_now_fire_offset):
+    """A reader result for a file written `offset` minutes after FIRE, as the reader computes it at `now`."""
+    return lambda now: {"status": "read", "age_days": (now - (FIRE + timedelta(minutes=minutes_before_now_fire_offset))).total_seconds() / 86400}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset,runs", [(-5, True), (5, False)])
+async def test_reader_shape_file_written_5_minutes_before_or_after_the_fire(monkeypatch, offset, runs):
+    from ddp_sync.scheduler import _cookie_last_run
+
+    monkeypatch.setenv("SCRAPER_MEMORY_PREFIX", "p")
+    _patch_reader(monkeypatch, _written(offset))
+    now = FIRE + timedelta(hours=5)
+    ran = []
+
+    async def run():
+        ran.append(1)
+
+    assert await monthly_catch_up("c", 1, 8, 0, _cookie_last_run, run, clock=lambda: now) is runs
+    assert bool(ran) is runs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup,reason", [
+    ("noprefix", "SCRAPER_MEMORY_PREFIX is not set"),
+    ({"status": "missing", "age_days": None}, "is missing"),
+    ({"status": "unreadable", "age_days": None}, "is unreadable"),
+])
+async def test_no_record_log_says_why(monkeypatch, setup, reason):
+    from ddp_sync.scheduler import _cookie_last_run
+
+    if setup == "noprefix":
+        monkeypatch.delenv("SCRAPER_MEMORY_PREFIX", raising=False)
+    else:
+        monkeypatch.setenv("SCRAPER_MEMORY_PREFIX", "p")
+        _patch_reader(monkeypatch, setup)
+    ran = []
+
+    async def run():
+        ran.append(1)
+
+    with structlog.testing.capture_logs() as logs:
+        assert await monthly_catch_up("c", 1, 8, 0, _cookie_last_run, run, clock=lambda: FIRE + timedelta(hours=5)) is False
+    assert not ran
+    assert any("no last-run record" in e["event"] and reason in e["event"] for e in logs)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_exception_keeps_start_up_alive_and_logs_the_reason(monkeypatch):
+    from ddp_sync.scheduler import _cookie_last_run
+
+    monkeypatch.setenv("SCRAPER_MEMORY_PREFIX", "p")
+    _patch_reader(monkeypatch, exc=RuntimeError("s3 down"))
+    ran = []
+
+    async def run():
+        ran.append(1)
+
+    with structlog.testing.capture_logs() as logs:
+        assert await monthly_catch_up("c", 1, 8, 0, _cookie_last_run, run, clock=lambda: FIRE + timedelta(hours=5)) is False
+    assert not ran
+    assert any(e["log_level"] == "error" and "RuntimeError: s3 down" in e["error"] for e in logs)

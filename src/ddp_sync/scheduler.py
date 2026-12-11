@@ -71,6 +71,25 @@ def _cadence_excluded(scrape_config: dict | None) -> set[str]:
     return set(scraped) - set(escalating)
 
 
+async def _cookie_last_run(now: datetime) -> datetime | None:
+    """SYNC-262: when the cookie publish last succeeded = the published file's age (SYNC-261's read_cookie_age, unrounded).
+    None (with the reason in one INFO line) when there is no usable record; an exception propagates to monthly_catch_up, which
+    logs it and keeps start-up alive."""
+    from ddp_sync.pipelines.cookie_age_alert import read_cookie_age
+    from ddp_sync.pipelines.mi_cookie_publish import DEFAULT_SCRAPER_MEMORY_S3_BUCKET, JURISDICTION
+
+    prefix = os.environ.get("SCRAPER_MEMORY_PREFIX")
+    if not prefix:
+        logger.info("monthly catch-up: no last-run record: SCRAPER_MEMORY_PREFIX is not set", job="mi_cookie_publish")
+        return None
+    bucket = os.environ.get("SCRAPER_MEMORY_S3_BUCKET", DEFAULT_SCRAPER_MEMORY_S3_BUCKET)
+    entry = await asyncio.to_thread(read_cookie_age, JURISDICTION, bucket, prefix, now)
+    if entry["status"] != "read":
+        logger.info(f"monthly catch-up: no last-run record: the published cookie is {entry['status']}", job="mi_cookie_publish", status=entry["status"])
+        return None
+    return now - timedelta(days=entry["age_days"])
+
+
 class UpdateScheduler:
     """
     Scheduler for periodic content updates.
@@ -1373,27 +1392,15 @@ class UpdateScheduler:
         """SYNC-262: one extra run shortly after start-up that catches up a missed monthly fire of the cookie publish
         (pipelines/monthly_catch_up.py). The last successful run is the published file's age (SYNC-261's read_cookie_age).
         Same gating as the job (it is only called once the job is registered); the cron itself is not touched."""
-        from ddp_sync.pipelines.cookie_age_alert import read_cookie_age
-        from ddp_sync.pipelines.mi_cookie_publish import DEFAULT_SCRAPER_MEMORY_S3_BUCKET, JURISDICTION
         from ddp_sync.pipelines.monthly_catch_up import monthly_catch_up
 
         # Judged as of the moment the process started, not when the delayed job runs: a start-up just before a fire leaves that
         # fire to the cron (it is registered in memory right now), so the catch-up never considers it.
         started = datetime.now(_UTC)
 
-        async def _read_last_run(now: datetime):
-            prefix = os.environ.get("SCRAPER_MEMORY_PREFIX")
-            if not prefix:
-                return None
-            bucket = os.environ.get("SCRAPER_MEMORY_S3_BUCKET", DEFAULT_SCRAPER_MEMORY_S3_BUCKET)
-            entry = await asyncio.to_thread(read_cookie_age, JURISDICTION, bucket, prefix, now)
-            if entry["status"] != "read":
-                return None
-            return now - timedelta(days=entry["age_days"])
-
         async def _catch_up():
             async with lock:
-                return await monthly_catch_up(job_id, day_of_month, hour, minute, _read_last_run, lambda: run_job(config),
+                return await monthly_catch_up(job_id, day_of_month, hour, minute, _cookie_last_run, lambda: run_job(config),
                                               clock=lambda: started)
 
         delay = int(self._sync_config.get("openstates_scrape", {}).get("mi_cookie_publish", {}).get("startup_catch_up_delay_s", 60))
