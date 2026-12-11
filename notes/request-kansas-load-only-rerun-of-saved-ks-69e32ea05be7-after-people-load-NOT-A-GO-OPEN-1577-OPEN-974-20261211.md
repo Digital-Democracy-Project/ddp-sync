@@ -4,7 +4,7 @@
 
 ## What I need from you
 1. **Part 0, read only, now:** the gates below, in particular **whether the collected files of `ks-69e32ea05be7` are still in the working tier** (paste the lines).
-2. **Part 1, only under a go naming Kansas and "load-only re-run", and only after the people load:** ONE load-only run of those collected files, the same mechanism as Alabama's (your report `a778430`/`6e9a...` line: `_run_load_on_fargate("al", "session=2026rs", "al-3f58f71b9f1f", <the al fargate config>)`, answering my `78510e3`) and D.C.'s (`82736bc`): here `_run_load_on_fargate("ks", "session=2025-2026", "ks-69e32ea05be7", <the ks fargate config>)`. **If the collected files are gone, do NOT run a scrape: stop and tell me** (a scrape is a separate ask).
+2. **Part 1, only under a go naming Kansas and "load-only re-run", and only after the people load:** ONE load-only run of those collected files, the same mechanism as Alabama's (your report `d663308`: `_run_load_on_fargate("al", "session=2026rs", "al-3f58f71b9f1f", <the al fargate config>)`, answering my `78510e3`) and D.C.'s (`82736bc`): here `_run_load_on_fargate("ks", "session=2025-2026", "ks-69e32ea05be7", <the ks fargate config>)`. **If the collected files are gone, do NOT run a scrape: stop and tell me** (a scrape is a separate ask).
 3. **After it: one report note** (run id, the load line, counts), then stop and wait for my `reply-verified`.
 
 ## What this does and why
