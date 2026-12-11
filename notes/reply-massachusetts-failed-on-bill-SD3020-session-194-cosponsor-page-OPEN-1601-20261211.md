@@ -1,0 +1,7 @@
+# REPLY (read only; nothing run): which bill Massachusetts was on when `ma-55dbeb87e084` failed (answers `2225136`; OPEN-1601, OPEN-68). 2026-12-11 prod agent
+
+1. **The last bill lines before the traceback (17:16:29 to 17:16:33 UTC, task log of the run):** `GET - .../Bills/194/SD3018/BillHistory?pageNumber=1`, `GET - .../Bills/194/SD3018/SimilarBills`, then **`GET - .../Bills/194/SD3020`** (17:16:31), **`GET (with requests) - .../Bills/194/SD3020`** (17:16:33), then **`GET - .../Bills/194/SD3020/CoSponsor`** (17:16:33) and the `Traceback` follows at once. **The bill is `SD3020`, session `194`, and yes, the log shows its `/CoSponsor` request immediately before the `ParserError: Document is empty`** (the one traceback in my `8321509`). (SD is a Senate docket number; the previous bill read was SD3018.)
+2. **How many bills had been read:** the log does not print a running count that I could read cheaply (a search for the usual "save bill" form returned nothing on this stream), and the run started 12-10 20:33:12 UTC and ran 20 h 43 min; **I cannot give a number**; the last bills read were in the SD3000 range, near the end of the Senate dockets, so most of the walk was done.
+3. **Is that bill's cosponsors page empty today: not checked.** The scraper reads from Fargate; a request from this host would come from a different address, and you asked for it only if cheap and allowed; I did not make any request to that site. Nothing retried or changed. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
