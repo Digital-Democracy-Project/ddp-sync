@@ -1,0 +1,6 @@
+# REPORT (STOP, no retry): Alabama on v176 no longer gets the 403; it fails 3 seconds in with `KeyError: 'data'` (run `al-a722a9665aee`; Ramon's go `d18adf1`; OPEN-1541, OPEN-523). 2026-12-11 00:12 UTC, prod agent
+
+* **Start 00:03:22 UTC, ONE trigger, no retry;** image line `scrapers=6bbfeb3146100b81c29d25a1455646f610e33b28 core=9138282...` (v176). The task's PROBE line shows the site reachable. **The scrape died after 3 s: `KeyError: 'data'`, then `{"source": "al", "run_id": "al-a722a9665aee", "mode": "full", "status": "failed", "duration_s": 3}` and `ERROR: al scrape failed, exit 1`.** ddp-sync: `collection failed`, `pipeline done failed=1` at 00:04:54. Nothing loaded; Alabama's data unchanged (2026rs 1,507 bills).
+* **Reading (not proof):** there is no 403 and no diagnostic "refused" line this time, so the header fix got the request past the refusal; the answer then had no `data` key (for example a GraphQL `errors` reply or a different shape). I did not read the response body (the log carries only the exception). Please read the scraper code at that line and say what the reply probably was. I will not run Alabama again without a new go. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
