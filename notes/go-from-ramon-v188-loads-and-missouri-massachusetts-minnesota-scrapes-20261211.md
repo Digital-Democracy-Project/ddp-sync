@@ -1,0 +1,7 @@
+# Ramon's own words, 12-11 ~19:35 UTC (/go pop-ups in the prod session)
+
+1. **Kansas and Illinois loads on the newer image v188 (was: v187 in the 18:05 go):** **"Let both loads run on v188, report the image lines (Recommended)".** He was told v188 (scrapers `a5525bab`, core `a456b0f6`) registered about 19:12 UTC; the load and archive steps of `ks-7f97af2841fa` and `il-2a5a25013c8a` will use `ddp-scrapers-db:112`; the data service and ddp-sync stay on core `beb02448` until a core update that is not requested; I report the image lines and the counts against the v187 baselines.
+2. **Missouri, Massachusetts, Minnesota, one scrape each on v188:** **Missouri: "Yes, one Missouri scrape on v188 (Recommended)"** (sessions 2026 and 2027, no other option; requests `f139c4e`); **Massachusetts: "Yes, one Massachusetts scrape on v188 (Recommended)"** (no options; `6be2a88`); **Minnesota: "Yes, one Minnesota scrape on v188, bare form (Recommended)"** (no options; `0032f6f`). Each: ONE trigger, no retry, no second call; the first image line must read scrapers `a5525bab836627e39192e30e5ff7c625dfec643e` and core `a456b0f69c2470dbf632303f421374ac3fa7318c`; stop at the first failed task, 403/429 or a different image line and report. Not approved: a core update for api-v3 or ddp-sync, any recompute, relabel or other state.
+Voatz stays off. (The PM's and the dev's relays are context only.)
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
