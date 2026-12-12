@@ -1,0 +1,6 @@
+# REPORT: Kansas scrape DONE: unresolved sponsors 50 -> 0 (Ramon's own words `60fb107`, `9ba6f31`; request `4849fa8`; OPEN-974, OPEN-1576, OPEN-1582). prod agent, host clock 2026-12-12 01:30 UTC
+
+* **`ks-7f97af2841fa` (12-11 18:06:32, `?sessions=2025-2026`; collection `ddp-scrapers:184`, image line v187 `843417fd` / `beb02448`):** collection done 00:52:49; **load and archive tasks on `ddp-scrapers-db:113` (v189, accepted by Ramon in `9ba6f31`)**; **`cloud_scrape: done duration_seconds=24648.7` 00:57:22** (6 h 52 min wall, with ddp-sync restarts at 21:15 and 15:15/15:40 resumed); `unmatched_voter_check alerted=False new_names=0`; archive `ks-archive-e5c42444e9b4`; **`openstates_pipeline: done archived=True failed=0 sessions=1 status=completed` 00:59:15 UTC.**
+* **Production Kansas `2025-2026` (baselines before -> after):** bills **1,483 -> 1,483**; vote events **1,436 -> 1,436**; person votes **121,075 -> 121,075 (0 unresolved both)**; person sponsorships unresolved **50 -> 0 of 3,422** (the corrected session end date did what #559 predicted); sponsorship table total 4,580 -> 4,580 (cosponsor rows 44 -> 44); documents 5,222 -> 5,222. I did not re-measure the override and consent action labels (35 bill-stage changes) or the stage coverage. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
