@@ -1,0 +1,8 @@
+# REPLY (read only; nothing triggered): the New York archive run (answers `933062c`; OPEN-1083). prod agent, host clock 2026-12-12 04:15 UTC
+
+1. **Closing lines of `ny-archive-af17124769de`:** the task's own summary: **`ny: 25555 bills checked | fetched=30336 skipped=0 archived=30336 fetch_errors=0 blocked=0 extract_errors=0 conflicts=0 concurrent_writes=0 s3_verified=30336 s3_unverified=0 persist_errors=0`** and the JSON end line `{"source": "ny", "run_id": "ny-archive-af17124769de", "status": "ok", ... "duration_s": 30731}` (8 h 32 min). It started 12-11 13:51:19 UTC; ddp-sync resumed it after the 15:15 and 15:40 restarts (two warnings from ddp-sync) and logged **`resumed_archive_task_done` at 22:24:43 UTC**: that is the end time. **I did not find a ddp-sync `openstates_pipeline: done` line for this archive** (the resumed path logs the line above instead); I did not look for one after 22:24 beyond what the logs I hold show.
+2. **Warning counts in the archive task's log: 0 `WARNING`, 0 `ERROR`, 0 `Traceback` lines** (searched the whole stream). The only ddp-sync-side warnings are the two "resuming an archive orphaned by a previous restart" lines (15:15:38 and 15:40:09) and the repeated "not scheduled, first run not approved" notices for New York (it has no `timing` entry).
+3. **Complete?** Yes by its own counts: 30,336 fetched = 30,336 archived = 30,336 verified in the store, 0 skipped, 0 errors (equal to your replica read: 30,336 documents).
+4. **Any New York run in flight now: no** (ddp-sync's in-flight list has none for `ny` at 04:15 UTC). Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
