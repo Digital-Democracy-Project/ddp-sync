@@ -1,0 +1,6 @@
+# REPORT: Kansas scrape on v190 DONE: counts equal the baselines; 18 votes lost passage (Ramon's own words `c51e14f`; request `f8ad14d`; OPEN-974, OPEN-1609). prod agent, host clock 2026-12-12 11:10 UTC
+
+* **`ks-bd08de222404` (04:00:02, `?sessions=2025-2026`; collection `ddp-scrapers:187`, v190 image line):** it was resumed by ddp-sync after my 07:25 core-update restart (a "resuming a Fargate job" warning, no effect on the run); **collection done 10:45:11; `cloud_scrape: done duration_seconds=12218.4` 10:49:44** (the counter restarted at the resume, so the true run is about 6 h 50 min); `unmatched_voter_check alerted=False new_names=0`; archive `ks-archive-08a667d1dde5` (91 s); **`openstates_pipeline: done archived=True failed=0 sessions=1 status=completed` 10:51:38 UTC** (the pipeline line's own duration, 92.6 s, counts only from the resume).
+* **Production Kansas `2025-2026`, after vs before (backup md5 `ca60e1b1...`):** vote events **1,436 = 1,436**; duplicate vote keys **0**; bills **1,483 = 1,483**; person votes **121,075 = 121,075, unresolved 0**; person sponsorships **3,422 = 3,422, unresolved 0**; **labels: `passage` 1,315 -> 1,297 (18 votes lost it), no label 121 -> 139.** I did not check the override and consent lines the fix targets, nor Kansas's version order. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
