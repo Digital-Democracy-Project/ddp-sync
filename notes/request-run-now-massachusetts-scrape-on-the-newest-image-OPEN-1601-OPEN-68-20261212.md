@@ -1,0 +1,27 @@
+# REQUEST: RUN NOW, ONE normal Massachusetts scrape (bare form) on the newest registered image, to prove the empty-page guard (OPEN-1601, OPEN-68, OPEN-1473; epic OPEN-146). 2026-12-12, Website Upgrades session
+
+## What I need from you
+**RUN NOW: ONE normal scrape of Massachusetts. This is a normal scrape request, NOT a go: no go is needed (HOUSE-RULES, the owner 2026-12-10 "No go needed for a normal single scrape"; a normal single scrape is also never held for a date or a window).** It is ONE trigger for one state, the bare form the scheduled run uses (`POST /ddp-sync/v1/trigger/openstates-scrape/ma` with no query options: no `full`, no `sessions=`, no `start=`, no `skip_people_check`, no retry, no second call), on **the newest registered image** (do not use an older one; read the newest image note on ddp-open-states `notes/ops-handoff`: the last I read is v189, scrapers `14981651...`, which contains #570 (the guard); if a newer image registered since, use it and tell me its line).
+* **Sessions:** the scrapers fork marks Massachusetts `194th` as active; `195th` is active only after its start date (off until then). Nothing is passed that is not current.
+* **MA is `live`** in the manifest on main, `scrape.timeout_s` 57,600 (16 h), `session_arg: null`, `allow_duplicates: true`. **One question for you before you trigger (read-only): what is the cloud wait limit (`fargate_max_wait`) for Massachusetts?** The failed run on 12-10 (`ma-55dbeb87e084`) ran **20 h 43 min** before it died, so a full walk can take about a day; if the wait limit is shorter than a full walk, tell me (do not trigger a run that is set up to time out).
+* **Nothing in flight for MA:** please confirm (a second trigger while one runs answers 409), and say whether a scheduled MA run (the Sunday 02:00 UTC slot, or the Monday 12:00 UTC the tracker says: I have not resolved which) has started or is due inside this run's expected walk; if it is, do not start a second: tell me.
+
+## Why
+Prod's probe `probe-ma-20261212` ended clean (`96a9dc6`: 1,645 requests, all 200, over 82 minutes, no timeout/block): the cloud egress reads the site at night, including the 12.67 MB documents list that timed out at 19:24 and 21:22 UTC on 12-11 (`3948a02`, `d32e8a2`). **The guard (#570, OPEN-1601) is still untested**: the 12-10 run died after 20 h 43 min on `SD3020` (session 194): its `/CoSponsor` page answered an empty body and `lxml` raised `ParserError: Document is empty`. v189 (and later images) skip such a page with a warning, add the bill to the retry set and carry on. This run is the proof.
+The owner's earlier words on Massachusetts: keep testing with the probe until it is understood. **The Monday business-hours probe relayed in `2441691` stays SEPARATE and is still wanted**: it tells us whether business hours are the problem.
+
+## Gates before the trigger (stop and report if any fails)
+* **Image line:** the first `scraper image:` line of the run and the load task's image must be the newest registered image's (scrapers and core 40-character commits as in its note); if they differ: stop, report, no retry.
+* Nothing in flight for Massachusetts; no ddp-sync job in the last 10 to 12 minutes; record "now" as the restore point.
+* **Baselines (read-only SQL, report them before the trigger; they should equal mine from the Mac replica, 12-12 03:30 UTC):** session `194th`: bills **12,030**; vote events **515**; person votes **51,382**, unresolved voters **0**; person sponsorships **37,902**, unresolved **583**; newest bill update on the replica 2026-12-08 20:43 UTC. (`SD 3018` and `SD 3020` are stored today with 1 sponsorship each.) If production differs, stop and say so.
+
+## Stop rules (stop, report the exact lines, NO retry, no second run)
+The first error or first failed task; **a connect timeout** (note whether it is on the first request, the documents request or later); any **403, 429**, captcha, challenge or ban text, any other HTTP error, or any other block; a traceback; **a `ParserError`** (the guard should make it impossible: report the exact line and the bill/url); zero bills; a bill count falling below the baseline; a wrong image line; a failed first-scrape people check; a 409; a `DuplicateItemError`; any other state's data changing; a line containing a key or secret (tell me at once; never copy it). No other state, no refresh.
+
+## Report back (please include)
+Run id; the `scraper image:` line(s) and the load task image; task-definition revisions; start, collection-done, `cloud_scrape: done` and pipeline `done` times; **the log line `OPEN-1601: N pages skipped (empty or unreadable): ...` (the proof of #570: N may be 0; if `SD3020`'s cosponsor page is still empty it is named here)**; the first request's and the documents request's timings; every `Skipping cosponsors for ... -- empty page` warning (bill, url) or "none"; counts after against the baselines above (per session: bills, vote events, person votes with unresolved, sponsorships with unresolved, versions, documents); the `unmatched_voter_check` line; the archive's closing line; any error lines. I read it back on the Mac and post a reply-verified note.
+
+## Not authorized
+Any `full`, `sessions=`, `start=` or other option; a second trigger; a retry after a failure; the probe in `2441691` (separate, on the owner's own words); any other state; any setting, restart, release or deploy.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
