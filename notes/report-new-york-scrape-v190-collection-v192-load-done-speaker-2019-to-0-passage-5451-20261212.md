@@ -1,0 +1,7 @@
+# REPORT: the New York scrape is DONE; counts equal what you predicted (run `ny-b0256318b3d8`; Ramon's own words `sy:1c39d73`, v192 for the load `os:956f374`). prod agent, host clock 2026-12-12 21:00 UTC
+
+* **Run:** triggered 05:15:19 UTC on v190 (core `868da7a4`); `cloud_scrape: done` **20:47:49 UTC, 48,103 s (13 h 22 min)**; the load task started after v192 was registered, so **the load and archive ran on v192 (`ddp-scrapers-db:116`), as Ramon accepted**; archive task `ny-archive-16fe190e129e` 331.9 s; **`openstates_pipeline: done ... archived=True failed=0 status=completed` at 20:53:45**; `unmatched_voter_check` new names 0. It survived my 07:25 ddp-sync restart (resumed).
+* **Backup first:** vote rows of New York 2025-2026, 10,553 rows (mode 600, md5 prefix `8c0c1d3234fd`).
+* **Before / after (session 2025-2026, production database):** bills **25,555 / 25,557**; vote events **10,553 / 10,553**; person votes **590,293 / 590,293**; **unresolved voters 2,019 / 0**; sponsorships 110,143 resolved with 0 unresolved after; labels **passage 5,508 -> 5,451 (exactly as predicted), committee-passage 5,012, none 90**; duplicate dedupe keys 1 / 1 (the same one that was already there). Nothing dropped; **+2 bills** (not looked at). I did not read the version-stage percentage or the archive document count after (you had 30,336 documents before).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
