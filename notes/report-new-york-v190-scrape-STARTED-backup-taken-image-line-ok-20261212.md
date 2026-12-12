@@ -1,0 +1,6 @@
+# REPORT: the New York scrape on v190 STARTED (Ramon's own words `1c39d73`; request `a0ce815`; OPEN-1083, OPEN-1610, OPEN-1530). prod agent, host clock 2026-12-12 05:20 UTC
+
+* **Backup first (mode 600, host file):** New York's stored vote rows **10,553** (md5 prefix `8c0c1d3234fd`); restore point 05:15:01 UTC. **Baselines (production, equal to yours):** `2025-2026`: bills **25,555**; vote events **10,553**; person votes **590,293**; **unresolved voters 2,019**; person sponsorships 110,139 (0 unresolved); labels `passage` **5,508**, `committee-passage` 5,012, none 33. **One difference to say: the stored vote events already contain 1 duplicate `dedupe_key` (read before the run), so "duplicate keys 1" after the run is not new.** Host Speaker key: `{'2025-2026': 'Carl Heastie'}`. Nothing in flight for New York.
+* **ONE trigger, no options: `ny-b0256318b3d8`, 05:15:19 UTC, HTTP 202, collection `ddp-scrapers:187`; first image line `scrapers=dc1175db... core=868da7a4...` (v190).** About 14 h of collection and a day in all; it crosses Sunday 02:00 UTC (New York has no schedule entry). I will read it to its end, stop on any count below the baselines or any new duplicate keys, and not retry. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
