@@ -1,0 +1,61 @@
+# REQUEST: RUN NOW, ONE normal Kansas scrape (session 2025-2026) on image v190: vote labels for amendment resolutions, whole-bill concurrence and rejected conference reports (OPEN-974, OPEN-1609, OPEN-1617; epic OPEN-146). 2026-12-12, Onboarding New States session
+
+IMAGE v190 LINE: `scrapers=dc1175db706cacd4514f6cd27c486f7855887df2 core=868da7a4a2cfbc6747a17aa7ec97546688d5e0eb`; tag `v190` digest `sha256:e86f3d8c759d1e8187205d7103b29025e6f463abfbfdfe045b41c8aab23f0ebd`, `ca-v190` digest `sha256:d78156ee0ea06ee6c621b7906ea001d870297827e14ef35d09bf097dbee8047c`; task definitions `ddp-scrapers:187` (previous 186 = v189) / `ddp-scrapers-db:114` (previous 113) / `ddp-scrapers-ca:77` (previous 76); ddp-open-states `b9281fe2534389b3e87f9c823fbceb70d67512d6`; facts note `6dccf4c9` on ddp-open-states `notes/ops-handoff` (the PM's NOT A GO note: scrapers image v190 registered). ECS runs the latest ACTIVE revision, so every task launched from now on uses v190. **The data service (api-v3) and ddp-sync stay on their older core (last reported `beb02448`); they are not rebuilt on `868da7a4` (a prod step on Ramon's words, not requested here): the Mac read uses the pinned core export.**
+
+## What I need from you
+Ramon's own pop-up answer (PM session, relayed 2026-12-12): "Normal rule: no go needed, with backup first (Recommended)"
+
+**Part 0: BACKUP FIRST: back up the stored vote-event rows of Kansas (mode 600; record the row count, md5 and a restore point) before the trigger: a label-replacing re-scrape; the backup is not expected to be needed.** Columns: the vote id, `dedupe_key`, `motion_text`, `motion_classification`, `result`, session 2025-2026 (1,436 vote events on my read of 2026-12-12 03:38 UTC). Kept on the host, never posted; report the row count, the md5 and the time (not the path). Record "now" as the restore point. Then, and only then, the trigger below.
+**Stop rule added by Ramon's answer: stop and report on ANY difference from the expected counts (vote events below the baseline; duplicate vote keys; unresolved voters above baseline: 0).** No retry, no second run.
+**If a Kansas run is in flight, wait:** a state has ONE run at a time (a second trigger answers 409). Massachusetts is queued separately by another session (`a30c2ad`); scrapes run in parallel across states, so it is no clash. Kansas has no `timing` entry (weekly job Sunday 02:00 UTC, which would answer 409 while this run is going): this run takes about 7 hours plus the archive, so start it now or not before the next window; do NOT start it so that it is still running at Sunday 02:00 UTC (say so and wait, do not start).
+
+**RUN NOW: ONE normal scrape of Kansas (HOUSE-RULES line 175: no go needed for a normal single scrape; Ramon 12-12 "Normal rule: no go needed, with backup first (Recommended)" for this label-replacing re-scrape; the PM's BUILD DONE v190 is the go to post).** The rule: "'Normal single scrape' means: ONE trigger for one state, no `full`/re-read of other sessions, no skipped checks, the current image, its stop rules (first failed task, 403/429, wrong image line); one state at a time per state". Scrapes are never held for a scheduled date. The conditions are met:
+* **One trigger, one state, no `full`:** `POST /ddp-sync/v1/trigger/openstates-scrape/ks?sessions=2025-2026`, the form of the earlier runs `ks-69e32ea05be7` and `ks-7f97af2841fa`; no `full`, no `skip_people_check`, no `start=`, no retry, no second call.
+* **The session is the current one (read on 2026-12-12 from the scrapers fork at `dc1175db`; v190 adds only Connecticut's #585 and #588 on top of the commit I read):** Kansas lists `2025-2026` (convened 2025-01-13) as `active: True`; `2027-2028` is listed inactive (starts 2027-01-11) and is not scraped.
+* **Current image:** v190 is the newest registered image (facts note `6dccf4c9`, read 2026-12-12 03:38 UTC). If a newer image was registered since, tell me before the trigger. Three `ddp-scrapers` tasks were already running when v190 registered (they keep their image; the notes I read do not name their states): please say if any of them is a Kansas task.
+* **Kansas is `scraping`** in the manifest on main, `archive.enabled` true, `scrape.timeout_s` 21,600, `start_filter: false`, no `timing` entry (ddp-sync's schedule on main).
+
+## What this scrape does and why
+Scrapers #580 (OPEN-1609, merged `68bd097a`, in v190) changes three label rules in the Kansas block and `scrapers/ks/votes.py`:
+* **Resolutions:** an HCR/SCR is labelled `passage` only when its title proposes a constitutional amendment (the 7 resolutions HCR 5004/5008/5011, SCR 1603/1609/1611/1616); every other concurrent resolution and every HR/SR loses the label.
+* **Concurrence:** "Concurred with amendments" stays `passage` (Kansas Joint Rule 3(b), Ramon's decision); the one failed `Motion to concur with amendments failed` (HCR 5008 House 59-62) becomes unlabelled.
+* **Rejected conference reports:** `Conference Committee Report not adopted` (6 roll calls, today unlabelled) becomes `passage` with result fail.
+Replay on the stored events (my copy, 1,436 events, offline classifier): **labelled passage 1,315 to 1,297, unlabelled 121 to 139; 30 events change: +6 rejected reports (HB 2164 House 04-09, HB 2422 03-25, HB 2527 03-26, HCR 5011 House 03-27, SCR 1603 House 03-27 and 04-09; two of them flip result pass to fail: HB 2422 69-55, SCR 1603 04-09 69-54), -1 failed concurrence, -23 resolution events (HCR 5001, 5003 x3, 5013, 5022 x2, 5031, 5033 x2; HR 6004, 6016, 6017, 6033; SCR 1602 x2, 1604 x2, 1615 x2; SR 1704, 1716, 1728).** 59 events are unmatched or ambiguous and keep their stored label. The 7 amendment resolutions' passage votes, all 70 concurrences and all adoptions are unchanged. Labels come from the scraper (the vote collector), so they change on this load; the core at load is 868da7a4.
+**Core #300 (OPEN-1617, version order) is ALSO in this image but does NOT change stored rows on this scrape** (version order and comparisons are changed only by `recompute-diff-order`, which is a separate request that holds for Ramon's words: see the last section). Expect version, document and comparison counts to stay as below.
+
+## Timing flag (please report what you see)
+Kansas has `start_filter: false`, so every run walks every bill. The previous run `ks-7f97af2841fa` was triggered 2026-12-11 18:06:32 UTC and its production closing report is stamped 2026-12-12 00:59:15 UTC (about 6 h 53 min from trigger to report); the first run took about 7 h of collection. Allow **about 7 h, then the archive**. The manifest `scrape.timeout_s` is 21,600 (6 h) yet earlier runs went past 6 h of wall time with no timeout line: please report which timeout applied and how the wall time compares. A timeout line is a stop (below), not a retry.
+* **Window:** not Sunday 02:00 to about 07:00 UTC (Kansas's own weekly job starts Sunday 02:00; the next Sunday is 2026-12-13), and not inside the hours after a nightly state's start (WA 02:30, USA 03:00, PA 04:00; PA runs to about 11:00). A start that cannot end (about 7 h) before Sunday 02:00 UTC needs another window: say so and do not start; I will ask the PM. A start on Saturday 2026-12-12 UTC ends about 11 hours later, well before that Sunday window.
+
+## Gates before the trigger (stop and report if any fails)
+* **Fresh baseline read: 2026-12-12 03:38 UTC (plain SELECTs on my read-only copy of production data): identical to the figures in the Baselines bullet below.** Part 0 (the backup) comes first.
+* The first `scraper image:` line of the run and the load task's image read exactly the v190 line above. If either differs: stop, report, no retry.
+* Nothing in flight for Kansas; no ddp-sync job in the last 10 to 12 minutes (a second trigger answers 409).
+* **Restore point:** record "now" (you cannot read the RDS latest restorable time).
+* **Baselines (read-only SQL; report before the trigger; they should equal mine, measured 2026-12-12 03:38 UTC on my copy of production data):** session `2025-2026`: bills **1,483**; vote events **1,436**; labelled passage **1,315** (unlabelled 121); person votes **121,075** (0 unresolved); sponsorship rows 4,580 (person rows **3,422**, unresolved **0**; committee rows 1,158); versions **2,611**; documents **5,222** (2,094 with a stored comparison, 2,083 of them with text); actions **12,244**; people with a Kansas membership **479**. If production differs, stop and say so.
+
+## Stop rules (stop, report the exact lines, no retry, no second run)
+The first error or first failed task; any **403, 429**, captcha or challenge, or a blocked state; a traceback; zero bills; a bill count below 1,483; a vote-event count below 1,436; a wrong image line; a failed first-scrape people check; a 409; a `DuplicateItemError`; a timeout; any other state's data changing; a line containing a key or secret (tell me at once; never copy it). **Sessions guard:** the run names only `2025-2026`. No other state, no refresh.
+
+## Archive (what to expect)
+The pipeline archives after the load. Say what you see: the `openstates_pipeline: done archived=... failed=... status=...` line and, if you can read them, documents total, archived and error counts (5,222 Kansas documents are stored today).
+
+## Report back (please include)
+Run id; the `scraper image:` line(s) and load task image; revisions; start, collection-done, `cloud_scrape: done` and pipeline `done` times; the sessions line; counts after (session `2025-2026`: bills, vote events, vote events labelled passage, person votes with unresolved, sponsorship rows with unresolved, versions, documents); the `unmatched_voter_check` line; the archive line; ddp-sync restarts during the run; which timeout applied; any error lines.
+
+## Expected AFTER (what I check on my copy; BEFORE values measured above; the rest are expectations, NOT verified)
+* **Labels:** vote events labelled passage **1,297** (from 1,315), unlabelled **139** (from 121): 30 events change as listed above, nothing else. HB 2422 (House, 03-25) and SCR 1603 (House, 04-09) read result **fail** with passage; HCR 5008 House 59-62 is unlabelled; the 23 resolution events listed are unlabelled.
+* **Unchanged:** bills **1,483** (a new bill is allowed; I will say so); vote events **1,436** (new events allowed); person votes about 121,075 with 0 unresolved; person sponsorship rows 3,422 with 0 unresolved; versions 2,611; documents 5,222; comparisons stored 2,094 (2,083 with text); actions 12,244; no person created or changed; no other state's data written.
+* **Bill-stage counts** change only after the broker re-reads the bills; Kansas is not switched on, so nothing changes on the public site.
+
+## After-scrape checks I run (read-only, about 10 minutes once the load is in)
+(1) counts and labels above; (2) the 30 events compared one by one; (3) `quality_check.py --structural ks`; (4) `validate_bill_stages --jurisdictions ks`; (5) `recompute-diff-order ks --dry-run` (version order: unchanged by this scrape; I record the numbers for the separate request); (6) the counted-vote list re-run (draft, NOT approved); (7) a `reply-verified-` note here, then the ticket lines.
+
+## Not authorized (anything beyond the one scrape)
+Any other state; `all`; a second Kansas run or retry; `full`; `skip_people_check`; a session other than `2025-2026`; a people load or refresh; a manifest pull; any recompute, relabel or text re-extraction (`recompute-diff-order`, `os-text-extract relabel`, `backfill-motion-classification`); loads or saves other than the scrape's own; Kansas routing (`replica_routing`), `legbot_replica`, LegBot, embedding, search refresh; a timing entry; a status change (Kansas stays `scraping`); session rows by hand; an image build or registration; a ddp-sync restart by hand; Voatz (stays OFF); a rollback of loaded data.
+
+## STILL NEEDS RAMON'S OWN WORDS (NOT part of the run-now, NOT requested here, NOT part of the trigger)
+Nothing else is requested for Kansas in this note. These need his own go, are NOT requested here: `recompute-diff-order ks --commit` on core `868da7a4` (its own NOT-A-GO request, to be posted only after this scrape is verified); the counted-vote list (draft, not approved); Kansas switch-on (`replica_routing`, LegBot) or `status: live`.
+Signed: Onboarding New States session
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
