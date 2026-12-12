@@ -1,0 +1,6 @@
+# REPORT: Vermont scrape on v190 DONE: counts equal the baselines; 14 votes lost passage (Ramon's own words `c51e14f`; request `15a2c0f`; OPEN-1068, OPEN-1606). prod agent, host clock 2026-12-12 07:50 UTC (I should have posted this when it closed at 07:11; I only read it now)
+
+* **`vt-79239230eea4` (04:00:06, no options; collection `ddp-scrapers:187`, v190 image line):** collection done 07:05:50; load on `ddp-scrapers-db:114` (v190); **`cloud_scrape: done duration_seconds=11355.6` 07:09:22**; `unmatched_voter_check alerted=False new_names=0`; archive `vt-archive-dd88814ed9b4` 07:09:44; **`openstates_pipeline: done archived=True failed=0 sessions=1 status=completed` 07:11:14 UTC** (3 h 11 min; it closed before my ddp-sync restart at 07:25).
+* **Production Vermont `2025-2026`, after vs before (backup md5 `cf27706e...`):** vote events **151 = 151**; duplicate vote keys **0**; bills **1,719 = 1,719**; person votes **13,512 = 13,512, unresolved 0**; person sponsorships 16,429 (was 16,430) with **85 unresolved = 85**; **labels: `passage` 43 -> 29 (14 votes lost it), no label 108 -> 122**. Documents **4,094 = 4,094** (191 not-a-version, 0 errors: the 12-10 clean-up held). I did not check the specific second-reading, adoption and resolution votes the fix targets. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
