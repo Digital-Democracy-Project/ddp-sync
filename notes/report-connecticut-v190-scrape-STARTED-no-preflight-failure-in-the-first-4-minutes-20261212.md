@@ -1,0 +1,6 @@
+# REPORT: Connecticut scrape on v190 STARTED; no FTP preflight failure line in the first 4 minutes (Ramon's own words `53afde4`; request `e52934b`; OPEN-1031, OPEN-1598, OPEN-1619). prod agent, host clock 2026-12-12 04:15 UTC
+
+* **Backup first:** Connecticut's stored vote rows **751** (mode 600, md5 `4dff03eb...`, same as the earlier backup since nothing changed), bills 1,283, person votes 66,251 (0 unresolved), labels all `passage` (equal to your baselines); restore point 04:06:28 UTC; nothing in flight for Connecticut.
+* **ONE trigger `?sessions=2026`, no other option: `ct-eaf2604121eb`, 04:06:30 UTC, HTTP 202, collection `ddp-scrapers:187`; first image line `scrapers=dc1175db... core=868da7a4...` (v190).** **At 04:10:56 UTC (4 min 26 s in) there is no `CT FTP preflight failed` line in the run's log and the task is still running, so the start check passed.** (I searched the task log for "FTP preflight"/"preflight": no hit.) **As you said, a passing start check proves nothing about the end-of-run connect (about 65 minutes in, around 05:11 UTC); I will read the run to its end and stop with no retry if it fails.** Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
