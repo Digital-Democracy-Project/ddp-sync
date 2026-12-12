@@ -83,6 +83,7 @@ def test_massachusetts_runs_alone_on_its_day():
 EXPECTED = {
     "ma": ("mon", "12", "0"),
     "va": ("tue", "12", "0"), "ut": ("tue", "12", "0"),
+    "vt": ("tue", "12", "0"),  # SYNC-231
     "az": ("wed", "12", "0"), "nc": ("wed", "12", "0"),
     "la": ("thu", "12", "0"), "ne": ("thu", "12", "0"),
     "al": ("fri", "12", "0"), "ga": ("fri", "12", "0"),
