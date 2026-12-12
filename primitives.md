@@ -843,12 +843,14 @@ Manual run: `POST /trigger/openstates-scrape/drift-check`. It reuses `jurisdicti
 host); that value is checked with `check-jurisdiction-drift.py --live` in ddp-open-states. `.github/workflows/
 jurisdiction-drift.yml` runs the ddp-open-states drift script on ddp-sync PRs, advisory only (see that file).
 
-**What each host's job can and cannot see.** It reads only its own process's settings: the Mac's ddp-sync (its LegBot
-allowlist), the EC2 broker host's ddp-sync (the same allowlist, if set). The broker has no env list to see any more: it derives the switched-on
-states from the manifest `status` (BROKER-715; `DDP_OPENSTATES_JURISDICTIONS` is gone and the manifest key `enrollment.replica_routing`
-was removed, so ddp-open-states' validator rejects it, #731, OPEN-1328), so the form `check-jurisdiction-drift.py --live broker-prod:DDP_OPENSTATES_JURISDICTIONS=<value>`
-is now a usage error. The only value read from a host's environment is a `LEGBOT_RDS_REPLICA_JURISDICTION_ALLOWLIST`, checked with
-`check-jurisdiction-drift.py --live <host>:LEGBOT_RDS_REPLICA_JURISDICTION_ALLOWLIST=<value>`. An unset env list and one accidentally set empty look the same to the settings layer, so both are
+**What each host's job can and cannot see.** It reads only its own process's settings, and since SYNC-157 those hold no
+jurisdiction env list (`DDP_OPENSTATES_JURISDICTIONS` and `LEGBOT_RDS_REPLICA_JURISDICTION_ALLOWLIST` are deleted; a host that
+still sets one is warned at start-up, `config.REMOVED_ENV`). The broker has none either: it derives the switched-on states from the
+manifest `status` (BROKER-715; its `DDP_OPENSTATES_JURISDICTIONS` is gone, and the manifest key `enrollment.replica_routing` was
+removed, so ddp-open-states' validator rejects it, #731, OPEN-1328). So the form
+`check-jurisdiction-drift.py --live broker-prod:DDP_OPENSTATES_JURISDICTIONS=<value>` is now a usage error; the only NAME `--live`
+still accepts is `LEGBOT_RDS_REPLICA_JURISDICTION_ALLOWLIST` (`--live <host>:LEGBOT_RDS_REPLICA_JURISDICTION_ALLOWLIST=<value>`, for a host
+that still holds that retired value). An unset env list and one accidentally set empty look the same to the settings layer, so both are
 "skipped"; the job names the skipped lists in its log line and flow status (`env_lists_not_set_on_this_host`) so the gap
 is visible. An exception inside the job posts a (non-de-duplicated) "could not run" alert. If Slack succeeds but the Redis
 status write fails, the de-duplication cannot persist and the alert repeats daily until Redis is back (the Redis warning
