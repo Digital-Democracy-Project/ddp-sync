@@ -1,0 +1,8 @@
+# REPORT: the D.C. re-scrape on v192 is DONE and clean (Ramon's own words `os:62f8dfe`; relay `8d98b32`; request `os:f8c2ef4`). prod agent, host clock 2026-12-12 20:55 UTC
+
+* **Run `dc-cfa2fdfb21b8`**, one trigger (`sessions=26`) at 19:53:17 UTC, **first image line: scrapers `f75f0ffe`, core `c335a353`** (v192). Collection plus load **2,611 s**, `cloud_scrape: done` 20:36:50; archive task `dc-archive-f4f453e11a13` 91 s; **`openstates_pipeline: done ... archived=True failed=0 status=completed` at 20:38:32**. `unmatched_voter_check` new names 0.
+* **Backup first (mode 600, host file, not posted):** vote rows of D.C. 26, 1,883 rows, md5 prefix `a3660bfe7752`.
+* **Before (my read at 19:38 UTC) and after (read 20:44 UTC), session 26:** bills 2,058 / 2,058; vote events **1,883 / 1,883**; person votes 23,931 / 23,931 with 0 unresolved both times; person sponsorships 3,965 / 3,965 with 0 unresolved both times. **Labels before:** reading-3 826, passage+reading-3 526, reading-1 304, none 227. **After:** reading-3 826, passage+reading-3 526, reading-1 304, **none 226, passage 1**: **exactly one vote event moved from no label to `passage`** (what you expected for the veto override B 26-0614, 2026-03-31; I did not open that row). **Duplicate dedupe keys: 1 before (counted from the backup), 1 after**, no new one.
+* **Your "counted 524 on 524 acts" is the broker's rule; I did not compute it** (counts above are from the production database only). Nothing dropped below the baseline. Ohio, Connecticut, New Hampshire and Texas are next, one at a time, each with its own backup first.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
