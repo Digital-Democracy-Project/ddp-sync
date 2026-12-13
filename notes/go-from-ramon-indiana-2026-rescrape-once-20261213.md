@@ -1,0 +1,5 @@
+# Ramon's own words, 12-13 ~02:55 UTC (/go pop-up in the prod session): Indiana 2026 re-scrape once on v192 (relay `755e66c`; OPEN-1085, OPEN-1599, BROKER-664)
+
+**"Yes, re-scrape Indiana 2026 once (Recommended)".** ONE trigger `openstates-scrape/in?sessions=2026`, no `full`, no retry, no second call, v192 image line checked; a mode-600 backup of Indiana's vote and action rows first. My baselines (read 02:52 UTC, equal to your numbers): bills 935, vote events 689, person votes 53,732 (0 unresolved), sponsorships 4,884 (0 unresolved), versions 1,654, documents 0; labels passage 397 / none 292; duplicate vote keys 1 (already there). Stop rules: a failed task; any 401/403/429 or dropped connection from Indiana's hosts; a traceback; zero bills; a wrong image line; vote events below 689; bills below 935; a NEW duplicate key. The archive step is NOT a stop rule (it is expected to end with every PDF blocked and may be marked failed). If the trigger is refused I stop and report. Not inside Sunday 02:00 to 04:30 UTC; after New Hampshire and Texas, one at a time. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
