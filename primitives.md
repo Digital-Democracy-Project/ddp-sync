@@ -337,6 +337,7 @@ Pub/sub channels (hardcoded strings in callers):
 - **`LegislativeSession`** — `identifier, name, classification, start_date, end_date, is_current, is_previous` (the last two are api-v3's flags; `None` = not sent)
 - **`PDFSource`** — `process_url(url, max_pages) -> DocumentSource | None`
 - **`ChunkingService`** — `chunk_text(content, metadata_dict) -> list[Chunk]`. `Chunk`: `content, index, metadata`
+  **Chunking is linear and off the loop (SYNC-263).** `_chunk_by_tokens` reads `start_char`/`end_char` from `_char_offsets(tokens)` (one pass, equal to `len(decode(tokens[:n]))` for every n, including a prefix that cuts a multi-byte character: it counts UTF-8 lead bytes); never decode a token prefix per chunk (that was quadratic: a 9-million-character paragraph froze the loop about 65 s). `IngestionPipeline.ingest_document` calls `await chunking.chunk_text_async(...)`, which runs `chunk_text` on the chunking module's own 2-thread pool (`_CHUNKING_POOL`), not the event loop and not the default pool. **A caller on the loop uses `chunk_text_async`; do not call `chunk_text` directly from an `async def` and do not add another pool for chunking.**
 
 ## Embeddings service (`services/embeddings.py`)
 

@@ -102,7 +102,7 @@ class IngestionPipeline:
 
         # Chunk the content
         try:
-            chunks = self.chunking.chunk_text(content, metadata.to_dict())
+            chunks = await self.chunking.chunk_text_async(content, metadata.to_dict())
         except Exception as e:
             logger.error(
                 "Failed to chunk document",
