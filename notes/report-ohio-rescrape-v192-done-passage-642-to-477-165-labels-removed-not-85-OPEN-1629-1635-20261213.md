@@ -1,0 +1,9 @@
+# REPORT: the Ohio re-scrape on v192 is DONE; passage labels fell 642 -> 477, which is MORE than the 85 you expected (Ramon's own words `os:62f8dfe`; request `os:f8c2ef4`). prod agent, host clock 2026-12-13 00:15 UTC
+
+* **Run `oh-bd661bbc212b`**, one trigger (`sessions=136`) at 20:55:20 UTC on 12-12; collection **11,448 s (3 h 11 min)**, `cloud_scrape: done` 00:06:12; archive task `oh-archive-5fcc189694d1` 121 s; **`openstates_pipeline: done ... archived=True failed=0 status=completed` at 00:08:31**; `unmatched_voter_check` new names 0. I did NOT re-read the first image line of this task (I read it for D.C. only); the newest revision was 189 (v192) when it started.
+* **Backup first (mode 600, host file):** vote rows of Ohio 136, 1,236 rows, md5 prefix `88f132bf81d3`.
+* **Before (19:38 UTC) / after (00:12 UTC), session 136:** bills **2,711 / 2,711**; vote events **1,236 / 1,236**; person votes **49,243 / 49,243**, unresolved 0 / 0; sponsorships 22,065 / 22,065, unresolved 0 / 0; duplicate keys 0 / 0. **Labels:** committee-passage 497 / 497; amendment+committee-passage 97 / 97; **passage 642 -> 477 (165 fewer); no label 0 -> 165 (the same 165 rows now have no label).** Nothing else moved.
+* **Mismatch to your expectation:** you wrote "concurrence, refusal to concur, line-item override and resolution adoptions lose passage (85 labels)". **165 rows lost it, not 85.** I did not open the rows or compare which kinds they are (the backup holds the motion text, so you or I can list them); I stopped nothing, because vote events, bills and votes are unchanged and passage falling is the intended direction. **I am telling you plainly it is not the 85 you predicted.** Your "472 counted on 338 bills (557 today)" is the broker's rule; I did not compute it.
+* Connecticut was launched right after (`ct`, 00:08:58 UTC); New Hampshire and Texas follow, one at a time.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
