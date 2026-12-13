@@ -424,6 +424,7 @@ async def _run_archive_fargate(
     config: dict | None = None,
     ecs_client=None,
     archive_started_at: datetime | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """OPEN-192 (reopened): run cloud_archiver.py for one jurisdiction as a real Fargate task,
     instead of run-archive.sh locally. Selected by run_single_archive_job()
@@ -485,8 +486,10 @@ async def _run_archive_fargate(
     run_id = f"{jurisdiction}-archive-{uuid.uuid4().hex[:12]}"
 
     start = time.monotonic()
+    # SYNC-264: `limit` (the manual trigger's only) is cloud_archiver's `n=<count>`; None keeps today's command, `[jurisdiction]`.
     started, task_arn, detail = _launch_archive_fargate_task(
-        jurisdiction, run_id, rds_url, fargate_cfg, client
+        jurisdiction, run_id, rds_url, fargate_cfg, client,
+        **({"command": [jurisdiction, f"n={limit}"]} if limit is not None else {}),
     )
     if not started:
         duration = round(time.monotonic() - start, 1)
@@ -1171,7 +1174,7 @@ def _load_archive_config_for_scrape_trigger() -> dict[str, Any]:
 
 
 async def _archive_with_retry(
-    jurisdiction: str, archive_config: dict | None, *, first_attempt: int = 1
+    jurisdiction: str, archive_config: dict | None, *, first_attempt: int = 1, limit: int | None = None
 ) -> tuple[bool | None, int]:
     """`archive_with_retry`'s work, plus the number of attempts made (the manual archive's status record shows it).
     `first_attempt` (SYNC-192, from `resume_inflight_archive_job`): attempts before it already happened in a previous
@@ -1192,7 +1195,8 @@ async def _archive_with_retry(
             await asyncio.sleep(delay)
         _archive_attempt.set(attempt)
         try:
-            result = await run_single_archive_job(j, archive_config)  # Fargate (or local), then LegBot/search/embedding
+            # SYNC-264: `limit` only when a person set it on the manual trigger; every other caller's call is unchanged
+            result = await run_single_archive_job(j, archive_config, **({"limit": limit} if limit is not None else {}))  # Fargate (or local), then LegBot/search/embedding
         except Exception as e:  # noqa: BLE001 -- an exception is a failed attempt, not the end of the retries
             result = {"success": False, "error": str(e)}
         if result.get("success"):
@@ -1227,7 +1231,9 @@ async def archive_with_retry(jurisdiction: str, archive_config: dict | None = No
     return (await _archive_with_retry(jurisdiction, archive_config))[0]
 
 
-async def run_archive_only(jurisdiction: str, archive_config: dict, *, lock_token: str | None = None) -> dict[str, Any]:
+async def run_archive_only(
+    jurisdiction: str, archive_config: dict, *, lock_token: str | None = None, limit: int | None = None
+) -> dict[str, Any]:
     """The manual archive trigger's run (SYNC-153): archive one state under its pipeline lock, with the same retry, and
     write its own status record, `openstates_archive_<state>` (completed / failed / skipped, plus the attempt count),
     never the scrape's. The trigger took the lock before answering and passes its token; without one this takes it."""
@@ -1243,7 +1249,7 @@ async def run_archive_only(jurisdiction: str, archive_config: dict, *, lock_toke
                 status = "skipped"
                 logger.warning("manual_archive_skipped_state_busy", jurisdiction=j)
                 return {"success": False, "jurisdiction": j, "skipped": "busy"}
-            archived, attempts = await _archive_with_retry(j, archive_config)
+            archived, attempts = await _archive_with_retry(j, archive_config, **({"limit": limit} if limit is not None else {}))
             status = "completed" if archived else "failed" if archived is False else "skipped"
             return {"success": archived is not False, "jurisdiction": j, "archived": archived, "attempts": attempts}
     finally:
@@ -1258,6 +1264,7 @@ async def _run_archive_with_hook(
     jurisdiction: str,
     openstates_root: str | None = None,
     config: dict | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Thin wrapper adding the archive-completion LegBot hook (SYNC-65) and the independent
     bill-search refresh (SYNC-87) and knowledge-base embedding (SYNC-83) hooks uniformly over both
@@ -1279,7 +1286,10 @@ async def _run_archive_with_hook(
     """
     archive_started_at = datetime.now(timezone.utc)
     if (config or {}).get("use_fargate", False):
-        result = await _run_archive_fargate(jurisdiction, config=config, archive_started_at=archive_started_at)
+        result = await _run_archive_fargate(
+            jurisdiction, config=config, archive_started_at=archive_started_at,
+            **({"limit": limit} if limit is not None else {}),
+        )
     else:
         result = await _run_archive(jurisdiction, openstates_root or _get_root(config), config=config)
 
@@ -1412,7 +1422,8 @@ async def resume_inflight_archive_job(run_id: str, record: dict[str, Any], *, ec
 async def run_single_archive_job(
     jurisdiction: str,
     config: dict | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """One archive attempt for one jurisdiction (`use_fargate` dispatch, then the archive-completion hooks; see
     _run_archive_with_hook). `archive_with_retry` calls it once per attempt."""
-    return await _run_archive_with_hook(jurisdiction, config=config)
+    return await _run_archive_with_hook(jurisdiction, config=config, **({"limit": limit} if limit is not None else {}))

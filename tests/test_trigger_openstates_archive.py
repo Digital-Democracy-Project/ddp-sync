@@ -133,3 +133,44 @@ def test_the_real_background_run_writes_its_own_status_record_and_releases_the_l
     assert statuses == [("openstates_archive_pa", statuses[0][1])]
     assert statuses[0][1]["status"] == "completed" and statuses[0][1]["attempts"] == 1
     assert "ddp:pipeline_lock:pa" not in redis.data  # released by its owner at the end
+
+
+# ── SYNC-264: an optional `limit`, so a first run can be capped to a few bills ────────────────────────────────────────
+
+
+def _post_with_query(target, query, archive_config):
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[api_key_auth] = lambda: "t"
+    scheduler = SimpleNamespace(_sync_config={"openstates_archive": archive_config, "openstates_scrape": {}})
+    with patch("ddp_sync.scheduler.get_scheduler", return_value=scheduler), \
+            patch("ddp_sync.api.routes.triggers._run_archive_only_in_background", new=AsyncMock()) as bg:
+        return TestClient(app).post(f"/trigger/openstates-archive/{target}{query}"), bg
+
+
+def test_limit_is_passed_to_the_background_run(redis):
+    resp, bg = _post_with_query("pa", "?limit=3", {"enabled": True, "use_fargate": True})
+    assert resp.status_code == 202
+    code, _cfg, _token, limit = bg.await_args.args
+    assert (code, limit) == ("pa", 3)
+
+
+def test_no_limit_calls_the_background_run_exactly_as_before(redis):
+    resp, bg = _post_with_query("pa", "", {"enabled": True, "use_fargate": True})
+    assert resp.status_code == 202
+    assert len(bg.await_args.args) == 3  # (code, config, lock): no fourth argument
+
+
+@pytest.mark.parametrize("bad", ["0", "-2", "abc", "1.5"])
+def test_a_bad_limit_is_422_and_takes_no_lock(bad, redis):
+    resp, bg = _post_with_query("pa", f"?limit={bad}", {"enabled": True, "use_fargate": True})
+    assert resp.status_code == 422
+    bg.assert_not_awaited()
+    assert redis.data == {}
+
+
+def test_a_limit_without_fargate_is_refused_not_ignored(redis):
+    resp, bg = _post_with_query("pa", "?limit=3", {"enabled": True})
+    assert resp.status_code == 422 and "use_fargate" in resp.json()["detail"]
+    bg.assert_not_awaited()
+    assert redis.data == {}
