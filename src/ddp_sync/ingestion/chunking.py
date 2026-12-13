@@ -1,6 +1,8 @@
 """Text chunking service for document processing."""
 
+import asyncio
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
 
@@ -8,6 +10,10 @@ import structlog
 import tiktoken
 
 logger = structlog.get_logger()
+
+# Chunking a very large text is CPU work (SYNC-263): it runs on this small pool of its own, never on the event loop and
+# never on Python's default pool (shared with alerts and every other `to_thread`; see cloud_scrape_trigger, SYNC-187).
+_CHUNKING_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="chunking")
 
 
 @dataclass
@@ -80,6 +86,17 @@ class ChunkingService:
 
         # Fall back to token-based chunking
         return self._chunk_by_tokens(text, metadata)
+
+    async def chunk_text_async(
+        self,
+        text: str,
+        metadata: dict | None = None,
+    ) -> list[Chunk]:
+        """`chunk_text` on the chunking pool, so a huge document cannot freeze the event loop."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            _CHUNKING_POOL, self.chunk_text, text, metadata
+        )
 
     def chunk_html(
         self,
@@ -243,6 +260,7 @@ class ChunkingService:
     ) -> list[Chunk]:
         """Chunk text based on token count."""
         tokens = self.encoding.encode(text)
+        offsets = self._char_offsets(tokens)
         chunks = []
         start = 0
 
@@ -254,9 +272,9 @@ class ChunkingService:
             chunk_tokens = tokens[start:end]
             content = self.encoding.decode(chunk_tokens)
 
-            # Calculate character positions
-            start_char = len(self.encoding.decode(tokens[:start]))
-            end_char = len(self.encoding.decode(tokens[:end]))
+            # Character positions (same values as len(decode(tokens[:n])), read from the one running count)
+            start_char = offsets[start]
+            end_char = offsets[end]
 
             chunks.append(
                 Chunk(
@@ -281,6 +299,22 @@ class ChunkingService:
             start = new_start
 
         return chunks
+
+    def _char_offsets(self, tokens: list[int]) -> list[int]:
+        """`offsets[n]` == `len(self.encoding.decode(tokens[:n]))` for every n, in one linear pass (SYNC-263).
+
+        `decode` of a prefix that ends inside a multi-byte character yields one replacement character for the partial
+        character, so a prefix's length is the number of UTF-8 lead bytes (bytes that are not 10xxxxxx) in its bytes.
+        """
+        offsets = [0] * (len(tokens) + 1)
+        total = 0
+        for i, token_bytes in enumerate(self.encoding.decode_tokens_bytes(tokens)):
+            if token_bytes.isascii():
+                total += len(token_bytes)
+            else:
+                total += sum(1 for b in token_bytes if b & 0xC0 != 0x80)
+            offsets[i + 1] = total
+        return offsets
 
     def _get_overlap_content(self, paragraphs: list[str]) -> str:
         """Get content for overlap from previous chunk."""
