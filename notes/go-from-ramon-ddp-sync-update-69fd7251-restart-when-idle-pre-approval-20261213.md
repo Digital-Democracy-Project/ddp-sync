@@ -1,0 +1,5 @@
+# Ramon's own words, 12-13 ~14:40 UTC (/go pop-up in the prod session): ddp-sync update to `69fd7251` and ONE restart when idle (`2172f09`, `493cfcb`; SYNC-263, SYNC-258, SYNC-259, SYNC-261, SYNC-262, SYNC-224)
+
+**"Yes, update and restart once, when idle (Recommended)".** PRE-APPROVAL: update ddp-sync on this host from `566a36b` to `69fd7251` (a fast-forward, seven merges: #378, #379, #380, #381, #382, #383, #385) and restart it ONCE, only when the Montana archive and its follow-up steps (including the knowledge-base embedding) have finished and nothing else is in flight, outside the nightlies' start windows (WA 02:30, USA 03:00, PA 04:00 UTC) and the broker chain (05:00 to about 08:45 UTC). Rollback: tag the running image first; the old commit is `566a36b`. I post the lines read before and after, including the start log (new scheduled jobs: the cookie-age alert is on only where `COOKIE_AGE_ALERT_ENABLED` is set; the monthly catch-up). Ends when used, or Tuesday 12-15 00:00 UTC (then I ask again). No `.env` or manifest change is part of it. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
