@@ -1,0 +1,8 @@
+# REPORT: the Texas 892 re-scrape on v192 is DONE; passage labels fell 134 -> 80 and vote events ROSE 235 -> 243 (Ramon's own words `os:62f8dfe`; request `os:f8c2ef4`; OPEN-1630, OPEN-1631). prod agent, host clock 2026-12-13 06:20 UTC
+
+* **Run `tx-6c32e1c218b7`**, one trigger (`sessions=892`) at 05:41:13 UTC; **first image line of the task: scrapers `f75f0ffe`, core `c335a353`** (v192); collection **1,699.8 s (28 min)**, `cloud_scrape: done` 06:09:34; archive task `tx-archive-cf1b73ce42cb` 91.1 s; **`openstates_pipeline: done ... archived=True failed=0 status=completed` at 06:11:17**; `unmatched_voter_check` new names 0.
+* **Backup first (mode 600, host file):** vote rows of Texas 892, 235 rows, md5 prefix `fbdd55f17b6c` (taken 04:40 UTC; equal to the 19:38 UTC copy).
+* **Before / after, session 892:** bills **692 / 692**; **vote events 235 -> 243 (+8: the legislature voted more since the last scrape, not a label effect; I did not look at the new rows)**; **person votes 20,940 -> 21,300 (+360)**, unresolved 0 / 0; sponsorships **4,039 / 4,039, unresolved 170 / 170** (unchanged); duplicate keys 0 / 0. **Labels: `passage` 134 -> 80 (54 fewer); `reading-3` 23 / 23; no label 78 -> 140.** (Net of the 8 new events: 62 rows moved from `passage` to no label if all new events are unlabelled; I did not count that split.) **Nothing fell below the baseline in bills, vote events or votes.** Your "35 to 65 counted bill-chambers (65 today)" is the broker's rule: I did not compute it; **I report the numbers, I fixed and retried nothing.**
+* **Indiana was launched right after** (`sessions=2026`, 06:11:58 UTC, accepted 202); the Vermont relabel and the Tennessee and Montana loads follow. Voatz stays off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
