@@ -224,3 +224,50 @@ async def test_nonzero_exit_code_fails_cleanly_and_alerts(monkeypatch):
     assert result["success"] is False
     assert result["error"] == "exit_code_1"
     mock_alert.assert_called_once()
+
+
+# ── SYNC-264: `limit` becomes cloud_archiver's n=<count>; no limit keeps the command ────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_limit_launches_the_archive_task_with_n(monkeypatch):
+    monkeypatch.setattr(oa, "resolve_rds_database_url", lambda: ("postgresql://rds/openstates", ""))
+    ecs = FakeEcsClient(run_task_response=_run_task_ok(), describe_responses=[_stopped(exit_code=0)])
+
+    result = await oa._run_archive_fargate(
+        "in", config={"cloud_path": {"fargate": _FARGATE_CFG}}, ecs_client=ecs, limit=3
+    )
+
+    assert result["success"] is True
+    [call] = ecs.run_task_calls
+    assert call["overrides"]["containerOverrides"][0]["command"] == ["in", "n=3"]
+
+
+@pytest.mark.asyncio
+async def test_limit_travels_from_run_archive_only_to_the_fargate_launch():
+    config = {"enabled": True, "use_fargate": True}
+    with patch.object(oa, "enrolled", return_value=["in"]), \
+            patch.object(oa, "run_single_archive_job", new=AsyncMock(return_value={"success": True})) as run, \
+            patch.object(oa, "_write_flow_status", new=AsyncMock()), \
+            patch("ddp_sync.services.redis_store.state_lock") as lock:
+        lock.return_value.__aenter__ = AsyncMock(return_value=True)
+        lock.return_value.__aexit__ = AsyncMock(return_value=False)
+        await oa.run_archive_only("in", config, limit=3)
+        await oa.run_archive_only("in", config)
+    assert run.await_args_list[0].kwargs == {"limit": 3}
+    assert run.await_args_list[1].kwargs == {}  # the default path passes nothing new
+
+
+@pytest.mark.asyncio
+async def test_limit_travels_the_whole_chain_to_the_launch_command(monkeypatch):
+    """run_single_archive_job -> _run_archive_with_hook -> _run_archive_fargate -> the task's command, nothing mocked between."""
+    monkeypatch.setattr(oa, "resolve_rds_database_url", lambda: ("postgresql://rds/openstates", ""))
+    monkeypatch.setattr(oa, "_run_archive_followups", AsyncMock())
+    config = {"use_fargate": True, "cloud_path": {"fargate": _FARGATE_CFG}}
+    ecs = FakeEcsClient(run_task_response=_run_task_ok(), describe_responses=[_stopped(exit_code=0), _stopped(exit_code=0)])
+    with patch("boto3.client", return_value=ecs):
+        await oa.run_single_archive_job("in", config, limit=3)
+        await oa.run_single_archive_job("in", config)
+    first, second = ecs.run_task_calls
+    assert first["overrides"]["containerOverrides"][0]["command"] == ["in", "n=3"]
+    assert second["overrides"]["containerOverrides"][0]["command"] == ["in"]

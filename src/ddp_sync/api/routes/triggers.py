@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ddp_sync.api.auth import api_key_auth
@@ -1615,12 +1615,14 @@ async def trigger_openstates_scrape(
     )
 
 
-async def _run_archive_only_in_background(target: str, archive_config: dict, lock_token: str) -> None:
+async def _run_archive_only_in_background(
+    target: str, archive_config: dict, lock_token: str, limit: int | None = None
+) -> None:
     """The manual archive trigger's background task: a failed or raising run is logged, never raised into the server."""
     from ddp_sync.pipelines.openstates_archive import run_archive_only
 
     try:
-        await run_archive_only(target, archive_config, lock_token=lock_token)
+        await run_archive_only(target, archive_config, lock_token=lock_token, **({"limit": limit} if limit is not None else {}))
     except Exception:  # a background task has no caller left to raise to
         logger.exception("manual openstates archive for %s raised", target)
 
@@ -1629,9 +1631,14 @@ async def _run_archive_only_in_background(target: str, archive_config: dict, loc
 async def trigger_openstates_archive(
     target: str,
     background_tasks: BackgroundTasks,
+    limit: int | None = Query(None, ge=1),
     token: str = Depends(api_key_auth),
 ):
     """Archive one state now (SYNC-153), with the same retry and alert as the archive after its scrape.
+
+    `limit` (SYNC-264, optional, a positive whole number; 422 otherwise) caps the run at that many bills (cloud_archiver's
+    `n=<count>`): a first run of a new state, a few bills, before a full one. Only for an archive that runs on Fargate
+    (`openstates_archive.use_fargate`); 422 otherwise rather than ignored. Without it the run is exactly what it was.
 
     Accepts any state whose manifest entry has `archive.enabled` (spelled `us` for the US; `usa` is accepted as an
     alias). Takes the state's pipeline lock BEFORE answering: 409 while a run for that state (a scrape pipeline or
@@ -1654,8 +1661,10 @@ async def trigger_openstates_archive(
             status_code=404,
             detail=f"Unknown target '{target}'. Available: {', '.join(sorted(jurisdictions))}",
         )
+    if limit is not None and not config.get("use_fargate", False):
+        raise HTTPException(status_code=422, detail="limit needs the archive to run on Fargate (openstates_archive.use_fargate); it is not applied to a local run")
     lock = await _take_state_lock(code)
-    background_tasks.add_task(_run_archive_only_in_background, code, config, lock)
+    background_tasks.add_task(_run_archive_only_in_background, code, config, lock, *([limit] if limit is not None else []))
     return {"status": "started", "target": code}
 
 
