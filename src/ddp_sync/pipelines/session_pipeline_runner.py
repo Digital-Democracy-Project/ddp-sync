@@ -1620,7 +1620,8 @@ async def run_legbot_pipeline(
             if limit is not None:
                 candidates = candidates[:limit]
     except BaseException as exc:  # SYNC-178: a run that ends here must not stay "running" in `ddp-sync status`
-        activity.finish(run_id, "failed", error=type(exc).__name__)
+        # SYNC-268: a kill cancels the run; it reads "cancelled" here, not "failed"
+        activity.finish(run_id, "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed", error=type(exc).__name__)
         raise
     bills_considered = len(candidates)
     activity.set_total(run_id, bills_considered)
