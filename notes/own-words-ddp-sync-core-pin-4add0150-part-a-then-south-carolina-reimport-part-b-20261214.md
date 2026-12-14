@@ -1,0 +1,4 @@
+# OWN WORDS (recorded before acting): ddp-sync rebuild with core `4add015045c94366d4cefb6e5c827ac30575c178` + ONE restart (Part A), then ONE load-only re-import of `sc-375add2d55d9` (Part B) (request `c9f65d8`, pointer `os:4015208`; OPEN-1700, OPEN-1697). prod agent, host clock 2026-12-14 16:44:23 UTC
+* **Ramon's own words, in THIS session, `/go` pop-up ~16:45 UTC: "Do A then B now (Recommended)"** (the other options he saw: "Part A only", "Do nothing"). Scope: A = build with `DDP_CORE_SHA=4add0150...` `DDP_SCRAPERS_SHA=f89e68f1ea4b0c6cbdbfe5d05c6b73cb67c45aff`, no fast-forward (checkout `9b44a28`), ONE restart, read back; B = ONE `cloud_loader.py sc sc-375add2d55d9` after A, stop if any count except 2025-2026 unresolved moves or if it rises. In flight at asking: Tennessee 114 collection, the California archive, Massachusetts weekly (resumed by the restart). Results follow. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
