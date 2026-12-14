@@ -380,3 +380,22 @@ async def test_a_kill_that_is_still_stopping_is_accepted_and_the_run_ends_cancel
     await task
     assert _saved(redis, "legbot-session-a")["status"] == "cancelled"
     assert cli.describe_kill_answer("legbot-session-a", answer).startswith("Run legbot-session-a is being cancelled")
+
+
+@pytest.mark.asyncio
+async def test_the_archive_hooks_poller_stops_waiting_on_a_cancelled_run(monkeypatch):
+    """SYNC-268: EC2's poller must treat a killed run as final; before this it kept polling until its 6 h limit and then raised the
+    false "did not complete" alert."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ddp_sync.pipelines import openstates_archive as oa
+
+    class Client:
+        async def get(self, url, headers=None, timeout=None):
+            return SimpleNamespace(status_code=200, raise_for_status=lambda: None,
+                                   json=lambda: {"run_id": "r", "status": "cancelled", "updated_at": "now"})
+
+    monkeypatch.setattr(oa.asyncio, "sleep", AsyncMock())
+    record = await oa._wait_for_mac_run(Client(), "http://mac/x", {}, "r")
+    assert record["status"] == "cancelled"
