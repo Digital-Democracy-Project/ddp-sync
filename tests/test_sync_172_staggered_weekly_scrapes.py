@@ -121,6 +121,7 @@ def test_dynamic_cadence_lifts_a_non_sunday_state_to_nightly_and_back_to_its_own
 def test_south_carolina_runs_friday_noon_clear_of_the_long_runs_and_the_people_jobs():
     """SYNC-266: SC's ~7.3 h run (both sessions walk until 2027-01-12) must not share a day with MA (10-16 h), start on the
     Sunday 02:00 pile-up, start inside a nightly state's run (pa ~04:00-11:00), or meet the Sunday 10:00 people refresh."""
+    assert "sessions" not in TIMING["sc"]  # raw entry: both sessions walk, the scraper's own active flag shrinks the run
     sc = scrape.state_timing(REAL, "sc")
     assert (sc["floor"], sc["day"], sc["hour"], sc["minute"], sc["sessions"]) == ("weekly", "friday", 12, 0, [])
     weekly = {j: scrape.state_timing(REAL, j) for j in TIMING if scrape.state_timing(REAL, j)["floor"] == "weekly"}
