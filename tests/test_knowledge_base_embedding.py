@@ -1935,3 +1935,178 @@ async def test_a_malformed_totals_dict_cannot_raise_into_the_hook_and_the_thresh
     assert _backlog_alert_text("fl", ledger(15, 10, 0), 5) is None  # exactly the threshold: no alert
     assert _backlog_alert_text("fl", ledger(16, 10, 0), 5) is not None
     assert _backlog_alert_text("fl", ledger(14, 10, 2), 5) is not None  # 4 over the cap + 2 failed = 6
+
+
+# --- SYNC-267: embed only the allowed sessions of a state (manifest enrollment.embedding_sessions) -----------
+
+OCD_2027 = "0b1c2d3e-0000-0000-0000-0000000027a1"
+OCD_2025A = "0b1c2d3e-0000-0000-0000-0000000025a1"
+OCD_2025B = "0b1c2d3e-0000-0000-0000-0000000025a2"
+_BILL_SESSION = {OCD_2027: "2027", OCD_2025A: "2025", OCD_2025B: "2025"}
+
+
+def _multi_session_bills():
+    return [_ledger_bill(OCD_2027, (11, TEXT_A, U1)), _ledger_bill(OCD_2025A, (21, TEXT_B, U1)),
+            _ledger_bill(OCD_2025B, (31, TEXT_A, U1), (32, TEXT_B, U1))]
+
+
+async def _run_scoped(redis, embedder, *, sessions, cap=100, ledger_cap=True, session_listing="derive", touched=None,
+                      reconcile_cap=0, delete_orphans=False):
+    """One run over the three-bill, two-session fixture. `session_listing` stands in for api-v3's per-session bill list
+    (default: derived from `_BILL_SESSION`); `touched` is what the watermark path's touched list returns."""
+    bills = _multi_session_bills()
+    by_id = {b["id"].removeprefix("ocd-bill/"): b for b in bills}
+
+    async def listing(jurisdiction, *, since, api_base, api_key="", session=None):
+        if session_listing != "derive":
+            return session_listing
+        return [i for i in by_id if session is None or _BILL_SESSION[i] == session], True
+
+    async def touched_listing(jurisdiction, *, since, api_base, api_key="", session=None):
+        if touched is not None and session is None:
+            return list(touched), True
+        return await listing(jurisdiction, since=since, api_base=api_base, api_key=api_key, session=session)
+
+    touched_mock = AsyncMock(side_effect=touched_listing)
+    fetch = AsyncMock(side_effect=lambda i, **kw: by_id.get(i))
+    c = "ddp_sync.pipelines.knowledge_base_embedding"
+    kwargs = {"allowed_sessions": sessions} if sessions != "unset" else {}
+    with patch(f"{c}.local_openstates_client.list_embedding_ledger", AsyncMock(return_value=(_ledger_of(bills), True))), \
+         patch(f"{c}.local_openstates_client.list_touched_bill_ids", touched_mock), \
+         patch(f"{c}.local_openstates_client.fetch_bill_for_embedding", fetch), \
+         patch(f"{c}.delete_surplus_chunks", AsyncMock()) as deleted, \
+         patch(f"{c}.get_redis_store", return_value=redis):
+        totals = await kb.embed_archived_bills(
+            "mt", _STARTED, settings=_settings(), api_base="http://api", embedder=embedder,
+            ledger_max_bills=cap if ledger_cap else 0, reconcile_max_bills=reconcile_cap,
+            delete_orphans=delete_orphans, **kwargs,
+        )
+    return totals, fetch, deleted
+
+
+def _fetched(fetch):
+    return sorted(c.args[0] for c in fetch.await_args_list)
+
+
+async def test_sync267_without_a_scope_every_session_is_embedded_as_before():
+    emb, redis, pipe = _embedder()
+    totals, fetch, _ = await _run_scoped(redis, emb, sessions="unset")
+    assert _fetched(fetch) == sorted([OCD_2027, OCD_2025A, OCD_2025B])
+    assert len(pipe.calls) == 4                              # one document per stored version, of all three bills
+    # the exact calls origin/main makes for this fixture (recorded there and compared byte for byte, see the PR)
+    assert sorted((c[0], c[1]) for c in pipe.calls) == sorted([
+        (f"bill-text:{OCD_2027}:11", TEXT_A), (f"bill-text:{OCD_2025A}:21", TEXT_B),
+        (f"bill-text:{OCD_2025B}:31", TEXT_A), (f"bill-text:{OCD_2025B}:32", TEXT_B)])
+    assert sorted(redis.versions) == sorted([OCD_2027, OCD_2025A, OCD_2025B])
+    assert (totals["bills"], totals["documents"], totals["complete"], totals["mode"]) == (3, 4, True, "ledger")
+
+
+async def test_sync267_scope_none_is_the_same_as_no_scope():
+    emb1, redis1, pipe1 = _embedder()
+    emb2, redis2, pipe2 = _embedder()
+    await _run_scoped(redis1, emb1, sessions="unset")
+    await _run_scoped(redis2, emb2, sessions=None)
+    assert sorted((c[0], c[1]) for c in pipe1.calls) == sorted((c[0], c[1]) for c in pipe2.calls)
+    assert sorted(redis1.versions) == sorted(redis2.versions)
+
+
+async def test_sync267_a_scope_embeds_only_the_bills_of_the_allowed_session_and_deletes_nothing():
+    emb, redis, pipe = _embedder()
+    old = {"schema": kb.CACHE_SCHEMA, "documents": {"21": {"text_hash": "h", "source_updated_at": U1}}}
+    redis.versions[OCD_2025A] = dict(old)
+    totals, fetch, deleted = await _run_scoped(redis, emb, sessions=["2027"])
+    assert _fetched(fetch) == [OCD_2027]
+    assert len(pipe.calls) == 1 and pipe.calls[0][1] == TEXT_A
+    assert OCD_2025B not in redis.versions                   # never read, never recorded
+    assert redis.versions[OCD_2025A] == old                  # an older session's record is left exactly as it was
+    assert all(OCD_2027 in str(c.args[1]) for c in deleted.await_args_list)  # only ever for the bill it embedded
+    assert totals["ledger"]["listed"] == 1 and totals["sessions"] == ["2027"] and totals["complete"] is True
+
+
+async def test_sync267_two_allowed_sessions_embed_both():
+    emb, redis, _ = _embedder()
+    _, fetch, _ = await _run_scoped(redis, emb, sessions=["2027", "2025"])
+    assert _fetched(fetch) == sorted([OCD_2027, OCD_2025A, OCD_2025B])
+
+
+async def test_sync267_an_unknown_session_embeds_nothing_and_says_so():
+    emb, redis, pipe = _embedder()
+    with capture_logs() as logs:
+        _, fetch, _ = await _run_scoped(redis, emb, sessions=["2099"])
+    assert fetch.await_count == 0 and pipe.calls == [] and redis.versions == {}
+    assert any(e["event"] == "knowledge_base_session_scope_empty" and e["log_level"] == "warning" for e in logs)
+    assert any(e["event"] == "knowledge_base_session_scope_session_has_no_bills" for e in logs)
+
+
+async def test_sync267_if_the_allowed_sessions_cannot_be_listed_in_full_nothing_is_embedded():
+    for bad in (None, (["x"], False)):
+        emb, redis, pipe = _embedder()
+        with capture_logs() as logs:
+            _, fetch, _ = await _run_scoped(redis, emb, sessions=["2027"], session_listing=bad)
+        assert fetch.await_count == 0 and pipe.calls == []
+        assert any(e["event"] == "knowledge_base_session_scope_unreadable" for e in logs)
+
+
+async def test_sync267_the_bill_cap_still_applies_inside_the_scope():
+    emb, redis, _ = _embedder()
+    totals, fetch, _ = await _run_scoped(redis, emb, sessions=["2025"], cap=1)
+    assert fetch.await_count == 1 and _fetched(fetch)[0] in (OCD_2025A, OCD_2025B)
+    assert totals["ledger"]["bills_to_check"] == 2 and totals["ledger"]["selected"] == 1 and totals["complete"] is False
+
+
+async def test_sync267_the_watermark_path_and_the_reconcile_pass_keep_to_the_scope_too():
+    emb, redis, _ = _embedder()
+    everything = [OCD_2027, OCD_2025A, OCD_2025B]
+    _, fetch, _ = await _run_scoped(redis, emb, sessions=["2027"], ledger_cap=False, touched=everything,
+                                    reconcile_cap=10)
+    assert _fetched(fetch) == [OCD_2027]
+    emb, redis, _ = _embedder()
+    _, fetch, _ = await _run_scoped(redis, emb, sessions="unset", ledger_cap=False, touched=everything, reconcile_cap=10)
+    assert _fetched(fetch) == sorted(everything)
+
+
+async def test_sync267_the_dry_run_plans_only_the_scoped_bills():
+    for sessions, expected in ((None, 3), (["2027"], 1)):
+        _, redis, _ = _embedder()
+        bills = _multi_session_bills()
+        by_id = {b["id"].removeprefix("ocd-bill/"): b for b in bills}
+
+        async def listing(jurisdiction, *, since, api_base, api_key="", session=None, by_id=by_id):
+            return [i for i in by_id if session is None or _BILL_SESSION[i] == session], True
+
+        c = "ddp_sync.pipelines.knowledge_base_embedding"
+        with patch(f"{c}.local_openstates_client.list_embedding_ledger", AsyncMock(return_value=(_ledger_of(bills), True))), \
+             patch(f"{c}.local_openstates_client.list_touched_bill_ids", AsyncMock(side_effect=listing)), \
+             patch(f"{c}.local_openstates_client.fetch_bill_for_embedding",
+                   AsyncMock(side_effect=lambda i, by_id=by_id, **kw: by_id.get(i))), \
+             patch(f"{c}.get_redis_store", return_value=redis):
+            plan = await kb.plan_reconcile("mt", api_base="http://api", use_ledger=True, allowed_sessions=sessions)
+        assert plan["listed"] == expected, plan
+
+
+def test_sync267_session_scope_reads_the_manifest_and_a_typo_means_embed_nothing(tmp_path, monkeypatch):
+    from tests import sync157_manifest as m
+
+    root = m.use(tmp_path, monkeypatch)
+    assert kb.session_scope("az", root) is None                              # no key: today's behaviour
+    for value, want in ((["2027"], ["2027"]), ([" 2027 ", "2025"], ["2027", "2025"]), (None, None),
+                        ("2027", []), ([], []), ([2027], []), (["2027", ""], [])):
+        root = m.use(tmp_path, monkeypatch, **{"az.enrollment.embedding_sessions": value})
+        with capture_logs() as logs:
+            assert kb.session_scope("az", root) == want, value
+        if want == []:
+            assert any(e["event"] == "knowledge_base_session_scope_invalid" for e in logs), value
+
+
+async def test_sync267_the_hook_passes_the_scope_only_for_the_state_that_has_one(tmp_path, monkeypatch):
+    sync157_manifest.use(tmp_path, monkeypatch, **{"az.enrollment.embedding_sessions": ["2027"]})
+    cfg = {"knowledge_base_embedding": {"enabled": True}}
+    settings = SyncSettings(knowledge_base_index_name="ddp-knowledge-base", cams_api_token="t",
+                            local_openstates_api_base="http://local", local_openstates_api_key="lk")
+    seen = {}
+    for code in ("az", "fl"):
+        with patch("ddp_sync.pipelines.openstates_archive.get_settings", return_value=settings), \
+             patch("ddp_sync.pipelines.knowledge_base_embedding.embed_archived_bills", new=AsyncMock(return_value={"complete": True})) as run:
+            await _maybe_embed_knowledge_base(code, _STARTED, cfg)
+        seen[code] = run.await_args.kwargs["allowed_sessions"]
+    assert seen == {"az": ["2027"], "fl": None}

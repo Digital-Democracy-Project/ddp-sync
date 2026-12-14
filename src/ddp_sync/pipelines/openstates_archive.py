@@ -1095,6 +1095,7 @@ async def _maybe_embed_knowledge_base(
     from ddp_sync.pipelines.knowledge_base_embedding import (
         embed_archived_bills,
         read_target,
+        session_scope,
     )
 
     api_base, api_key = read_target(settings, mac_capable=_mac_capable())
@@ -1111,6 +1112,7 @@ async def _maybe_embed_knowledge_base(
         reconcile_max_bills=_reconcile_max_bills(config),
         delete_orphans=_delete_orphans(config),
         ledger_max_bills=_ledger_max_bills(config),
+        allowed_sessions=session_scope(jurisdiction, _scrape_root(config)),  # SYNC-267: None = every session
     )
     try:  # an alert is best-effort: building it must never turn a finished embedding run into a hook failure
         text = _backlog_alert_text(jurisdiction, totals, _alert_backlog_over(config))
