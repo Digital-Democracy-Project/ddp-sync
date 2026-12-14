@@ -697,7 +697,7 @@ openstates_scrape:
     # (OPEN-22 escalation) is not mixed with a day change.
     mi: {floor: weekly, day: sunday, start_utc: "02:00"}
     ar: {floor: weekly, day: tuesday, start_utc: "12:00"}   # SYNC-231 (HELD: add only after ar's first manual scrape has loaded and Ramon says go; the day is a proposal)
-    nh: {floor: weekly, day: friday, start_utc: "12:00"}   # SYNC-250 (HELD: add only after nh's first manual scrape has loaded and Ramon says go; the day is a proposal)
+    nh: {floor: weekly, day: wednesday, start_utc: "12:00"}   # SYNC-250 (HELD: add only after nh's first manual scrape has loaded and Ramon says go; day chosen by Ramon 2026-12-15)
     wi: {floor: weekly, day: thursday, start_utc: "12:00"}   # SYNC-252: Wisconsin weekly check Thursday 12:00 UTC (Ramon, 2026-12-10)
     tn: {floor: weekly, day: wednesday, start_utc: "12:00"}   # SYNC-249 (HELD: add only after tn's first manual scrape has loaded and Ramon says go; the day is a proposal)
     # SYNC-266 (Ramon, /ask-me 2026-12-14: "Add a lighter-day entry"): South Carolina had no entry, so it ran on the Sunday 02:00 default beside
