@@ -935,10 +935,22 @@ async def test_the_background_runs_heartbeat_sends_the_alert():
 # --- `ddp-sync status`, the route and the command ---------------------------------------------------------------------
 
 
-def test_status_says_nothing_about_a_pause_when_nothing_is_paused():
+def test_status_says_not_paused_when_nothing_is_paused():
+    """SYNC-269: an explicit line, and no pause detail or "Safe to rebuild" claim."""
     text = status_report.format_text({"running": [], "locks": [], "recent": [], "scheduled": {"status": "running", "jobs": []},
                                       "pause": {"state": "running"}})
+    assert text.splitlines()[0] == "LegBot runs: not paused"
     assert "PAUS" not in text and "Safe to rebuild" not in text
+
+
+def test_status_pause_line_survives_a_record_with_missing_fields():
+    """SYNC-269: a pause whose record lacks who / when / why prints "unknown" and "?", never "None"."""
+    base = {"running": [], "locks": [], "recent": [], "scheduled": {"status": "running", "jobs": []}}
+    text = status_report.format_text({**base, "pause": {"state": "paused", "held": 0, "waiting": 0}})
+    assert "LegBot runs: PAUSED since ? (?) by unknown" in text and "None" not in text
+    text = status_report.format_text({**base, "pause": {"state": "paused", "held": 0, "waiting": 0, "paused_by": "unknown",
+                                                         "paused_at": "2026-12-14T21:03:00+00:00"}})
+    assert "since 12-14 21:03 UTC" in text and "reason" not in text
 
 
 def test_status_shows_pausing_as_not_yet_safe_and_paused_as_safe_with_who_and_why():
@@ -960,6 +972,31 @@ async def test_collect_carries_the_pause(monkeypatch):
     await run_pause.pause("ramon", "rebuild")
     data = await status_report.collect()
     assert data["pause"]["state"] == "paused" and data["pause"]["paused_by"] == "ramon"
+
+
+@pytest.mark.asyncio
+async def test_status_data_and_text_for_running_then_pausing_and_reading_never_changes_it(monkeypatch):
+    """SYNC-269: `status --json` carries the pause for every state, the text says it, and reading changes nothing."""
+    monkeypatch.setattr(status_report, "_client", lambda: None)
+    data = await status_report.collect()
+    assert data["pause"] == {"state": "running"} and status_report.format_text(data).startswith("LegBot runs: not paused")
+    assert run_pause.is_paused() is False  # reading did not pause
+    line = LegBotLine(1)
+    bills = _Bills(line)
+    first = bills.queue("run", "A")  # holds the only place
+    await _settle()
+    await run_pause.pause("ramon", "rebuild api-v3")
+    second = bills.queue("run", "B")  # queued behind the pause
+    await _settle()
+    data = await status_report.collect()
+    assert data["pause"]["state"] == "pausing" and data["pause"]["held"] == 1 and data["pause"]["waiting"] == 1
+    before = dict(run_pause._state)
+    text = status_report.format_text(data)
+    assert "LegBot runs: PAUSING since" in text and "by ramon, reason: rebuild api-v3" in text and "1 waiting" in text
+    assert run_pause._state == before and run_pause.is_paused() is True  # reading did not change it
+    await run_pause.resume()
+    await _settle()
+    await bills.finish_all([first, second])
 
 
 def _client_app(monkeypatch):

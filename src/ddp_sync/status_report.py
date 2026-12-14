@@ -248,12 +248,13 @@ def _clock(iso: str | None) -> str:
 
 
 def _pause_lines(pause: dict[str, Any], now: datetime) -> list[str]:
-    """SYNC-212: the pause, first in the text when one is on; nothing when LegBot runs are running as usual. "Safe to rebuild
+    """SYNC-212: the pause, first in the text: PAUSING/PAUSED with who, when (UTC) and why, or (SYNC-269) "not paused". "Safe to rebuild
     api-v3 or the broker" is yes only when paused with nothing held; it is about ddp-sync's LegBot runs only (scheduled jobs,
     scrapes, the post-archive embedding hook and a staff single-bill run are not held by a pause)."""
     if pause.get("state") not in ("pausing", "paused"):
-        return []
-    who = f"by {pause.get('paused_by')}" + (f", reason: {pause['reason']}" if pause.get("reason") else "")
+        return ["LegBot runs: not paused", ""]  # SYNC-269: said out loud, so "off" is not read from a missing line
+    # A restored record can lack a field (an unreadable one restores as "unknown"): say so instead of printing "None".
+    who = f"by {pause.get('paused_by') or 'unknown'}" + (f", reason: {pause['reason']}" if pause.get("reason") else "")
     since = f"since {_clock(pause.get('paused_at'))} ({_age(pause.get('paused_at'), now)}) {who}"
     if pause["state"] == "pausing":
         lines = [f"LegBot runs: PAUSING {since}: {pause.get('held', 0)} bill(s) still running, "
