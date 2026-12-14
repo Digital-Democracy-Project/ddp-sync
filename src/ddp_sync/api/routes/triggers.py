@@ -1944,7 +1944,7 @@ async def trigger_knowledge_base_reconcile_plan(
     import uuid
 
     from ddp_sync.config import get_settings, knowledge_base_settings
-    from ddp_sync.pipelines.knowledge_base_embedding import plan_reconcile, read_target
+    from ddp_sync.pipelines.knowledge_base_embedding import plan_reconcile, read_target, session_scope
     from ddp_sync.pipelines.openstates_archive import _delete_orphans, _mac_capable
     from ddp_sync.scheduler import get_scheduler
 
@@ -1975,7 +1975,8 @@ async def trigger_knowledge_base_reconcile_plan(
 
     run_id = f"{jurisdiction}-kb-reconcile-plan-{uuid.uuid4().hex[:12]}"
     background_tasks.add_task(plan_reconcile, jurisdiction.lower(), api_base=api_base, api_key=api_key, run_id=run_id,
-                              use_ledger=ledger, delete_orphans=_delete_orphans(config))
+                              use_ledger=ledger, delete_orphans=_delete_orphans(config),
+                              allowed_sessions=session_scope(jurisdiction.lower(), _get_root(config)))
     return {"status": "started", "run_id": run_id, "jurisdiction": jurisdiction, "dry_run": True, "ledger": ledger}
 
 

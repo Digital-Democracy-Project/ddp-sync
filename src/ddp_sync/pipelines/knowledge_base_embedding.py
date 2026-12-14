@@ -47,6 +47,7 @@ from ddp_sync.ingestion.metadata import DocumentMetadata
 from ddp_sync.ingestion.pipeline import IngestionPipeline
 from ddp_sync.pipelines.bill_version import delete_surplus_chunks
 from ddp_sync.services import local_openstates_client
+from ddp_sync.services.jurisdiction_enrollment import manifest_value
 from ddp_sync.services.redis_store import get_redis_store
 
 logger = structlog.get_logger()
@@ -481,9 +482,45 @@ def _embeddable_size(bill: dict) -> tuple[int, int]:
     return documents, characters
 
 
+def session_scope(jurisdiction: str, root: str) -> list[str] | None:
+    """SYNC-267: the sessions the manifest's optional `enrollment.embedding_sessions` limits this state's embedding
+    to, or None when the state has none (the default: every stored session, exactly as before). A value that is
+    not a non-empty list of session identifiers is a typo, and a typo must not spend money: it comes back as `[]`
+    (embed nothing) with a warning, never as None."""
+    value = manifest_value(jurisdiction, ("enrollment", "embedding_sessions"), root, optional=True)
+    if value is None:
+        return None
+    if isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value):
+        return [v.strip() for v in value]
+    logger.warning("knowledge_base_session_scope_invalid", jurisdiction=jurisdiction, value=repr(value)[:80])
+    return []
+
+
+async def bills_in_sessions(jurisdiction: str, sessions: list[str], *, api_base: str, api_key: str = "") -> set[str] | None:
+    """SYNC-267: the bare ids of every bill with an archived document in `sessions` (api-v3's own `session` filter,
+    the listing the staged backfill uses), or None when any session could not be read in full: the caller then
+    embeds nothing rather than guess. An unknown session lists no bills, and embedding nothing for it is logged."""
+    allowed: set[str] = set()
+    for session in sessions:
+        listed = await local_openstates_client.list_touched_bill_ids(
+            jurisdiction, since=_EPOCH, api_base=api_base, api_key=api_key, session=session
+        )
+        if listed is None or not listed[1]:
+            logger.warning("knowledge_base_session_scope_unreadable", jurisdiction=jurisdiction, session=session)
+            return None
+        if not listed[0]:
+            logger.warning("knowledge_base_session_scope_session_has_no_bills", jurisdiction=jurisdiction,
+                           session=session)
+        allowed.update(listed[0])
+    if not allowed:
+        logger.warning("knowledge_base_session_scope_empty", jurisdiction=jurisdiction, sessions=sessions)
+    return allowed
+
+
 async def plan_reconcile(
     jurisdiction: str, *, api_base: str, api_key: str = "", sample_size: int = RECONCILE_PLAN_SAMPLE,
     run_id: str | None = None, use_ledger: bool = False, delete_orphans: bool = False,
+    allowed_sessions: list[str] | None = None,
 ) -> dict:
     """SYNC-95's dry run: what a reconcile pass would find for `jurisdiction`, before any money is
     spent. Writes nothing (not even the persistence repair) and calls no embedding API; it costs the
@@ -508,12 +545,18 @@ async def plan_reconcile(
     if run_id:
         plan["run_id"] = run_id  # the one the trigger returned, so the result line can be found
     redis = get_redis_store()
+    allowed = None
+    if allowed_sessions is not None:  # SYNC-267: plan what the real pass would do, not the whole state
+        allowed = await bills_in_sessions(jurisdiction, allowed_sessions, api_base=api_base, api_key=api_key)
+        plan["sessions"] = allowed_sessions
     if not redis.is_available:
         plan.update(status="error", error="redis_unavailable")
+    elif allowed_sessions is not None and allowed is None:
+        plan.update(status="error", error="session_scope_unreadable")
     else:
         if use_ledger:
             work = await _ledger_work(jurisdiction, redis, api_base=api_base, api_key=api_key,
-                                      delete_orphans=delete_orphans, persist_expiring=False)
+                                      delete_orphans=delete_orphans, persist_expiring=False, allowed=allowed)
             if work is None:
                 plan.update(status="error", error="ledger_unavailable")
                 listed = None
@@ -529,6 +572,8 @@ async def plan_reconcile(
             )
             if listed is None:
                 plan.update(status="error", error="listing_failed")
+            elif allowed is not None:
+                listed = ([i for i in listed[0] if i in allowed], listed[1])
         if listed is not None:
             ids, complete = listed
             missing = list(ids) if use_ledger else await redis.find_unrecorded_bill_versions(ids, persist_expiring=False)
@@ -595,6 +640,7 @@ async def _reconcile_unembedded(
     max_bills: int,
     api_base: str,
     api_key: str,
+    allowed: set[str] | None = None,
 ) -> dict[str, int]:
     """SYNC-95: embed bills the version cache has no record of, the way the LegBot pipeline checks
     which bills are already covered and dispatches only what is missing. A bill nobody changed
@@ -615,7 +661,7 @@ async def _reconcile_unembedded(
     if listed is None:
         logger.warning("knowledge_base_reconcile_skipped", jurisdiction=jurisdiction, reason="bills could not be listed")
         return result
-    candidates = [i for i in listed[0] if i not in touched]
+    candidates = [i for i in listed[0] if i not in touched and (allowed is None or i in allowed)]
     missing = await redis.find_unrecorded_bill_versions(candidates)
     if missing is None:  # Redis could not answer: an outage must not look like "nothing is embedded"
         logger.warning("knowledge_base_reconcile_skipped", jurisdiction=jurisdiction, reason="version records unreadable")
@@ -674,13 +720,15 @@ def ledger_findings(ledger: dict[str, dict[str, str | None]], records: dict[str,
 
 
 async def _ledger_work(jurisdiction: str, redis, *, api_base: str, api_key: str, delete_orphans: bool,
-                       persist_expiring: bool = True) -> tuple[dict[str, dict[str, int]], bool, int] | None:
+                       persist_expiring: bool = True, allowed: set[str] | None = None) -> tuple[dict[str, dict[str, int]], bool, int] | None:
     """`(findings, ledger_complete, ledger_bills)`, or None when the ledger or the records could not be read
     (api-v3 without the endpoint, an outage): the caller must not treat that as "nothing to do"."""
     listed = await local_openstates_client.list_embedding_ledger(jurisdiction, api_base=api_base, api_key=api_key)
     if listed is None:
         return None
     ledger, complete = listed
+    if allowed is not None:  # SYNC-267: only the bills of the allowed sessions; the rest are neither embedded nor touched
+        ledger = {i: docs for i, docs in ledger.items() if i in allowed}
     ids = list(ledger)
     if await redis.find_unrecorded_bill_versions(ids, persist_expiring=persist_expiring) is None:  # keeps records from aging out
         return None
@@ -692,7 +740,7 @@ async def _ledger_work(jurisdiction: str, redis, *, api_base: str, api_key: str,
 
 async def _reconcile_from_ledger(
     jurisdiction: str, redis, embedder: KnowledgeBaseEmbedder, totals: dict, *, max_bills: int,
-    delete_orphans: bool, api_base: str, api_key: str,
+    delete_orphans: bool, api_base: str, api_key: str, allowed: set[str] | None = None,
 ) -> dict | None:
     """SYNC-95: one loop over what api-v3 says should be embedded versus what this path recorded, in place
     of the watermark's touched list and the unrecorded-bill pass: it finds a document that is missing, one
@@ -702,7 +750,8 @@ async def _reconcile_from_ledger(
     are attempted per run, a random slice when more disagree, so a bill that fails every time cannot
     hold a slot forever; a fixed bill drops out and later runs reach the rest. Returns None when the ledger
     could not be read (the caller falls back to the touched pass); a bill that fails is counted, not raised."""
-    work = await _ledger_work(jurisdiction, redis, api_base=api_base, api_key=api_key, delete_orphans=delete_orphans)
+    work = await _ledger_work(jurisdiction, redis, api_base=api_base, api_key=api_key, delete_orphans=delete_orphans,
+                              allowed=allowed)
     if work is None:
         logger.warning("knowledge_base_ledger_unavailable", jurisdiction=jurisdiction)
         return None
@@ -747,6 +796,7 @@ async def embed_archived_bills(
     reconcile_max_bills: int = 0,
     delete_orphans: bool = False,
     ledger_max_bills: int = 0,
+    allowed_sessions: list[str] | None = None,
 ) -> dict:
     """Embed every bill whose archived documents changed since the last run that left nothing
     undone (or `archive_started_at` when there is none). Never raises for a per-bill problem.
@@ -768,7 +818,12 @@ async def embed_archived_bills(
     `ledger_max_bills` > 0 (SYNC-95, `knowledge_base_embedding.ledger.max_bills_per_run`) replaces all of the
     above with one reconcile against api-v3's ledger (`_reconcile_from_ledger`): no watermark is read or
     written, and `reconcile_max_bills` is not used. It falls back to the watermark path when the ledger
-    cannot be read."""
+    cannot be read.
+
+    `allowed_sessions` (SYNC-267, the manifest's `enrollment.embedding_sessions` via `session_scope`) limits every
+    pass here (ledger, touched, reconcile) to the bills of those sessions. None (the default) is every session,
+    exactly as before. Bills of other sessions are neither embedded nor deleted. If the allowed sessions cannot be
+    listed in full, nothing is embedded this run."""
     redis = get_redis_store()
     totals: dict[str, Any] = {
         "jurisdiction": jurisdiction, "bills": 0, "documents": 0, "diffs": 0, "orphans": 0,
@@ -782,11 +837,20 @@ async def embed_archived_bills(
                        undone=["Redis unavailable; nothing embedded this run"])
         return totals
 
+    allowed: set[str] | None = None
+    if allowed_sessions is not None:
+        totals["sessions"] = allowed_sessions
+        allowed = await bills_in_sessions(jurisdiction, allowed_sessions, api_base=api_base, api_key=api_key)
+        if allowed is None:
+            logger.warning("knowledge_base_embedding_work_left_undone", jurisdiction=jurisdiction,
+                           undone=["the allowed sessions' bills could not be listed; nothing embedded this run"])
+            return totals
+
     if ledger_max_bills > 0:
         embedder = embedder or KnowledgeBaseEmbedder(settings)
         outcome = await _reconcile_from_ledger(
             jurisdiction, redis, embedder, totals, max_bills=ledger_max_bills, delete_orphans=delete_orphans,
-            api_base=api_base, api_key=api_key,
+            api_base=api_base, api_key=api_key, allowed=allowed,
         )
         if outcome is not None:
             totals["ledger"] = outcome
@@ -819,6 +883,8 @@ async def embed_archived_bills(
                        undone=["could not list touched bills from api-v3"])
         return totals
     bill_ids, complete = listed
+    if allowed is not None:
+        bill_ids = [i for i in bill_ids if i in allowed]
 
     embedder = embedder or KnowledgeBaseEmbedder(settings)
     for ocd_bill_id in bill_ids:
@@ -846,7 +912,7 @@ async def embed_archived_bills(
     if reconcile_max_bills > 0:
         totals["reconcile"] = await _reconcile_unembedded(
             jurisdiction, redis, embedder, totals, touched=set(bill_ids), max_bills=reconcile_max_bills,
-            api_base=api_base, api_key=api_key,
+            api_base=api_base, api_key=api_key, allowed=allowed,
         )
     log = logger.info if totals["complete"] else logger.warning
     log("knowledge_base_embedding_run", since=since.isoformat(), **totals)
