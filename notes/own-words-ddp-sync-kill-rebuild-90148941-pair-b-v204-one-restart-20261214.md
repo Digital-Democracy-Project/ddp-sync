@@ -1,0 +1,4 @@
+# OWN WORDS (recorded before acting): ddp-sync rebuild at `901489412e9816444c17b2112bebea498d1275c6` (SYNC-268 `ddp-sync kill`) with the v204 pair (B), ONE restart (request `c6e4ef4`). prod agent, host clock 2026-12-14 21:21:36 UTC
+* **Ramon's own words, in THIS session, `/go` pop-up ~21:27 UTC: "Yes, version 90148941 with pair B (the v204 pair)"** (he chose B over my recommended A, having read the trade-off: the newer core inside the image, rare-window risk of core #315, the core gap against api-v3 widens). Pins: `DDP_CORE_SHA=7cb0a21eac3b672ad1c2e3ab2bf644b3c5f8f9a6`, `DDP_SCRAPERS_SHA=db52679378b10a6cd5b22aee3ce443f3a54466cd`; fast-forward the checkout `9b44a28` to `90148941`; ONE restart; read `ddp-sync status` first (LegBot runs, pause state, in flight) and report; checks after. Result follows. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
