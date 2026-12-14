@@ -156,7 +156,7 @@ async def test_with_nothing_running_it_says_so_and_lists_the_next_jobs_first(red
     data = await status_report.collect()
     text = status_report.format_text(data)
     assert data["restart"]["safe"] is True
-    assert text.startswith("Safe to restart: yes")  # "as of this moment"
+    assert text.startswith("LegBot runs: not paused\n\nSafe to restart: yes")  # "as of this moment"
     assert "Running now:\n  nothing" in text
     assert "Locks held:\n  none" in text
     scheduled = text.split("Scheduled next:\n", 1)[1]
@@ -221,7 +221,7 @@ def test_the_route_needs_the_api_key_and_answers_text_or_json(monkeypatch):
     assert client.get("/ddp-sync/v1/status", headers={"Authorization": "Bearer wrong"}).status_code == 401
     ok = client.get("/ddp-sync/v1/status?format=text", headers={"Authorization": "Bearer right-key"})
     assert ok.status_code == 200 and ok.headers["content-type"].startswith("text/plain")
-    assert ok.text.startswith("Safe to restart: yes")
+    assert ok.text.startswith("LegBot runs: not paused\n\nSafe to restart: yes")
     as_json = client.get("/ddp-sync/v1/status", headers={"Authorization": "Bearer right-key"})
     assert as_json.json()["locks"] == []
 
@@ -342,7 +342,7 @@ async def test_an_unreadable_redis_makes_the_answer_unknown_not_yes(monkeypatch,
     monkeypatch.setattr(status_report, "_fargate_jobs", list)
     data = await status_report.collect()
     assert data["restart"]["safe"] is None
-    assert status_report.format_text(data).startswith("Safe to restart: UNKNOWN (could not read redis")
+    assert status_report.format_text(data).startswith("LegBot runs: not paused\n\nSafe to restart: UNKNOWN (could not read redis")
 
 
 @pytest.mark.asyncio

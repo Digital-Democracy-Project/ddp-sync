@@ -756,6 +756,8 @@ LegBot session walk that skips most bills reaches it rarely (2026-11-18: US 119 
 active tasks"). `ddp-sync status` prints, from the running service (`GET /ddp-sync/v1/status`, same API key as the triggers;
 `?format=text` for the text):
 
+* **LegBot pause (SYNC-269), first line:** `LegBot runs: not paused`, or `PAUSING` / `PAUSED` with since when (UTC), by whom and why
+  (`--json`: the `pause` object). Read only: it never changes the pause;
 * **Safe to restart: yes/no**, and what a restart would interrupt (and what it would not lose: a Fargate job resumes, a
   LegBot task in CAMS is collected by the recovery sweep);
 * **Running now:** each run with who started it, since when, its progress (bills done/total, generated, skipped, failed) and

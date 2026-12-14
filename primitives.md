@@ -1105,7 +1105,9 @@ reaches a line go through `run_pause.light_read` (the candidate list and the pol
 in `bill_artifact_redo`) and wait too. `resume` wakes the lines and the waiting reads in their normal order (polled first, runs
 take turns: `LegBotLine`'s order is untouched), in the same process. `run_pause.pause_state()` is `running`, `pausing` (some
 place is held or a read is running; `held` counts them, `waiting` counts the queued bills) or `paused` (none is). `ddp-sync status`
-shows it first, and "Safe to rebuild api-v3 or the broker" is yes only when `paused`. HTTP: `POST /ddp-sync/v1/pause` (`{by, reason}`)
+shows it first (SYNC-269: `LegBot runs: PAUSING|PAUSED since <UTC> (<age>) by <who>, reason: <why>`, or `LegBot runs: not paused`; a record
+missing a field prints "unknown" / "?", never "None"; `status --json` carries the same as `pause`, straight from `pause_state()`, so
+there is no second pause reader and the status never writes the switch), and "Safe to rebuild api-v3 or the broker" is yes only when `paused`. HTTP: `POST /ddp-sync/v1/pause` (`{by, reason}`)
 and `POST /ddp-sync/v1/resume`, behind the API key like `/status`; `by` and `reason` are one-line text. **Kept in Redis:** ONE key
 (`ddp:run_pause`: who, when, why), read by `run_pause.restore()` in `app.lifespan` right after the Redis connect and again in
 `reconnect_until_available`, before any run can be accepted, so a restart does not end a pause (a run resumed after a restart,
