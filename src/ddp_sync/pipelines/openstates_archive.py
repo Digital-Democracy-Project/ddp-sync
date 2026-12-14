@@ -99,7 +99,9 @@ def _get_root(config: dict | None) -> str:
     return (config or {}).get("openstates_root", DEFAULT_OPENSTATES_ROOT)
 
 
-def _alert_archive_failure(jurisdiction: str, error: str, duration_seconds: float) -> None:
+def _alert_archive_failure(
+    jurisdiction: str, error: str, duration_seconds: float, *, outcome_unknown: bool = False
+) -> None:
     """Best-effort Slack + CAMS alert for an archive run that ddp-sync itself gave up on.
 
     Mirrors openstates_scrape.py's _alert_scrape_failure exactly (same channel/token
@@ -114,9 +116,13 @@ def _alert_archive_failure(jurisdiction: str, error: str, duration_seconds: floa
     Real incident 2026-08-07: MI's 4h archive timeout killed the wrapper, its own alert
     never fired, and the orphaned os-text-extract archiver ran ~24h more with no one told.
     Never raises -- same convention as every other alerting call site in this codebase.
+
+    `outcome_unknown` (SYNC-239): ddp-sync does not know whether the archive failed (a restart left a record with no
+    recorded result and ECS has forgotten the task), so the alert says that instead of "failed".
     """
+    what = "outcome unknown" if outcome_unknown else "failed"
     text = (
-        f":red_circle: *OpenStates archive failed: {jurisdiction}* — {error} "
+        f":red_circle: *OpenStates archive {what}: {jurisdiction}* — {error} "
         f"(after {duration_seconds:.0f}s) — check ddp-sync logs / os-text-extract logs"
     )
     post_alert(text, source="openstates_archive.archive_failure")
@@ -128,7 +134,7 @@ def _alert_archive_failure(jurisdiction: str, error: str, duration_seconds: floa
             "v": 1,
             "service": "ddp-sync",
             "error_type": "ArchiveTimeoutOrSubprocessError",
-            "message": f"archive failed for {jurisdiction}: {error} (after {duration_seconds:.0f}s)",
+            "message": f"archive {what} for {jurisdiction}: {error} (after {duration_seconds:.0f}s)",
             "metadata": {"jurisdiction": jurisdiction},
         }
         try:
@@ -534,6 +540,9 @@ async def _run_archive_fargate(
             "duration_seconds": duration,
         }
 
+    # SYNC-239: the result goes into the record before the caller's first follow-up, so a restart during the follow-ups
+    # resumes them instead of asking ECS about a task it may have forgotten.
+    inflight_fargate_jobs.record_archive_task_exited(run_id, 0)
     logger.info(
         "openstates_archive: fargate task done",
         jurisdiction=jurisdiction,
@@ -1356,7 +1365,8 @@ async def resume_inflight_archive_job(run_id: str, record: dict[str, Any], *, ec
        scheduled or manual run of the state is refused while this runs, as during a normal archive). If another run
        already holds it, this goes on without it and logs: the second archive would meet the task's own `_archive_lock`.
     2. Waits for the recorded task (no second archive is launched). A task ECS no longer knows (a stale record) is
-       alerted and cleared, nothing relaunched; the state's next archive covers it.
+       alerted ("outcome unknown", not "failed") and cleared, nothing relaunched; the state's next archive covers it.
+       A record that says the task exited 0 (`task_exit_code`, SYNC-239) skips this question and the wait.
     3. Success: the same follow-ups a normal run runs, minus those the record says finished, then clears the record.
        Failure: clears the record, sends the per-attempt alert as a normal failure does, and continues the retry
        sequence from the next attempt (`_archive_with_retry(first_attempt=)`), ending in the same final alert.
@@ -1383,17 +1393,32 @@ async def resume_inflight_archive_job(run_id: str, record: dict[str, Any], *, ec
         async with state_lock(jurisdiction, pipeline_lock_ttl_s(jurisdiction, None, archive_config)) as held:
             if not held:
                 logger.warning("resumed_archive_state_lock_held_by_another_run", jurisdiction=jurisdiction, run_id=run_id)
-            if not await asyncio.to_thread(_task_known_to_ecs, task_arn, fargate_cfg, client):
+            if record.get("task_exit_code") == 0:
+                # SYNC-239: the previous process saw the task exit 0 and died in the follow-ups: no ECS question (it may
+                # have forgotten the task), no wait.
+                exit_code, detail = 0, "exit 0 recorded before the restart"
+            elif not await asyncio.to_thread(_task_known_to_ecs, task_arn, fargate_cfg, client):
                 inflight_fargate_jobs.clear(run_id)
-                error = f"ECS no longer knows task {task_arn}; its result and follow-ups are unknown, nothing relaunched"
+                error = (
+                    f"ECS no longer knows task {task_arn} and ddp-sync has no record of how it ended; whether the archive "
+                    "finished, and its follow-ups, are unknown, nothing relaunched"
+                )
                 logger.error("resumed_archive_task_unknown", jurisdiction=jurisdiction, run_id=run_id, task_arn=task_arn)
-                await asyncio.to_thread(_alert_archive_failure, jurisdiction, error, round(time.monotonic() - start, 1))
+                await asyncio.to_thread(
+                    _alert_archive_failure, jurisdiction, error, round(time.monotonic() - start, 1), outcome_unknown=True
+                )
                 return {"success": False, "jurisdiction": jurisdiction, "error": "task_unknown"}
-            exit_code, detail = await asyncio.to_thread(
-                _wait_for_task_stop, task_arn, fargate_cfg, client, run_lock=(jurisdiction, run_id, "_archive_lock")
-            )
+            else:
+                exit_code, detail = await asyncio.to_thread(
+                    _wait_for_task_stop, task_arn, fargate_cfg, client, run_lock=(jurisdiction, run_id, "_archive_lock")
+                )
+                if exit_code == 0:
+                    inflight_fargate_jobs.record_archive_task_exited(run_id, 0)
             if exit_code == 0:
-                logger.info("resumed_archive_task_done", jurisdiction=jurisdiction, run_id=run_id)
+                logger.info(
+                    "resumed_archive_task_done", jurisdiction=jurisdiction, run_id=run_id,
+                    exit_recorded_before_restart=record.get("task_exit_code") == 0,
+                )
                 await _run_archive_followups(
                     jurisdiction, started_at, archive_config, run_id=run_id, done=set(record.get("hooks_done") or ())
                 )

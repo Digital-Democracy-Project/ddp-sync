@@ -230,6 +230,28 @@ def record_hook_done(run_id: str, hook: str) -> None:
         )
 
 
+def record_archive_task_exited(run_id: str, exit_code: int) -> None:
+    """SYNC-239: note in an archive's record that its Fargate task stopped with `exit_code`, BEFORE the first follow-up runs,
+    so a restart during the follow-ups knows the task finished (ECS forgets a stopped task after about an hour, and without
+    this the resume cannot tell "finished fine" from "vanished"). Same record, same rules as `record_hook_done`;
+    best-effort, a missing record is left missing. A record without `task_exit_code` (written by an older ddp-sync, or the
+    write failed) means the result is unknown."""
+    client = _get_client()
+    if client is None:
+        return
+    try:
+        raw = client.hget(INFLIGHT_KEY, run_id)
+        if raw is None:
+            return
+        record = json.loads(raw)
+        record["task_exit_code"] = exit_code
+        client.hset(INFLIGHT_KEY, run_id, json.dumps(record))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "inflight_fargate_jobs: failed to record the archive task's exit code", run_id=run_id, error=str(e)
+        )
+
+
 def clear(run_id: str) -> None:
     """Remove a job's record once it has reached a terminal outcome -- collection failure, load
     failure, or success. From here on its fate is already captured by the caller's own

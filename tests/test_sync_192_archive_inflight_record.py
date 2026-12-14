@@ -34,6 +34,7 @@ CFG = {"cloud_path": {"fargate": _FARGATE_CFG}, "use_fargate": True}
 ARN = "arn:aws:ecs:us-east-1:1:task/ddp-scrapers/abc"
 LOCK_KEY = "ddp:pipeline_lock:pa"
 MISSING = {"tasks": [], "failures": [{"arn": ARN, "reason": "MISSING"}]}
+REAL_ALERT = oa._alert_archive_failure                                  # SYNC-239: the fixture below replaces it with a mock
 HOOKS = ("legbot", "bill_search", "knowledge_base")
 
 
@@ -342,3 +343,93 @@ async def test_an_unreachable_redis_changes_nothing_about_a_normal_archive(env):
     with patcher, rds, boto, patch.object(ifj, "_get_client", return_value=None):
         result = await oa._run_archive_with_hook("pa", config=CFG)
     assert result["success"] is True and all(m.await_count == 1 for m in mocks.values())
+
+
+# --- SYNC-239: the task's exit 0 is in the record before the first follow-up -------------------------------------
+
+
+async def test_239_a_normal_archive_records_the_exit_0_before_the_first_follow_up(env):
+    seen = {}
+    mocks, patcher = hooks()
+    mocks["legbot"].side_effect = lambda *a: seen.setdefault("at_first_follow_up", records(env))
+    rds, boto = launch(FakeEcsClient(run_task_response=_run_task_ok(ARN), describe_responses=[_stopped(exit_code=0)]))
+    with patcher, rds, boto:
+        result = await oa._run_archive_with_hook("pa", config=CFG)
+    assert result["success"] is True
+    (rec,) = seen["at_first_follow_up"].values()
+    assert rec["task_exit_code"] == 0 and rec["hooks_done"] == []
+    assert records(env) == {}                                          # normal completion still clears it
+
+
+async def test_239_a_failed_task_records_no_exit_0(env):
+    seen = {}
+    _mocks, patcher = hooks()
+    rds, boto = launch(FakeEcsClient(run_task_response=_run_task_ok(ARN), describe_responses=[_stopped(exit_code=1)]))
+    real_clear = ifj.clear
+    with patcher, rds, boto, patch.object(ifj, "clear", lambda rid: (seen.setdefault("rec", records(env)), real_clear(rid))):
+        await oa._run_archive_with_hook("pa", config=CFG)
+    (rec,) = seen["rec"].values()
+    assert "task_exit_code" not in rec
+
+
+async def test_239_exit_0_recorded_and_ecs_forgot_the_task_runs_only_the_unfinished_follow_ups_and_no_alert(env):
+    mocks, patcher = hooks()
+    run_id, rec = stored_record(env, task_exit_code=0, hooks_done=["legbot"])
+    ecs = FakeEcsClient(describe_responses=[MISSING])
+    with patcher:
+        result = await oa.resume_inflight_archive_job(run_id, rec, ecs_client=ecs)
+    assert result["success"] is True and result["resumed"] is True
+    assert ecs.describe_calls == [] and ecs.run_task_calls == []        # ECS is not asked, nothing relaunched
+    assert (mocks["legbot"].await_count, mocks["bill_search"].await_count, mocks["knowledge_base"].await_count) == (0, 1, 1)
+    assert mocks["bill_search"].await_args.args[0] == "pa"
+    assert records(env) == {} and LOCK_KEY not in env.locks.data
+    env.alert.assert_not_called()
+
+
+async def test_239_a_restart_mid_follow_ups_after_the_exit_was_recorded_resumes_through_reconcile(env):
+    """Process 1: task exits 0, dies in the embedding. Process 2: ECS has forgotten the task; the embedding still runs."""
+    _mocks1, patcher1 = hooks(knowledge_base=asyncio.CancelledError())
+    rds, boto = launch(FakeEcsClient(run_task_response=_run_task_ok(ARN), describe_responses=[_stopped(exit_code=0)]))
+    with patcher1, rds, boto, pytest.raises(asyncio.CancelledError):
+        await oa._run_archive_with_hook("pa", config=CFG)
+    mocks2, patcher2 = hooks()
+    with patcher2, patch.object(oa.boto3, "client", return_value=FakeEcsClient(describe_responses=[MISSING])):
+        await redis_store.clear_state_locks()
+        (task,) = cst.reconcile_inflight_fargate_jobs()
+        await task
+    assert [m.await_count for m in mocks2.values()] == [0, 0, 1]
+    env.alert.assert_not_called()
+    assert records(env) == {}
+
+
+async def test_239_a_resumed_wait_that_ends_in_exit_0_records_it_before_the_follow_ups(env):
+    seen = {}
+    mocks, patcher = hooks()
+    mocks["legbot"].side_effect = lambda *a: seen.setdefault("rec", records(env))
+    run_id, rec = stored_record(env)
+    ecs = FakeEcsClient(describe_responses=[_stopped(exit_code=0), _stopped(exit_code=0)])
+    with patcher:
+        await oa.resume_inflight_archive_job(run_id, rec, ecs_client=ecs)
+    assert seen["rec"][run_id]["task_exit_code"] == 0
+
+
+async def test_239_no_result_and_an_unknown_task_alerts_as_outcome_unknown_and_clears(env):
+    mocks, patcher = hooks()
+    run_id, rec = stored_record(env)                                    # no task_exit_code: also what an OLD record looks like
+    ecs = FakeEcsClient(describe_responses=[MISSING])
+    with patcher:
+        result = await oa.resume_inflight_archive_job(run_id, rec, ecs_client=ecs)
+    assert result["error"] == "task_unknown" and records(env) == {}
+    assert all(m.await_count == 0 for m in mocks.values())
+    env.alert.assert_called_once()
+    assert env.alert.call_args.kwargs == {"outcome_unknown": True}
+    assert "no longer knows" in env.alert.call_args.args[1]
+
+
+async def test_239_the_alert_text_says_outcome_unknown_not_failed_only_for_the_unknown_case(env):
+    with patch.object(oa, "post_alert") as post:
+        REAL_ALERT("us", "x", 0.0, outcome_unknown=True)
+        REAL_ALERT("us", "x", 0.0)
+    unknown, failed = (c.args[0] for c in post.call_args_list)
+    assert "outcome unknown" in unknown and "failed" not in unknown
+    assert "archive failed" in failed
