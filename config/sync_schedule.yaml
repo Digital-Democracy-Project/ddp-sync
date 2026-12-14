@@ -684,6 +684,7 @@ openstates_scrape:
     ma: {floor: weekly, day: monday, start_utc: "12:00"}
     va: {floor: weekly, day: tuesday, start_utc: "12:00"}
     ut: {floor: weekly, day: tuesday, start_utc: "12:00"}
+    vt: {floor: weekly, day: tuesday, start_utc: "12:00"}   # SYNC-231 (HELD: add only after vt's first manual scrape has loaded and Ramon says go; the day is a proposal)
     az: {floor: weekly, day: wednesday, start_utc: "12:00"}
     nc: {floor: weekly, day: wednesday, start_utc: "12:00"}
     la: {floor: weekly, day: thursday, start_utc: "12:00"}
