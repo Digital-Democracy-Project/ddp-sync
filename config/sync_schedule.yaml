@@ -690,6 +690,7 @@ openstates_scrape:
     ne: {floor: weekly, day: thursday, start_utc: "12:00"}
     al: {floor: weekly, day: friday, start_utc: "12:00"}
     ga: {floor: weekly, day: friday, start_utc: "12:00"}
+    de: {floor: weekly, day: friday, start_utc: "12:00"}   # SYNC-231 (HELD: add only after de's first manual scrape has loaded and Ramon says go; the day is a proposal)
     nv: {floor: weekly, day: saturday, start_utc: "12:00"}
     or: {floor: weekly, day: saturday, start_utc: "12:00"}
     # MI stays Sunday 02:00 (the ticket's layout). Nothing ties it to Sunday: mi_cookie_publish is monthly (day 1,
