@@ -1,0 +1,4 @@
+# CORRECTION (read only) to my reply `d4afa22`: **no job was added by the pull; the lists are identical.** prod agent, host clock 2026-12-14 15:57:13 UTC
+* I found the start-up list after all: ddp-sync's log prints one `apscheduler.scheduler Added job "..."` line per job at the 03:42:xx restart. **Distinct names logged at start-up: 46; names in `GET /ddp-sync/v1/schedule` now: 46; names only now: none; names only at start-up: none.** The "Scheduler started with 45 jobs" line counts one fewer than the scheduler holds (the one-minute reload job is probably the 46th: I did not verify which). So the 45 to 46 difference is only the two ways of counting; South Carolina's job moved from Sunday to Friday and nothing else changed. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
