@@ -773,8 +773,19 @@ It holds LegBot session runs only: not scheduled jobs, scrapes, the post-archive
 `RUN_PAUSE_ALERT_AFTER_SECONDS` (default 7200, 0 = never) sends one alert when a pause has been on that long; nothing is resumed
 by it. HTTP: `POST /ddp-sync/v1/pause` and `/resume`, same API key as the triggers.
 
+**Ending one LegBot session run (SYNC-268): `ddp-sync kill <run_id> [--reason "started by mistake"]`.** The run id is the
+`legbot-session-...` id `ddp-sync status` shows. It ends that ONE run, waiting or running, **with the pause on or off**: no new bill
+starts, a bill in flight is stopped with the run (its CAMS task keeps going unattended, as at a restart), the run's record becomes
+`cancelled` (who, when, why), and its session lock is freed. Bills already finished keep their stored results; nothing is deleted.
+`status` lists it under Recently finished as `cancelled ... (cancelled by <who>: <why>)`. Other runs and the pause are not touched.
+A cancelled run is final: a restart does not start it again (SYNC-211 only resumes `queued`/`running`). Exit 0 when the kill was accepted; 1 for an unknown run (404), a run that already ended (409) or a service that does not answer.
+A bill that has not stopped after 30 s says "being cancelled": the run writes `cancelled` when it has, even if it then finishes
+(a kill still pending when a run ends wins over its result). HTTP: `POST /ddp-sync/v1/session-runs/<run_id>/kill`
+(`{by, reason}`), same API key. It does not change which sessions the archive hands to LegBot (SYNC-243); a later archive of a
+still-open session can start a new run.
+
 Install once per host, from the checkout the service runs: `sudo ln -sf "$PWD/scripts/ddp-sync" /usr/local/bin/ddp-sync`
-(`DDP_SYNC_URL` if the service is not on `http://localhost:8001`). `ddp-sync status --json` prints the JSON. `status` is read only (`pause` and `resume` are the two commands that change something); the API
+(`DDP_SYNC_URL` if the service is not on `http://localhost:8001`). `ddp-sync status --json` prints the JSON. `status` is read only (`pause`, `resume`, `kill` and `no-resume` are the commands that change something); the API
 key is read through ddp-sync's own settings and never printed.
 
 Reinstall the plist (after editing it) and full recovery steps are in

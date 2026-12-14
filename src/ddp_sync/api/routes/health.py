@@ -146,6 +146,23 @@ async def resume_legbot_runs(token: str = Depends(api_key_auth)):
     return await run_pause.resume()
 
 
+@router.post("/session-runs/{run_id}/kill")
+async def kill_session_run(run_id: str, body: PauseRequest | None = None, token: str = Depends(api_key_auth)):
+    """SYNC-268: end ONE background LegBot session run (`ddp-sync kill <run_id>`), waiting or running, with the pause on or
+    off. Its bills in flight are stopped with it, no new bill starts, its record becomes `cancelled` (with who and why) and its
+    session lock is freed; bills already finished keep what they stored. A cancelled run is never resumed at a restart. 404:
+    no such run; 409: it already ended."""
+    from ddp_sync.pipelines.scraper_triggered_legbot import cancel_session_run
+
+    body = body or PauseRequest()
+    answer = await cancel_session_run(run_id, _one_line(body.by) or "operator", _one_line(body.reason))
+    if answer["result"] == "unknown":
+        raise HTTPException(status_code=404, detail=f"No LegBot session run {run_id!r}.")
+    if answer["result"] == "already_finished":
+        raise HTTPException(status_code=409, detail=f"Run {run_id} already ended ({answer['status']}); nothing was changed.")
+    return answer
+
+
 @router.post("/session-runs/no-resume")
 async def set_no_resume(token: str = Depends(api_key_auth)):
     """SYNC-211: ask the NEXT ddp-sync start-up not to resume any background LegBot session run (they are marked `lost`

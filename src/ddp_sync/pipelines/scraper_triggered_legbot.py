@@ -374,7 +374,7 @@ async def trigger_scraper_session_pipeline(
 
 SESSION_RUN_HEARTBEAT_SECONDS = 60
 SESSION_RUN_LOST_AFTER_SECONDS = 600
-SESSION_RUN_FINAL = ("completed", "partial", "failed", "lost")  # SYNC-196: "partial" = a policy_statement run that stopped early or had failed bills
+SESSION_RUN_FINAL = ("completed", "partial", "failed", "lost", "cancelled")  # SYNC-196: "partial" = a policy_statement run that stopped early or had failed bills; SYNC-268: "cancelled" = `ddp-sync kill`
 
 
 # SYNC-211: the record also holds the REQUEST the run was started with, so a restart can start the same run again (below). It
@@ -428,7 +428,10 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
     pipeline_error). Never raises.
 
     `record` (SYNC-211): the record the caller (the route) or a resume already wrote, passed in so the run keeps its saved
-    request, `accepted_at` and `resume_count`; without it a fresh record is made, as before."""
+    request, `accepted_at` and `resume_count`; without it a fresh record is made, as before.
+
+    SYNC-268: a kill (`cancel_session_run`) cancels this task; the run then writes `cancelled` and returns (a cancel from
+    anything else, a shutdown, is re-raised as before)."""
     from ddp_sync.services.redis_store import get_redis_store
 
     store = get_redis_store()
@@ -444,17 +447,45 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
             await save()
             await run_pause.alert_if_stale()  # SYNC-212: never raises; at most one alert per pause
 
-    record["status"] = "running"
-    await save()
-    beat = asyncio.create_task(heartbeat())
+    def write_cancelled() -> None:
+        _mark_cancelled(record, _CANCEL_REQUESTS.get(run_id) or {})
+
+    if run_id in _CANCEL_REQUESTS:  # killed before it started (the 202 went out, this had not begun)
+        write_cancelled()
+        await save()
+        _CANCEL_REQUESTS.pop(run_id, None)
+        return
+    # Registered before the first await, so a kill from here on finds the task and cancels it (it cannot be missed between
+    # "saved as running" and "registered").
+    _ACTIVE_RUNS[run_id] = asyncio.current_task()
+    beat = None
     try:
+        record["status"] = "running"
+        await save()
+        beat = asyncio.create_task(heartbeat())
         result = await trigger_scraper_session_pipeline(jurisdiction_iso2, session_code, **kwargs)
+    except asyncio.CancelledError:
+        if run_id not in _CANCEL_REQUESTS:
+            raise  # a shutdown, not a kill
+        asyncio.current_task().uncancel()
+        result = None
     except Exception as e:  # noqa: BLE001 -- the wrapper never raises; this is the backstop
         result = {"success": False, "error": "pipeline_error", "detail": str(e)}
     finally:
-        beat.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await beat  # stopped before the final write, so a late heartbeat cannot write "running" after it
+        _ACTIVE_RUNS.pop(run_id, None)
+        if beat is not None:
+            beat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beat  # stopped before the final write, so a late heartbeat cannot write "running" after it
+    if result is None or run_id in _CANCEL_REQUESTS:
+        # Killed (also when the kill came as the run finished: the work is stored either way, and the record says what was
+        # asked). The pipeline's own finally has stopped its bills and freed the session lock by now.
+        write_cancelled()
+        await save()
+        _CANCEL_REQUESTS.pop(run_id, None)
+        logger.warning("legbot_session_background_run_cancelled", run_id=run_id, jurisdiction_iso2=jurisdiction_iso2,
+                       session_code=session_code, error=record["error"])
+        return
     # SYNC-196: a policy_statement run reports its own `status` ("partial" or "failed" when a dependency failed bills)
     ran = bool(result.get("success"))
     status = result["status"] if ran and result.get("status") in ("partial", "failed") else ("completed" if ran else "failed")
@@ -464,8 +495,63 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
                   else (None if ran else result.get("error")),
                   result=_summary(result))
     await save()
+    if run_id in _CANCEL_REQUESTS:  # a kill that arrived during that last save: the kill wins
+        write_cancelled()
+        await save()
+    _CANCEL_REQUESTS.pop(run_id, None)
     logger.info("legbot_session_background_run_end", run_id=run_id, jurisdiction_iso2=jurisdiction_iso2,
                 session_code=session_code, status=record["status"], error=record["error"])
+
+
+# ---- SYNC-268: `ddp-sync kill <run_id>` ends ONE background session run ----
+#
+# `_ACTIVE_RUNS` is the one place a running background run is found (run id -> its asyncio task; the route's background task and a
+# SYNC-211 resume both go through `run_session_pipeline_in_background`). A kill records the request, then cancels the task:
+# a run waiting in `run_pause.light_read` or at a `LegBotLine` place is woken by the cancel (both already handle it), so a kill
+# works with the pause on and wakes nothing else; the pipeline's own `finally` stops its bills and releases the session lock;
+# the run writes `cancelled` itself. One ddp-sync process serves the route and runs the background runs (one uvicorn process per
+# host, see SYNC-179 below), so the registry is the whole truth; a record with no task here is one not started yet or one whose
+# process is gone. A kill request still present when a run finishes wins over its result. `cancelled` is a final status, so SYNC-211's start-up never resumes it.
+CANCEL_WAIT_SECONDS = 30
+_ACTIVE_RUNS: dict[str, asyncio.Task] = {}
+_CANCEL_REQUESTS: dict[str, dict[str, str]] = {}  # run id -> {by, reason, at}, until that run has written its record
+
+
+async def cancel_session_run(run_id: str, by: str, reason: str = "") -> dict[str, Any]:
+    """Kill one background session run. Answers `{"result": "unknown"}` (no such record), `{"result": "already_finished",
+    "status": ...}` (including one already cancelled), or `{"result": "cancelled" | "cancelling", "record": ...}`
+    (`cancelling`: the bills in flight had not stopped after CANCEL_WAIT_SECONDS; the run writes `cancelled` when they do).
+    A bill in flight is stopped with the run (its CAMS task keeps going unattended, as at a restart); bills already finished
+    keep what they stored, and nothing stored is deleted."""
+    from ddp_sync.services.redis_store import get_redis_store
+
+    store = get_redis_store()
+    record = await store.get_legbot_session_run(run_id)
+    if record is None:
+        return {"result": "unknown"}
+    if record.get("status") in SESSION_RUN_FINAL:
+        return {"result": "already_finished", "status": record.get("status")}
+    _CANCEL_REQUESTS[run_id] = {"by": by, "reason": reason, "at": datetime.now(timezone.utc).isoformat()}
+    task = _ACTIVE_RUNS.get(run_id)
+    logger.warning("legbot_session_run_kill_requested", run_id=run_id, by=by, reason=reason, running=task is not None)
+    if task is None:
+        # No task in this process: not started yet (the run function sees the request and ends), or a record whose process is
+        # gone (it would read `lost`). Write it now so nothing can resume it.
+        _mark_cancelled(record, _CANCEL_REQUESTS[run_id])
+        await store.set_legbot_session_run(run_id, record)
+        return {"result": "cancelled", "record": record}
+    task.cancel()
+    done, _pending = await asyncio.wait({task}, timeout=CANCEL_WAIT_SECONDS)
+    record = await store.get_legbot_session_run(run_id) or record
+    return {"result": "cancelled" if done else "cancelling", "record": record}
+
+
+def _mark_cancelled(record: dict[str, Any], asked: dict[str, str]) -> None:
+    """The one place a record becomes `cancelled` (who, when, why), whether the run wrote it or the kill did."""
+    now = datetime.now(timezone.utc).isoformat()
+    by, reason = asked.get("by") or "operator", asked.get("reason") or ""
+    record.update(status="cancelled", finished_at=now, updated_at=now, cancelled_at=asked.get("at") or now, cancelled_by=by,
+                  cancel_reason=reason, result=None, error=f"cancelled by {by}" + (f": {reason}" if reason else ""))
 
 
 def session_run_as_read(record: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:

@@ -5,6 +5,8 @@
     ddp-sync pause [--reason TEXT]   SYNC-212: no new LegBot bill starts; the ones running finish; `status` says when it is
                                      safe to rebuild api-v3 or the broker (POST /ddp-sync/v1/pause)
     ddp-sync resume                  the waiting bills go on (POST /ddp-sync/v1/resume)
+    ddp-sync kill RUN_ID [--reason TEXT]   SYNC-268: end ONE background LegBot session run (waiting or running, with the pause on
+                                     or off); it is not resumed at a restart (POST /ddp-sync/v1/session-runs/<run>/kill)
     ddp-sync no-resume        SYNC-211: before a restart meant to STOP the LegBot session runs, so they are not resumed
     ddp-sync no-resume --clear   withdraw it
 
@@ -19,6 +21,7 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_URL = "http://localhost:8001"
@@ -92,6 +95,38 @@ def describe_pause_answer(path: str, answer: dict) -> str:
     return text
 
 
+def kill(run_id: str, reason: str = "", url: str | None = None, api_key: str | None = None) -> int:
+    """SYNC-268: end one background LegBot session run; print the answer in words. Exit 0 when the kill was accepted (cancelled, or still stopping)."""
+    base = (url or os.environ.get("DDP_SYNC_URL") or DEFAULT_URL).rstrip("/")
+    request = urllib.request.Request(
+        f"{base}/ddp-sync/v1/session-runs/{urllib.parse.quote(run_id, safe='')}/kill", method="POST",
+        data=json.dumps({"by": os.environ.get("USER") or "operator", "reason": reason}).encode(),
+        headers={"Authorization": f"Bearer {api_key if api_key is not None else _api_key()}",
+                 "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+            answer = json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        reason_text = {401: "the API key was refused", 404: f"there is no run {run_id} (see `ddp-sync status`)",
+                       409: f"run {run_id} already ended"}.get(exc.code, f"it answered {exc.code}")
+        print(f"ddp-sync at {base}: {reason_text}. Nothing was changed.", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print(f"ddp-sync is not answering at {base} ({getattr(exc, 'reason', exc)}). Nothing was changed.", file=sys.stderr)
+        return 1
+    print(describe_kill_answer(run_id, answer))
+    return 0
+
+
+def describe_kill_answer(run_id: str, answer: dict) -> str:
+    if answer.get("result") == "cancelling":
+        return (f"Run {run_id} is being cancelled: no new bill starts, but a bill in flight has not stopped yet. "
+                "`ddp-sync status` says when the run is cancelled.")
+    return (f"Run {run_id} is cancelled: no new bill starts, the bills in flight were stopped, its session lock is free, bills "
+            "already finished keep their results, and a restart will not start it again.")
+
+
 def no_resume(clear: bool = False, url: str | None = None, api_key: str | None = None) -> int:
     """SYNC-211: set (or with `clear`, withdraw) the do-not-resume marker the next start-up reads once."""
     base = (url or os.environ.get("DDP_SYNC_URL") or DEFAULT_URL).rstrip("/")
@@ -126,6 +161,10 @@ def main(argv: list[str] | None = None) -> int:
     pause_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
     resume_parser = sub.add_parser("resume", help="the waiting LegBot bills go on (SYNC-212)")
     resume_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
+    kill_parser = sub.add_parser("kill", help="end ONE LegBot session run, waiting or running (SYNC-268)")
+    kill_parser.add_argument("run_id", help="the run id `ddp-sync status` shows (legbot-session-...)")
+    kill_parser.add_argument("--reason", default="", help="why (kept in the run's record and shown in `ddp-sync status`)")
+    kill_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
     no_resume_parser = sub.add_parser("no-resume", help="do not resume the LegBot session runs at the next restart")
     no_resume_parser.add_argument("--clear", action="store_true", help="withdraw the request instead")
     no_resume_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
@@ -136,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         return _post("pause", {"by": os.environ.get("USER") or "operator", "reason": args.reason}, args.url, None)
     if args.command == "resume":
         return _post("resume", None, args.url, None)
+    if args.command == "kill":
+        return kill(args.run_id, reason=args.reason, url=args.url)
     if args.command == "no-resume":
         return no_resume(clear=args.clear, url=args.url)
     return 2

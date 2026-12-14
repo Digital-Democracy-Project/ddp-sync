@@ -585,7 +585,7 @@ def _describe(exc: BaseException) -> str:
 
 
 async def _wait_for_mac_run(client: httpx.AsyncClient, url: str, headers: dict, run_id: str) -> dict:
-    """Check GET <url>/<run_id> until the run's record is final (completed / failed / lost) and return it. Raises
+    """Check GET <url>/<run_id> until the run's record is final (completed / failed / lost / cancelled) and return it. Raises
     _MacRunFailed when it is still running after _MAC_RUN_MAX_WAIT_SECONDS, or after _MAC_RUN_POLL_FAILURES_ALLOWED
     checks in a row fail (no answer, an error status, or no record)."""
     waited = 0.0
@@ -608,7 +608,7 @@ async def _wait_for_mac_run(client: httpx.AsyncClient, url: str, headers: dict, 
                                     f"(last: {last_problem})") from e
             continue
         failures = 0
-        if record.get("status") in ("completed", "partial", "failed", "lost"):  # SYNC-196: "partial" ends the wait too
+        if record.get("status") in ("completed", "partial", "failed", "lost", "cancelled"):  # SYNC-196: "partial" ends the wait too; SYNC-268: so does "cancelled" (a `ddp-sync kill`)
             return record
     raise _MacRunFailed(f"run {run_id} still not finished after {_MAC_RUN_MAX_WAIT_SECONDS / 3600:g} h")
 
