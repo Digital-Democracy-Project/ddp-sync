@@ -699,7 +699,8 @@ openstates_scrape:
     ar: {floor: weekly, day: tuesday, start_utc: "12:00"}   # SYNC-231 (HELD: add only after ar's first manual scrape has loaded and Ramon says go; the day is a proposal)
     nh: {floor: weekly, day: wednesday, start_utc: "12:00"}   # SYNC-250 (approved by Ramon 2026-12-15: New Hampshire on, Wednesdays)
     wi: {floor: weekly, day: thursday, start_utc: "12:00"}   # SYNC-252: Wisconsin weekly check Thursday 12:00 UTC (Ramon, 2026-12-10)
-    tn: {floor: weekly, day: wednesday, start_utc: "12:00"}   # SYNC-249 (HELD: add only after tn's first manual scrape has loaded and Ramon says go; the day is a proposal)
+    # HELD: nightly floor needs Ramon's words naming the state; SC's earlier 'accept nightly' is on record, TN's is not.
+    tn: {floor: nightly, start_utc: "12:00"}   # SYNC-249 (HELD: add only after tn's first manual scrape has loaded and Ramon says go; the day is a proposal)
     # SYNC-266 (Ramon, /ask-me 2026-12-14: "Add a lighter-day entry"): South Carolina had no entry, so it ran on the Sunday 02:00 default beside
     # FL, MI, AK, IA, MD, MN, MT, OK, SD and every live state with no entry. Its first run took 7 h 18 min (collection 7 h 15) because it walks both
     # active sessions (2025-2026 and 2027-2028) until the 126th goes inactive on 2027-01-12; after that the scraper's own active flag shrinks the

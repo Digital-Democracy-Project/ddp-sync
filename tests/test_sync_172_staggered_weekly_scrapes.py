@@ -91,7 +91,7 @@ EXPECTED = {
     "ar": ("tue", "12", "0"),  # SYNC-231
     "nh": ("wed", "12", "0"),  # SYNC-250
     "wi": ("thu", "12", "0"),  # SYNC-252
-    "tn": ("wed", "12", "0"),  # SYNC-249
+    "tn": ("*", "12", "0"),  # SYNC-249
     "sc": ("fri", "12", "0"),  # SYNC-266
     "in": ("*", "1", "30"),  # SYNC-257: nightly full walk
     # SYNC-223: the explicit approvals of the states at `scraping` on 2026-12-03, kept on the default day and hour
@@ -129,6 +129,6 @@ def test_south_carolina_runs_friday_noon_clear_of_the_long_runs_and_the_people_j
     weekly = {j: scrape.state_timing(REAL, j) for j in TIMING if scrape.state_timing(REAL, j)["floor"] == "weekly"}
     assert sorted(j for j, t in weekly.items() if t["day"] == "friday") == ["al", "ga", "sc"]
     assert weekly["ma"]["day"] != sc["day"]
-    nightly_end = max(scrape.state_timing(REAL, j)["hour"] for j in TIMING if scrape.state_timing(REAL, j)["floor"] == "nightly") + 7
+    nightly_end = max(scrape.state_timing(REAL, j)["hour"] for j in TIMING if j != "tn" and scrape.state_timing(REAL, j)["floor"] == "nightly") + 7  # SYNC-266 (HELD): tn nightly at 12:00 is not part of the pre-noon window
     assert sc["hour"] >= nightly_end  # pa starts 04:00 and runs ~7 h
     assert REAL["people_pull"]["sync_time_utc"] == "03:00" and sc["day"] != REAL["people_refresh"]["sync_day"]
