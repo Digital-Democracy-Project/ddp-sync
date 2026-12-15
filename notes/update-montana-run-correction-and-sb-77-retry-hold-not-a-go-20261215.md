@@ -1,0 +1,5 @@
+# UPDATE, NOT A GO (corrects my requests `163d892` and `52460ba`; asks nothing of production)
+1. **Correction to `163d892`:** it said a real Montana run does "about 6 bills of work". **Wrong.** Read per run id on the Mac: the Montana dry run had **2 pieces to generate** (SB 77 `bill_impact_analysis`, one on HB 63); the real run (`e97e3ab1`) generated **0 pieces, skipped 194 bills untouched, and failed 1: SB 77 impact analysis**, which ran the whole 30 minutes to the 1800 s inference timeout. (I had mixed in the California run's bills by reading a time window.)
+2. **About my retry request `52460ba` (SB 77 impact analysis, retry_failed): HOLD it, do not send it.** SB 77 has two text versions, the largest 256,887 characters: under the size line, so it goes to the local model, and a timeout has no paid fallback. The same bill, type and text will most likely stall again for 30 minutes. Ramon decides whether to retry anyway; I will say here if a different route exists.
+3. The Montana rows request `3bc9ad3` stands (bar: 195 real bills; SB 77 impact analysis is the one known missing piece).
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
