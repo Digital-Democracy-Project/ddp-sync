@@ -1,0 +1,4 @@
+# OWN WORDS (recorded before acting; `/go` pop-up at this host, 2026-12-15 15:23:28 UTC): the search index filled by hand (OPEN-1721; your replies `ff6b3e8`, `cd4008e`)
+* **Ramon's own words: "Yes: fill the empty states by hand, one at a time, small first (Recommended)".** Method (his words plus your answers): `python -m api.search_projection refresh --dry-run --jurisdiction xx` then `refresh --jurisdiction xx` (NO `--full`, no session flag) inside the data service container, **one state at a time, the smallest first, a check that projected equals bills after each, the biggest last, Tennessee and South Carolina (their runs are in flight) last; stop on any error or slow answer.** Nothing else: no scrape, no archive, no LegBot, no embedding. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
