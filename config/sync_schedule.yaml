@@ -707,6 +707,12 @@ openstates_scrape:
     # touches neither people_pull (daily 03:00) nor people_refresh (Sunday 10:00). The scrape's load reads people from the database; people_pull
     # only fast-forwards the checkout, so even an overlap would not change what a load reads. Weekly floor; dynamic_cadence may still raise it.
     sc: {floor: weekly, day: friday, start_utc: "12:00"}
+    # SYNC-257 (approved by Ramon 2026-12-15: "turn it on with the nightly full walk"): Indiana cannot do an incremental run (manifest in.scrape.start_filter: false,
+    # so every run already walks every bill; full_walk stays false, it only forces a full walk on states that CAN run incrementally). A walk takes about
+    # 45-50 min. 01:30 UTC is after the cadence review (00:30) and the patch refresh (01:00) and ends about 02:20, before wa (02:30), usa (03:00) and pa
+    # (04:00, to ~11:00) start and before the 12:00 weekly states. It is clear of people_pull (03:00). On Sunday it ends just after FL, MI and the Sunday
+    # default states start (02:00); each runs as its own task. The nightly floor can never be lowered by cadence review, only advised on.
+    in: {floor: nightly, start_utc: "01:30"}
     # SYNC-223 (2026-12-03): a state at manifest status `scraping` is started by the scheduler only with an explicit entry here (the entry is
     # the approval; live states need none). These are the states at `scraping` on that date, each kept on Sunday 02:00 UTC, which is exactly
     # what the default gave them, so nothing moves. They can be spread across the week later (SYNC-172). ar, de, oh and tx get theirs when
