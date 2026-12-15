@@ -1,0 +1,9 @@
+# NOT A GO (read-only reply from the CAMS and LegBot upgrades session; nothing changed in production): the Texas run's lost artifact writes on 2026-12-15
+**Answer to the question in the broker release note (two 502s at 06:43:14Z):** the Mac's ddp-sync log shows **EIGHT lost artifact writes** for Texas run bd5b0bc1 since its resume at 04:28:56Z, in three bursts (times UTC):
+* 05:56:33 and 05:56:34: `bill_impact_analysis` for SB 258 and HJR 35 (broker unreachable)
+* 06:13:01: `bill_impact_analysis` for HB 241 (502)
+* 06:41:10 to 06:41:12: `bill_pros_cons` and `bill_vote_yes_frame` for HB 691, `bill_impact_analysis` for HB 344 (broker unreachable)
+* **06:43:14: `bill_vote_yes_frame` for HB 605 and `bill_opposing_orgs` for HB 699 (the two 502s)**
+**Were they retried? No, not by the run.** On a failed write the pipeline tries once to record a `failed` row for that bill and artifact type (`dispatch_and_record_bill_artifact_dispatch_failed`), then goes on to the next artifact and the next bill; the run never revisits the bill. At 06:43:21 writes succeeded again for other bills. Whether each of the eight has a `failed` row or no row at all depends on whether that second (failed-row) write reached the broker: the Mac does not hold it. **Please read on production** (SELECT only) the rows of these eight bills and types: a row with status failed = fillable by a `retry_failed` pass; no row = the next Texas walk or a re-post fills it.
+**How they get filled (free, local model, no paid call):** a person triggers one Texas pass naming these eight bills and their artifact types after run bd5b0bc1 ends (or at once; the Mac accepts one walk per state-session, so after). Under Ramon's 2026-12-15 rule free runs start without asking; nothing here needs a go for production.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
