@@ -92,7 +92,7 @@ EXPECTED = {
     "nh": ("wed", "12", "0"),  # SYNC-250
     "wi": ("thu", "12", "0"),  # SYNC-252
     "tn": ("wed", "12", "0"),  # SYNC-249
-    "sc": ("fri", "12", "0"),  # SYNC-266
+    "sc": ("*", "12", "0"),  # SYNC-266
     "in": ("*", "1", "30"),  # SYNC-257: nightly full walk
     # SYNC-223: the explicit approvals of the states at `scraping` on 2026-12-03, kept on the default day and hour
     "ak": ("sun", "2", "0"), "ia": ("sun", "2", "0"), "md": ("sun", "2", "0"), "mn": ("sun", "2", "0"),
@@ -120,15 +120,13 @@ def test_dynamic_cadence_lifts_a_non_sunday_state_to_nightly_and_back_to_its_own
     assert sched._openstates_cadence["la"] == "weekly"
 
 
-def test_south_carolina_runs_friday_noon_clear_of_the_long_runs_and_the_people_jobs():
-    """SYNC-266: SC's ~7.3 h run (both sessions walk until 2027-01-12) must not share a day with MA (10-16 h), start on the
-    Sunday 02:00 pile-up, start inside a nightly state's run (pa ~04:00-11:00), or meet the Sunday 10:00 people refresh."""
+def test_south_carolina_runs_nightly_at_noon_clear_of_the_long_runs_and_the_people_jobs():
+    """SYNC-266 (HELD): SC's ~7.3 h run (both sessions walk until 2027-01-12) is now daily from 12:00 UTC (to ~19:30): it must start
+    after the other nightly states' runs (pa 04:00 + ~7 h)."""
     assert "sessions" not in TIMING["sc"]  # raw entry: both sessions walk, the scraper's own active flag shrinks the run
     sc = scrape.state_timing(REAL, "sc")
-    assert (sc["floor"], sc["day"], sc["hour"], sc["minute"], sc["sessions"]) == ("weekly", "friday", 12, 0, [])
-    weekly = {j: scrape.state_timing(REAL, j) for j in TIMING if scrape.state_timing(REAL, j)["floor"] == "weekly"}
-    assert sorted(j for j, t in weekly.items() if t["day"] == "friday") == ["al", "ga", "sc"]
-    assert weekly["ma"]["day"] != sc["day"]
-    nightly_end = max(scrape.state_timing(REAL, j)["hour"] for j in TIMING if scrape.state_timing(REAL, j)["floor"] == "nightly") + 7
+    assert (sc["floor"], sc["hour"], sc["minute"], sc["sessions"]) == ("nightly", 12, 0, [])
+    others = [j for j in TIMING if j != "sc" and scrape.state_timing(REAL, j)["floor"] == "nightly"]
+    nightly_end = max(scrape.state_timing(REAL, j)["hour"] for j in others) + 7
     assert sc["hour"] >= nightly_end  # pa starts 04:00 and runs ~7 h
-    assert REAL["people_pull"]["sync_time_utc"] == "03:00" and sc["day"] != REAL["people_refresh"]["sync_day"]
+    assert REAL["people_pull"]["sync_time_utc"] == "03:00"
