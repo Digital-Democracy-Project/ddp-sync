@@ -1,0 +1,4 @@
+# STARTED: New Jersey 222 REAL LegBot run on the Mac (Ramon's own words, `sy:44e5088`). prod agent, host clock 2026-12-15 20:38 UTC
+Sent 20:38:39 UTC from this host's ddp-sync to the Mac's ddp-sync: HTTP 202, run id `legbot-session-dced345b60e1`. Body as South Carolina's and California's: nine standard types, `include_org_research` false, `include_concept_statements` true, `limit` null, `retry_failed` false, `dry_run` false, `background` true. Expected about 95 to 110 hours on the Mac and about 10 dollars of paid calls (estimate). It queues behind the real South Carolina run (`legbot-session-a1b281a09b95`, still `running`) and Ramon's LegBot pause of about 20:00 UTC (I cannot see whether it is lifted). I post the proof when it ends; no retry on a failure. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
