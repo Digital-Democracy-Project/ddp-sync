@@ -627,12 +627,42 @@ async def test_another_run_going_or_a_paused_trigger_is_a_warning_not_an_alert(e
 
 
 @pytest.mark.asyncio
-async def test_a_run_still_going_after_the_longest_wait_alerts_once():
+@pytest.mark.parametrize("state", ["running", "waiting"])
+async def test_a_run_still_going_after_the_longest_wait_is_a_quiet_info_line_not_an_alert(state):
+    """SYNC-270: a run longer than the 6 h wait is alive on the Mac and writes its own artifacts: no alert, no error line."""
     from ddp_sync.pipelines import openstates_archive as oa
 
-    client = _mac((202, {"run_id": "r"}), [(200, {"status": "running"})])
-    _sleep, alert, _log = await _trigger(client)
+    client = _mac((202, {"run_id": "r"}), [(200, {"status": state})])
+    _sleep, alert, log = await _trigger(client)
     assert client.get.await_count == int(oa._MAC_RUN_MAX_WAIT_SECONDS / oa._MAC_RUN_POLL_SECONDS)
+    alert.assert_not_called()
+    assert "archiver_triggered_legbot_wireguard_trigger_failed" not in _events(log, "error")
+    assert log.error.call_count == 0
+    ended = [c for c in log.info.call_args_list if c.args[0] == "archiver_triggered_legbot_wait_ended_run_still_going"]
+    assert len(ended) == 1
+    assert ended[0].kwargs["run_id"] == "r" and ended[0].kwargs["state"] == state
+    assert ended[0].kwargs["session_code"] == "194th" and ended[0].kwargs["hours_waited"] == 6
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_ends_on_a_failed_last_check_still_alerts():
+    """Alive earlier, but the last check got no answer: not known to be alive, so it is still a failure."""
+    import httpx
+
+    from ddp_sync.pipelines import openstates_archive as oa
+
+    n = int(oa._MAC_RUN_MAX_WAIT_SECONDS / oa._MAC_RUN_POLL_SECONDS)
+    replies = [(200, {"status": "running"})] * (n - 1) + [httpx.ConnectError("gone")]
+    client = _mac((202, {"run_id": "r"}), replies)
+    _sleep, alert, log = await _trigger(client)
+    assert alert.call_count == 1
+    assert "archiver_triggered_legbot_wait_ended_run_still_going" not in _events(log, "info")
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_ends_on_an_unknown_state_still_alerts():
+    client = _mac((202, {"run_id": "r"}), [(200, {"status": "queued"})])
+    _sleep, alert, _log = await _trigger(client)
     assert alert.call_count == 1
 
 

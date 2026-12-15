@@ -578,6 +578,16 @@ class _MacRunFailed(Exception):
     """The Mac run did not end well, or could not be followed; the message says why."""
 
 
+class _MacRunStillGoing(_MacRunFailed):
+    """SYNC-270: the wait ended but the Mac's last record says the run is alive (running / waiting). Not a failure: the Mac
+    run goes on and writes its own artifacts; the caller logs it quietly and posts no alert."""
+
+    def __init__(self, message: str, run_id: str, state: str) -> None:
+        super().__init__(message)
+        self.run_id = run_id
+        self.state = state
+
+
 def _describe(exc: BaseException) -> str:
     """An exception as text that is never empty (httpx's timeouts have an empty str(), which is how 11-15 logged
     `error=` with nothing after it)."""
@@ -591,6 +601,7 @@ async def _wait_for_mac_run(client: httpx.AsyncClient, url: str, headers: dict, 
     waited = 0.0
     failures = 0
     last_problem = ""
+    last_status = None
     while waited < _MAC_RUN_MAX_WAIT_SECONDS:
         await asyncio.sleep(_MAC_RUN_POLL_SECONDS)
         waited += _MAC_RUN_POLL_SECONDS
@@ -603,14 +614,19 @@ async def _wait_for_mac_run(client: httpx.AsyncClient, url: str, headers: dict, 
         except Exception as e:  # counted; a run is not given up on for one failed check
             failures += 1
             last_problem = _describe(e)
+            last_status = None  # SYNC-270: only an answered last check counts as "still alive"
             if failures >= _MAC_RUN_POLL_FAILURES_ALLOWED:
                 raise _MacRunFailed(f"the Mac did not answer {failures} checks in a row on run {run_id} "
                                     f"(last: {last_problem})") from e
             continue
         failures = 0
+        last_status = record.get("status")
         if record.get("status") in ("completed", "partial", "failed", "lost", "cancelled"):  # SYNC-196: "partial" ends the wait too; SYNC-268: so does "cancelled" (a `ddp-sync kill`)
             return record
-    raise _MacRunFailed(f"run {run_id} still not finished after {_MAC_RUN_MAX_WAIT_SECONDS / 3600:g} h")
+    message = f"run {run_id} still not finished after {_MAC_RUN_MAX_WAIT_SECONDS / 3600:g} h"
+    if last_status in ("running", "waiting"):  # SYNC-270: reachable and alive (the last check answered): not a failure
+        raise _MacRunStillGoing(message, run_id, last_status)
+    raise _MacRunFailed(message)
 
 
 def _mac_capable() -> bool:
@@ -733,6 +749,11 @@ async def _trigger_legbot_session_via_mac_wireguard(
                           "error": record.get("error")}
                 result["success"] = record.get("status") == "completed"
         success = bool(isinstance(result, dict) and result.get("success"))
+    except _MacRunStillGoing as e:  # SYNC-270: a run longer than the wait is not a failure; no error line, no alert
+        logger.info("archiver_triggered_legbot_wait_ended_run_still_going", jurisdiction=jurisdiction_iso2,
+                    session_code=session_code, run_id=e.run_id, state=e.state,
+                    hours_waited=_MAC_RUN_MAX_WAIT_SECONDS / 3600)
+        return
     except Exception as e:  # noqa: BLE001 -- must never affect the archive job's own result
         await _wireguard_trigger_failed(jurisdiction_iso2, session_code, _describe(e))
         return
