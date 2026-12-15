@@ -826,6 +826,10 @@ PLAN-push-button-onboarding.md, "2026-11-10: One pipeline per state". There is n
   (never during a running load); after it a timing entry (SYNC-231) needs none.
 - **Cadence review** covers every scraped state, reading `openstates_scrape:<state>` and, while that is empty, the retired
   `openstates_secondary_scrapes:<state>` (no longer written; expires within 30 days).
+  **SYNC-266:** the review re-registers the scrape jobs when a stored override differs from what the jobs were last registered
+  with (`before = dict(self._openstates_cadence)`, compared before it is overwritten), not only when it escalates. After a restart the
+  jobs hold the yaml floors, so the catch-up review brings back an override that is already nightly. Excluded states and a state held
+  for want of a timing entry are not counted as a difference; a failed re-registration leaves memory as it was, so the next review retries.
 - `openstates_scrape.escalation` and `openstates_scrape.scrapebot_fallback` moved out of the retired `secondary` block.
 - **Guard:** `tests/test_sync_152_one_pipeline_per_state.py` reads the real manifest (`OPENSTATES_ROOT`, else this Mac's
   default checkout) and the real `sync_schedule.yaml`: scraped states == job ids == manual targets, timing only for scraped
