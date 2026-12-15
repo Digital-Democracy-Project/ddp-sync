@@ -1170,10 +1170,20 @@ class UpdateScheduler:
             )
 
         changed = [v for v in verdicts if v["action"] != "none"]
-        # Always record what was resolved, even when nothing changed, so /schedule
-        # reports live values rather than only post-change ones.
-        self._openstates_cadence = cadences
-        if changed:
+        # SYNC-266: what the jobs were last registered with, read BEFORE it is overwritten below. After a restart the
+        # jobs hold the yaml floors, and a stored override that is already nightly gives a verdict of action "none",
+        # so `changed` alone would leave the live job on its floor while memory said nightly. A state the registration
+        # did not schedule (held for want of a timing entry) has no entry in `before` and is not drift, and an excluded
+        # state is skipped: the registration refuses its nightly, so a hand-written one would differ every day.
+        before = dict(self._openstates_cadence)
+        drifted = any(before.get(j, c) != c for j, c in cadences.items() if j not in excluded)
+        reregister = bool(changed) or drifted
+        if not reregister:
+            # Record what was resolved, even when nothing changed, so /schedule reports live values.
+            self._openstates_cadence = cadences
+        else:
+            # On success the registration records what it applied; on failure memory keeps `before`, so the next
+            # review sees the same difference and tries again.
             # The whole point: re-register so the new cadence is in force now, rather
             # than at the next process restart.
             try:
@@ -1195,7 +1205,7 @@ class UpdateScheduler:
             "openstates_cadence_review: completed",
             reviewed=len(verdicts),
             changed=len(changed),
-            rescheduled=bool(changed),
+            rescheduled=reregister,
             cadences=cadences,
             demotion_advice=[v["jurisdiction"] for v in verdicts if v["demotion_advice"]],
         )

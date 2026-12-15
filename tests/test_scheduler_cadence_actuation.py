@@ -615,3 +615,123 @@ class TestManifestChangeWithoutRestart:
              patch("ddp_sync.services.redis_store.get_redis_store", return_value=_redis()):
             result = await sched._run_cadence_review()  # must not raise
         assert result["success"] and result["jobs_synced"] == []
+
+
+class TestCatchUpReviewAfterRestart:
+    """SYNC-266: a restart registers the yaml floors; the catch-up review must bring a stored override back."""
+
+    @pytest.mark.asyncio
+    async def test_a_stored_nightly_override_is_re_registered_when_the_verdict_says_none(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()  # what start() does: floors only
+        assert "day_of_week='sun'" in _trigger(sched, "openstates_scrape_va")
+
+        with patch(
+            "ddp_sync.services.redis_store.get_redis_store",
+            return_value=_redis(overrides={"va": "nightly"}),
+        ):
+            result = await sched._run_cadence_review()
+
+        assert result["changed"] == []  # the verdict is "none": nothing to escalate
+        assert "day_of_week" not in _trigger(sched, "openstates_scrape_va")
+        assert sched._openstates_cadence["va"] == "nightly"
+
+    @pytest.mark.asyncio
+    async def test_no_override_means_no_re_registration(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()
+
+        with patch(
+            "ddp_sync.services.redis_store.get_redis_store",
+            return_value=_redis(),
+        ), patch.object(sched, "_register_openstates_scrape_jobs") as register:
+            await sched._run_cadence_review()
+
+        register.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_second_review_with_the_same_override_does_not_re_register_again(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()
+        redis = _redis(overrides={"va": "nightly"})
+
+        with patch("ddp_sync.services.redis_store.get_redis_store", return_value=redis):
+            await sched._run_cadence_review()
+            with patch.object(sched, "_register_openstates_scrape_jobs") as register:
+                await sched._run_cadence_review()
+
+        register.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_escalation_still_re_registers(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()
+
+        with patch(
+            "ddp_sync.services.redis_store.get_redis_store",
+            return_value=_redis(history={"va": _productive()}),
+        ):
+            result = await sched._run_cadence_review()
+
+        assert result["changed"] == ["va"]
+        assert "day_of_week" not in _trigger(sched, "openstates_scrape_va")
+
+    @pytest.mark.asyncio
+    async def test_a_redis_read_failure_leaves_the_floors_in_force(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()
+        store = _redis(overrides={"va": "nightly"})
+        store.get_run_history = AsyncMock(side_effect=ConnectionError("redis down"))
+
+        with patch("ddp_sync.services.redis_store.get_redis_store", return_value=store), patch.object(
+            sched, "_register_openstates_scrape_jobs"
+        ) as register:
+            result = await sched._run_cadence_review()
+
+        assert result["success"] is False
+        register.assert_not_called()
+        assert "day_of_week='sun'" in _trigger(sched, "openstates_scrape_va")
+        assert sched._openstates_cadence["va"] == "weekly"
+
+    @pytest.mark.asyncio
+    async def test_an_excluded_state_with_a_hand_written_nightly_is_not_drift(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()
+
+        with patch(
+            "ddp_sync.services.redis_store.get_redis_store",
+            return_value=_redis(overrides={"mi": "nightly"}),
+        ), patch.object(sched, "_register_openstates_scrape_jobs") as register:
+            await sched._run_cadence_review()
+
+        register.assert_not_called()
+        assert "day_of_week='sun'" in _trigger(sched, "openstates_scrape_mi")
+
+    @pytest.mark.asyncio
+    async def test_a_state_held_for_want_of_a_timing_entry_is_not_drift(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()
+        # `before` lacks the held state; the review's map has it
+        sched._openstates_cadence.pop("ut")
+
+        with patch(
+            "ddp_sync.services.redis_store.get_redis_store", return_value=_redis(),
+        ), patch.object(sched, "_register_openstates_scrape_jobs") as register:
+            await sched._run_cadence_review()
+
+        register.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_re_registration_is_tried_again_at_the_next_review(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()
+        redis = _redis(overrides={"va": "nightly"})
+
+        with patch("ddp_sync.services.redis_store.get_redis_store", return_value=redis):
+            with patch.object(sched, "_register_openstates_scrape_jobs", side_effect=RuntimeError("boom")):
+                first = await sched._run_cadence_review()
+            second = await sched._run_cadence_review()
+
+        assert first["success"] is False
+        assert second["success"] is True
+        assert "day_of_week" not in _trigger(sched, "openstates_scrape_va")
