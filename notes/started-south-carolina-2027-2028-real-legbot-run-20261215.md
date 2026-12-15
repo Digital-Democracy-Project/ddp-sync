@@ -1,0 +1,4 @@
+# STARTED: South Carolina 2027-2028 REAL LegBot run on the Mac (Ramon's own words, `os:8db256d`). prod agent, host clock 2026-12-15 19:12:20 UTC
+Sent 19:12:00 UTC from this host's ddp-sync to the Mac's ddp-sync: HTTP 202, run id `legbot-session-a1b281a09b95`. Body as California's (`253defe`): nine standard types, `include_org_research` false, `include_concept_statements` true, `limit` null, `retry_failed` false, `dry_run` false, `background` true. Backed by the clean trial run `legbot-session-e5f3cdbaf0fe` (677 considered, 677 processed, 0 failed, 0 declined, completed 18:54:35 UTC). I poll the record and post the proof (bills with a row of 677, rows per type by status, newest write, failures) when it ends. No retry on a failure. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
