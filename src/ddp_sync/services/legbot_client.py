@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -157,6 +158,17 @@ class LegBotDispatchError(Exception):
     """
 
 
+class LegBotInferenceTimeout(LegBotDispatchError):
+    """AGENTS-355: the local model began generating (CAMS's mlx_generation_started_at was set) and then did not finish within
+    the inference window. Raised ONLY in that branch of `_dispatch_and_await`, with the original message; a queue-wait
+    timeout, the legacy no-marker timeout, a poll failure, a failed task and a decline stay plain LegBotDispatchError. It is
+    the one error that makes the session pipeline retry the same piece once with Claude (`dispatch_with_claude_fallback`)."""
+
+    def __init__(self, message: str, task_id: str | None = None):
+        super().__init__(message)
+        self.task_id = task_id
+
+
 class EmptyBillTextError(LegBotDispatchError):
     """The bill text handed to a bill dispatch is not readable (SYNC-241: under MIN_BILL_TEXT_CHARS once page markers are
     removed). Raised BEFORE a CAMS task exists, so nothing is spent and nothing is written. Every ddp-sync read already
@@ -229,6 +241,8 @@ async def dispatch_bill_question(
     statements: list[str] | None = None,
     request_id: str | None = None,
     redo: dict | None = None,
+    force_backend: str | None = None,
+    on_task_created: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict:
     """Dispatch an analyze_bill task to LegBot and return its structured answer.
 
@@ -252,6 +266,9 @@ async def dispatch_bill_question(
         redo: a staff redo of one result: {"reason": one of LegBot's three codes, "note": optional,
             at most 500 characters} (ddp-agents docs/reference/legbot-redo-contract.md). Needs a
             request_id; LegBot refuses a redo without one before any model call.
+        force_backend (AGENTS-355): "claude" sends this one task to Claude whatever its size (LegBot's `force_backend`
+            payload key); None sends nothing, so the size rule decides as before.
+        on_task_created: see dispatch_bill_changelog.
 
     Returns:
         See _dispatch_and_await.
@@ -274,6 +291,8 @@ async def dispatch_bill_question(
         payload["topics_version"] = topic_list["version"]
     if statements is not None:
         payload["statements"] = list(statements)
+    if force_backend is not None:
+        payload["force_backend"] = force_backend
     if redo is not None and request_id is None:
         raise ValueError("a redo needs a request_id (the contract refuses one without)")
     if request_id is not None:
@@ -284,6 +303,7 @@ async def dispatch_bill_question(
         payload,
         question_type=question_type,
         timeout_seconds=timeout_seconds,
+        on_task_created=on_task_created,
     )
 
 
@@ -294,6 +314,7 @@ async def dispatch_bill_changelog(
     diff_format: str = "unified_diff_v1",
     timeout_seconds: float | None = None,
     on_task_created: Callable[[str], Awaitable[None]] | None = None,
+    force_backend: str | None = None,
 ) -> dict:
     """Dispatch a bill_changelog task to LegBot and return its structured answer.
 
@@ -350,6 +371,8 @@ async def dispatch_bill_changelog(
             "diff_format": diff_format,
             "question_type": "bill_changelog",
             "caller": "ddp_sync",
+            # AGENTS-355: only the fallback retry sends it; None leaves the key out and the size rule decides
+            **({"force_backend": force_backend} if force_backend is not None else {}),
         },
         question_type="bill_changelog",
         on_task_created=on_task_created,
@@ -831,10 +854,13 @@ async def _dispatch_and_await(
                 timeout_desc = f"inference timeout {timeout_seconds}s (generation had started)"
             else:
                 timeout_desc = f"queue-wait timeout {queue_wait_timeout_seconds}s (generation never started)"
-            raise LegBotDispatchError(
+            message = (
                 f"LegBot task {task_id} did not finish within its timeout window "
                 f"({timeout_desc}) (last status: {status})"
             )
+            if generation_started_seen and not legacy_no_marker_field:
+                raise LegBotInferenceTimeout(message, task_id=task_id)  # AGENTS-355
+            raise LegBotDispatchError(message)
 
     if status != "completed":
         if question_type == "judge_logo" and status == "failed":
@@ -950,3 +976,87 @@ async def check_task_status(task_id: str) -> dict:
         )
         resp.raise_for_status()
         return resp.json()
+
+
+# --- AGENTS-355: one Claude retry when the local model's inference times out -------------------------------------------
+# CAMS's answer carries no token usage, so the cost is an ESTIMATE: input from the text size (4 characters per token, the
+# value knowledge_base_embedding's _CHARS_PER_TOKEN uses; not imported, that module is unrelated and heavy) and a flat
+# output size, at Sonnet 5.5 prices. Reported as "estimated", never as a bill.
+CLAUDE_FALLBACK_CHARS_PER_TOKEN = 4
+CLAUDE_FALLBACK_OUTPUT_TOKENS = 2_000
+CLAUDE_FALLBACK_USD_PER_M_INPUT = 2.0
+CLAUDE_FALLBACK_USD_PER_M_OUTPUT = 10.0
+_CLAUDE_FALLBACK_BACKEND = "claude"
+
+
+def estimate_claude_fallback_cost_usd(input_chars: int) -> float:
+    """Estimated cost of ONE Claude retry of a piece whose prompt text is `input_chars` characters long."""
+    input_tokens = input_chars / CLAUDE_FALLBACK_CHARS_PER_TOKEN
+    return round(
+        input_tokens * CLAUDE_FALLBACK_USD_PER_M_INPUT / 1e6
+        + CLAUDE_FALLBACK_OUTPUT_TOKENS * CLAUDE_FALLBACK_USD_PER_M_OUTPUT / 1e6,
+        4,
+    )
+
+
+def _fallback_request_id(request_id: str | None) -> str | None:
+    """The retry's own request_id. CAMS keeps one task per (bot, request_id) and answers a repeat with the task it already
+    made, so reusing the stalled task's id would hand back the stalled task. None stays None: no id, no dedupe."""
+    if request_id is None:
+        return None
+    new = f"{request_id}.claude-fallback"
+    if len(new) > 120:  # CAMS accepts 1-120 of letters, digits and : . _ -
+        new = f"{hashlib.sha256(request_id.encode()).hexdigest()[:40]}.claude-fallback"
+    return new
+
+
+async def dispatch_with_claude_fallback(
+    call: Callable[[str | None, str | None, Callable[[str], Awaitable[None]] | None], Awaitable[dict]],
+    *,
+    events: list | None,
+    bill: str,
+    artifact_type: str,
+    input_chars: int,
+    request_id: str | None = None,
+) -> dict:
+    """Run `call(force_backend, request_id, on_task_created)` (the first try passes None for the last two hooks: exactly
+    the plain dispatch); on a LegBotInferenceTimeout (and only that) run it ONCE more with force_backend="claude" and a
+    new request_id, and return that answer. `events` None = no fallback (a caller
+    that did not opt in, or a dry run that makes no call): the timeout propagates as before.
+
+    A failure of the Claude retry (any exception, a second timeout included) is recorded and re-raised: no third try, and
+    nothing is written here, so the caller ends it like any failed dispatch. Each event appended to `events`:
+    artifact_type, outcome ("succeeded" | "failed"), task ids, request ids, estimated cost, and the retry's error."""
+    try:
+        return await call(None, request_id, None)  # the plain call: nothing extra reaches the dispatcher
+    except LegBotInferenceTimeout as first:
+        if events is None:
+            raise
+        stalled_task_id = first.task_id
+        retry_request_id = _fallback_request_id(request_id)
+        retry_ids: list[str] = []
+
+        async def _remember_retry(task_id: str) -> None:
+            retry_ids.append(task_id)
+
+        event = {
+            "artifact_type": artifact_type,
+            "bill": bill,
+            "stalled_task_id": stalled_task_id,
+            "retry_task_id": None,
+            "retry_request_id": retry_request_id,
+            "estimated_cost_usd": estimate_claude_fallback_cost_usd(input_chars),
+            "cost_basis": "estimated",
+        }
+        logger.warning("legbot_claude_fallback_started", **event, error=str(first))
+        try:
+            answer = await call(_CLAUDE_FALLBACK_BACKEND, retry_request_id, _remember_retry)
+        except Exception as exc:
+            event.update(outcome="failed", retry_task_id=retry_ids[-1] if retry_ids else None, error=str(exc))
+            events.append(event)
+            logger.info("legbot_claude_fallback_outcome", **event)
+            raise
+        event.update(outcome="succeeded", retry_task_id=retry_ids[-1] if retry_ids else None)
+        events.append(event)
+        logger.info("legbot_claude_fallback_outcome", **event)
+        return answer
