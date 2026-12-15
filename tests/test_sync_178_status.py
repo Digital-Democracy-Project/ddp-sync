@@ -394,3 +394,98 @@ async def test_a_run_that_starts_while_the_keyspace_is_read_is_not_missed(redis,
     data = await status_report.collect()
     assert [r["run_id"] for r in data["running"]] == ["late-run"]
     assert data["restart"]["safe"] is False
+
+
+# ---- SYNC-271: the no-resume marker on `status` ----
+
+NO_RESUME_KEY = "ddp:legbot_session:no_resume"
+
+
+@pytest.mark.asyncio
+async def test_a_set_no_resume_marker_shows_one_line_with_when_it_expires(redis, no_scheduler):
+    redis.strings[NO_RESUME_KEY] = "2026-12-15T18:00:00+00:00"
+    redis.ttls[NO_RESUME_KEY] = 5 * 3600 + 30 * 60 + 10
+    data = await status_report.collect()
+    marker = data["no_resume"]
+    assert marker["set"] is True and marker["set_at"] == "2026-12-15T18:00:00+00:00" and marker["expires_in_s"] == 19810
+    expected = datetime.fromisoformat(data["generated_at"]).timestamp() + 19810
+    assert abs(datetime.fromisoformat(marker["expires_at"]).timestamp() - expected) < 5
+    text = status_report.format_text(data)
+    matching = [line for line in text.splitlines() if "no-resume" in line]
+    assert len(matching) == 1
+    assert "set (since 12-15 18:00 UTC" in matching[0] and "(in 330m)" in matching[0] and "no-resume --clear" in matching[0]
+    assert text.startswith("LegBot runs: not paused\nno-resume is set")  # right under the pause line, before "Safe to restart"
+
+
+@pytest.mark.asyncio
+async def test_no_marker_prints_nothing_and_the_json_says_not_set(redis, no_scheduler):
+    data = await status_report.collect()
+    assert data["no_resume"] == {"set": False}
+    assert "no-resume" not in status_report.format_text(data)
+
+
+@pytest.mark.asyncio
+async def test_a_marker_with_no_ttl_says_no_expiry_instead_of_inventing_one(redis, no_scheduler):
+    redis.strings[NO_RESUME_KEY] = "2026-12-15T18:00:00+00:00"  # the fake answers -1 (no expiry) for a key with no TTL
+    data = await status_report.collect()
+    assert data["no_resume"]["set"] is True and data["no_resume"]["expires_at"] is None and data["no_resume"]["expires_in_s"] is None
+    assert "no expiry time is recorded" in status_report.format_text(data)
+
+
+@pytest.mark.asyncio
+async def test_an_expired_marker_is_not_shown(redis, no_scheduler):
+    redis.strings[NO_RESUME_KEY] = "x"
+    redis.ttls[NO_RESUME_KEY] = 100
+    assert (await status_report.collect())["no_resume"]["set"] is True
+    redis.strings.pop(NO_RESUME_KEY)  # Redis dropped it when the 6 hours ran out
+    data = await status_report.collect()
+    assert data["no_resume"] == {"set": False} and "no-resume" not in status_report.format_text(data)
+
+
+@pytest.mark.asyncio
+async def test_status_never_writes_or_clears_the_marker(redis, no_scheduler):
+    redis.strings[NO_RESUME_KEY] = "2026-12-15T18:00:00+00:00"
+    redis.ttls[NO_RESUME_KEY] = 3600
+    writes = []
+    for name in ("set", "delete", "expire", "hset", "lpush"):
+        async def record(*a, _n=name, **k):
+            writes.append(_n)
+        setattr(redis, name, record)
+    await status_report.collect()
+    assert redis.strings == {NO_RESUME_KEY: "2026-12-15T18:00:00+00:00"} and redis.ttls == {NO_RESUME_KEY: 3600}
+    assert "set" not in writes and "delete" not in writes and "expire" not in writes
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_marker_is_named_not_guessed(redis, no_scheduler):
+    async def broken_get(key):
+        raise ConnectionError("down")
+    redis.get = broken_get
+    data = await status_report.collect()
+    assert "no_resume marker" in data["unreadable"] and data["no_resume"] == {"set": None}
+    assert "no-resume is set" not in status_report.format_text(data)
+
+
+@pytest.mark.asyncio
+async def test_no_redis_gives_a_not_known_marker_in_json(monkeypatch, no_scheduler):
+    monkeypatch.setattr(status_report, "_client", lambda: None)
+    monkeypatch.setattr(activity, "_client", lambda: None)
+    monkeypatch.setattr(status_report, "_fargate_jobs", list)
+    assert (await status_report.collect())["no_resume"] == {"set": None}
+
+
+@pytest.mark.asyncio
+async def test_a_marker_that_runs_out_between_the_read_and_the_ttl_is_not_shown(redis, no_scheduler):
+    redis.strings[NO_RESUME_KEY] = "2026-12-15T18:00:00+00:00"
+    redis.ttls[NO_RESUME_KEY] = -2  # Redis answers -2 for a key that is gone
+
+    data = await status_report.collect()
+    assert data["no_resume"] == {"set": False} and "no-resume" not in status_report.format_text(data)
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_stored_time_shows_a_question_mark_and_does_not_crash(redis, no_scheduler):
+    redis.strings[NO_RESUME_KEY] = "not a time"
+    redis.ttls[NO_RESUME_KEY] = 600
+    text = status_report.format_text(await status_report.collect())
+    assert "no-resume is set (since ?, expires " in text and "(in 10m)" in text

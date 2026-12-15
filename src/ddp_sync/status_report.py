@@ -80,6 +80,25 @@ async def _locks(client, keys: dict[str, list[str]]) -> list[dict[str, Any]]:
     return out
 
 
+async def _no_resume(client) -> dict[str, Any]:
+    """SYNC-271: is the do-not-resume marker (SYNC-211) set, since when, and when does it expire. Read only: a GET and a TTL, never
+    a write or a clear. The key and its value come from the pipeline that writes it; the expiry is read the way `_locks` reads one
+    (no TTL left = `None`, "unknown", not a made-up time)."""
+    from ddp_sync.pipelines.scraper_triggered_legbot import NO_RESUME_KEY
+
+    value = await client.get(NO_RESUME_KEY)
+    if value is None:
+        return {"set": False}
+    ttl = await client.ttl(NO_RESUME_KEY)
+    if ttl == -2:  # Redis: no such key. It ran out between the GET and the TTL: not set (-1 = set with no expiry)
+        return {"set": False}
+    return {
+        "set": True, "set_at": _text(value),
+        "expires_at": (datetime.fromtimestamp(datetime.now(UTC).timestamp() + ttl, UTC).isoformat() if ttl and ttl > 0 else None),
+        "expires_in_s": ttl if ttl and ttl > 0 else None,
+    }
+
+
 async def _json_values(client, keys: list[str]) -> list[tuple[str, dict[str, Any]]]:
     out = []
     for key in keys:
@@ -154,7 +173,7 @@ async def collect() -> dict[str, Any]:
     unreadable: list[str] = []
     data: dict[str, Any] = {"generated_at": datetime.now(UTC).isoformat(), "running": activity.running(),
                             "background_session_runs": [], "sync_tasks": [], "legbot_tasks": [], "fargate_jobs": [],
-                            "locks": [], "recent": [], "unreadable": unreadable}
+                            "locks": [], "recent": [], "no_resume": {"set": None}, "unreadable": unreadable}
     client = _client()
     if client is None:
         unreadable.append("redis (locks, LegBot tasks, background runs, recent runs)")
@@ -173,6 +192,10 @@ async def collect() -> dict[str, Any]:
                 except Exception:  # noqa: BLE001
                     unreadable.append(name)
         data["recent"] = await activity.recent()
+        try:
+            data["no_resume"] = await _no_resume(client)  # SYNC-271
+        except Exception:  # noqa: BLE001
+            unreadable.append("no_resume marker")
     try:
         data["fargate_jobs"] = _fargate_jobs()
     except Exception:  # noqa: BLE001
@@ -268,10 +291,22 @@ def _pause_lines(pause: dict[str, Any], now: datetime) -> list[str]:
     return lines + [""]
 
 
+def _no_resume_line(marker: dict[str, Any]) -> list[str]:
+    """SYNC-271: one line while the do-not-resume marker is set, nothing otherwise (an unreadable marker is named under "Could not
+    read", not guessed). The marker stores when it was set, not by whom."""
+    if marker.get("set") is not True:
+        return []
+    expiry = (f"expires {_clock(marker['expires_at'])} (in {marker['expires_in_s'] // 60}m)" if marker.get("expires_at")
+              else "no expiry time is recorded")
+    return [(f"no-resume is set (since {_clock(marker.get('set_at'))}, {expiry}): the next start-up marks LegBot session runs "
+             "lost instead of resuming them; `ddp-sync no-resume --clear` withdraws it")]
+
+
 def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
     """The plain text `ddp-sync status` prints."""
     now = now or datetime.now(UTC)
-    lines: list[str] = _pause_lines(data.get("pause") or {"state": "running"}, now)
+    pause_lines = _pause_lines(data.get("pause") or {"state": "running"}, now)
+    lines: list[str] = pause_lines[:-1] + _no_resume_line(data.get("no_resume") or {}) + pause_lines[-1:]  # SYNC-271
     restart = data.get("restart") or restart_safety(data)
     if restart["safe"] is True:
         lines.append("Safe to restart: yes (nothing running would be interrupted, as of this moment)")

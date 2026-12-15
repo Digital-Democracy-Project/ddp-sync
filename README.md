@@ -787,7 +787,7 @@ A bill that has not stopped after 30 s says "being cancelled": the run writes `c
 still-open session can start a new run.
 
 Install once per host, from the checkout the service runs: `sudo ln -sf "$PWD/scripts/ddp-sync" /usr/local/bin/ddp-sync`
-(`DDP_SYNC_URL` if the service is not on `http://localhost:8001`). `ddp-sync status --json` prints the JSON. `status` is read only (`pause`, `resume`, `kill` and `no-resume` are the commands that change something); the API
+(`DDP_SYNC_URL` if the service is not on `http://localhost:8001`). `ddp-sync status --json` prints the JSON. `status` is read only (`pause`, `resume`, `kill` and `no-resume` are the commands that change something); while the `no-resume` marker (SYNC-211) is set, `status` shows one line saying so and when it expires (`status --json`: `no_resume.set`, true, false, or null when it could not be read); the API
 key is read through ddp-sync's own settings and never printed.
 
 Reinstall the plist (after editing it) and full recovery steps are in
