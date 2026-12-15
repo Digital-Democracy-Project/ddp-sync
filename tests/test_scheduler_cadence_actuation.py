@@ -735,3 +735,52 @@ class TestCatchUpReviewAfterRestart:
         assert first["success"] is False
         assert second["success"] is True
         assert "day_of_week" not in _trigger(sched, "openstates_scrape_va")
+
+
+class TestPendingCatchUpSurvivesReRegistration:
+    """SYNC-266: a manifest rollout right after a restart re-registers the jobs; the waiting catch-up review must survive it."""
+
+    def _review_job(self, sched):
+        return next(j for j in sched.scheduler.get_jobs() if j.id == "openstates_cadence_review")
+
+    @pytest.mark.asyncio
+    async def test_a_re_registration_keeps_the_pending_catch_up(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs()  # startup: catch-up 300 s from now
+        sched.scheduler.start(paused=True)
+        try:
+            pending = self._review_job(sched).next_run_time
+            assert pending - datetime.now(timezone.utc) < timedelta(minutes=6)
+
+            sched._register_openstates_scrape_jobs({"va": "nightly"})  # what a rollout's reload does
+
+            assert self._review_job(sched).next_run_time == pending
+        finally:
+            sched.scheduler.shutdown(wait=False)
+
+    @pytest.mark.asyncio
+    async def test_a_re_registration_with_no_pending_catch_up_leaves_the_daily_cron(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs({})  # not a startup registration: no catch-up
+        sched.scheduler.start(paused=True)
+        try:
+            before = self._review_job(sched).next_run_time
+            assert before.hour == 0 and before.minute == 30
+            sched._register_openstates_scrape_jobs({})
+            assert self._review_job(sched).next_run_time == before
+        finally:
+            sched.scheduler.shutdown(wait=False)
+
+    @pytest.mark.asyncio
+    async def test_a_pending_run_later_than_the_cron_is_not_kept(self):
+        sched = _scheduler(cadence_enabled="true")
+        sched._register_openstates_scrape_jobs({})
+        sched.scheduler.start(paused=True)
+        try:
+            cron = self._review_job(sched).next_run_time
+            sched.scheduler.modify_job("openstates_cadence_review", next_run_time=cron + timedelta(days=3))
+            assert self._review_job(sched).next_run_time == cron + timedelta(days=3)
+            sched._register_openstates_scrape_jobs({})
+            assert self._review_job(sched).next_run_time == cron
+        finally:
+            sched.scheduler.shutdown(wait=False)

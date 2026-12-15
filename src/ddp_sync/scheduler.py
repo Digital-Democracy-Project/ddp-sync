@@ -1024,6 +1024,15 @@ class UpdateScheduler:
             # a review that fires into a half-warm process just fails and logs.
             delay = int(cadence_cfg.get("startup_review_delay_s", 300))
             job_kwargs["next_run_time"] = datetime.now(_UTC) + timedelta(seconds=delay)
+        else:
+            # SYNC-266: a re-registration that is not the startup one (a manifest rollout or a sync_schedule.yaml edit within the
+            # first minutes after a restart) must not discard a catch-up review that is still waiting: replacing the job
+            # with the bare cron moves its next run to the next 00:30. Keep the pending run when it is sooner than the cron's.
+            existing = self.scheduler.get_job("openstates_cadence_review") if self.scheduler.running else None
+            pending = getattr(existing, "next_run_time", None)
+            cron_next = CronTrigger(hour=rh, minute=rm, timezone=_UTC).get_next_fire_time(None, datetime.now(_UTC))
+            if pending is not None and cron_next is not None and pending < cron_next:
+                job_kwargs["next_run_time"] = pending
 
         self._add_job_replacing(
             self._run_cadence_review,
