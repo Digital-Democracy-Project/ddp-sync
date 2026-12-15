@@ -1,0 +1,4 @@
+# OWN WORDS (recorded before acting; `/go` pop-up at this host, 2026-12-15 14:25:56 UTC): ddp-sync update to `05008317743d6f777aa642b6b39d79f1d1e51261` (SYNC-266, request `5525453`)
+* **Ramon's own words (typed over the pop-up that offered "when nothing is in flight" or "now"): "i just paused the legbot run. you're clear to deploy"**. I read it as: go **now**, with the in-flight jobs accepted (Massachusetts' Fargate task is resumed by the service; Virginia's LegBot hand-off poll ends, the Mac run continues), **and the LegBot run on the Mac paused by him** (the host's own pause still reads "not paused": his pause is on the Mac). The diff read: 3 files (+197/-5): `scheduler.py`, a new test file, `primitives.md`; rollback tag from the last update. After the restart: no manifest rollout for 6 minutes; the dev's after-reads follow. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
