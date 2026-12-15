@@ -750,7 +750,7 @@ class TestPendingCatchUpSurvivesReRegistration:
         sched.scheduler.start(paused=True)
         try:
             pending = self._review_job(sched).next_run_time
-            assert pending - datetime.now(timezone.utc) < timedelta(minutes=6)
+            assert pending - datetime.now(pending.tzinfo) < timedelta(minutes=6)
 
             sched._register_openstates_scrape_jobs({"va": "nightly"})  # what a rollout's reload does
 
