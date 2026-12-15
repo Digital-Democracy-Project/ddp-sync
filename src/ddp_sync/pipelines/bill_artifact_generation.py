@@ -78,6 +78,7 @@ from ddp_sync.services.legbot_client import (
     check_task_status,
     dispatch_bill_changelog,
     dispatch_bill_question,
+    dispatch_with_claude_fallback,
     read_task_result,
 )
 from ddp_sync.services.local_openstates_client import (
@@ -431,8 +432,13 @@ async def generate_and_store_bill_artifact(
     request_id: str | None = None,
     redo: dict | None = None,
     write_failed_row: bool = True,
+    fallback_events: list | None = None,
 ) -> dict:
     """Dispatch to LegBot, then persist the result to ddp-broker-py.
+
+    fallback_events (AGENTS-355): a list = opt in to ONE Claude retry when the local model's inference times out
+    (legbot_client.dispatch_with_claude_fallback appends one event per fallback to it); the retried answer is stored like
+    any other. None (the default, every caller but the session pipeline) = no fallback, a timeout propagates as before.
 
     write_failed_row (SYNC-206): False for the "redo older versions" run, which writes over a row that already holds a
     good answer. When LegBot cannot answer now (insufficient_information, no valid topics) nothing is written and the
@@ -540,9 +546,15 @@ async def generate_and_store_bill_artifact(
         generation_config = {"bill_topics_list_version": taxonomy["version"]}
 
     # The answer is checked against the same list LegBot was given (AGENTS-181 takes it from the request).
-    redo_args = {"request_id": request_id, "redo": redo} if request_id is not None else {}
-    dispatch_result = await dispatch_bill_question(
-        resolved_bill_source, question_type, topic_list=taxonomy, **redo_args)
+    async def _call(force_backend, retry_request_id, on_task_created):
+        extra = {"request_id": retry_request_id, "redo": redo} if retry_request_id is not None else {}
+        if force_backend is not None:  # AGENTS-355: only the Claude retry sends these two; the first try is unchanged
+            extra.update(force_backend=force_backend, on_task_created=on_task_created)
+        return await dispatch_bill_question(resolved_bill_source, question_type, topic_list=taxonomy, **extra)
+
+    dispatch_result = await dispatch_with_claude_fallback(
+        _call, events=fallback_events, bill=bill_openstates_id, artifact_type=artifact_type,
+        input_chars=len(resolved_bill_source), request_id=request_id)
     answer = dispatch_result["answer"]
     model_name = dispatch_result.get("backend")
     if _is_bill_text_empty_decline(answer):  # SYNC-241: before the failed-row branch below
@@ -843,6 +855,7 @@ async def _dispatch_and_write_changelog(
     broker_api_base: str | None,
     broker_api_token: str | None,
     write_failed_row: bool = True,
+    fallback_events: list | None = None,
 ) -> dict:
     """Dispatch one already-resolved version transition to LegBot and persist
     it as a bill_changelog BillArtifact attached to version_date/version_note
@@ -913,11 +926,28 @@ async def _dispatch_and_write_changelog(
         )
 
     try:
-        dispatch_result = await dispatch_bill_changelog(
-            old_bill_source=old_bill_source,
-            diff_source=diff_source,
-            on_task_created=_track,
-        )
+        async def _call(force_backend, _request_id, remember):
+            nonlocal dispatched_task_id
+            if dispatched_task_id is not None:
+                # AGENTS-355: the stalled first task is dead (cancelled); its recovery record must not outlive it
+                await get_redis_store().delete_legbot_task(dispatched_task_id)
+                dispatched_task_id = None
+
+            async def _both(task_id: str) -> None:
+                await _track(task_id)
+                if remember is not None:
+                    await remember(task_id)
+
+            return await dispatch_bill_changelog(
+                old_bill_source=old_bill_source,
+                diff_source=diff_source,
+                on_task_created=_both,
+                **({"force_backend": force_backend} if force_backend is not None else {}),
+            )
+
+        dispatch_result = await dispatch_with_claude_fallback(
+            _call, events=fallback_events, bill=bill_openstates_id, artifact_type="bill_changelog",
+            input_chars=len(old_bill_source) + len(diff_source))
         # SYNC-240: an unchanged-text hop ("" diff) is handed to LegBot so it can answer "no change to the law text". A
         # LegBot that does not know that answer yet declines an empty diff as `diff_unavailable` (AGENTS-311 is the fix).
         # That decline is not a real failure of this hop: writing a failed row would count as "present" under the
@@ -1260,6 +1290,7 @@ async def generate_and_store_bill_changelog(
     target_artifact_id: int | None = None,
     broker_api_base: str | None = None,
     broker_api_token: str | None = None,
+    fallback_events: list | None = None,
 ) -> dict:
     """Dispatch bill_changelog to LegBot, then persist the result(s) to
     ddp-broker-py -- the 8th BillArtifact type, not part of
@@ -1714,6 +1745,7 @@ async def generate_and_store_bill_changelog(
                 target_artifact_id=target_artifact_id if is_requested_version else None,
                 broker_api_base=broker_api_base,
                 broker_api_token=broker_api_token,
+                fallback_events=fallback_events,
             )
         except (LegBotDispatchError, BrokerClientError) as exc:
             logger.warning(

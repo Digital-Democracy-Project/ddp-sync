@@ -1054,9 +1054,11 @@ async def _process_bill_inner(
             return  # next artifact_type
         await _hold()  # SYNC-209: a bill that gets here has model work; one that was skipped never did
         dispatch_started = time.monotonic()
+        fallback_events: list = []  # AGENTS-355: filled by the dispatch when it retried this piece with Claude
         try:
             if artifact_type == "bill_changelog":
                 artifact_result = await generate_and_store_bill_changelog(
+                    fallback_events=fallback_events,
                     bill_openstates_id=bill_openstates_id,
                     jurisdiction=jurisdiction_iso2,
                     session_code=session_code,
@@ -1075,6 +1077,7 @@ async def _process_bill_inner(
                 )
             else:
                 artifact_result = await generate_and_store_bill_artifact(
+                    fallback_events=fallback_events,
                     bill_openstates_id=bill_openstates_id,
                     jurisdiction=jurisdiction_iso2,
                     session_code=session_code,
@@ -1140,6 +1143,8 @@ async def _process_bill_inner(
                 result["text_source_unreachable"] = True  # SYNC-259: counted in the run summary
             result["artifacts_failed"].append(artifact_type)
         finally:
+            if fallback_events:  # AGENTS-355: kept on the bill's result, summed into the run's end line
+                result.setdefault("claude_fallbacks", []).extend(fallback_events)
             result["artifact_durations_seconds"][artifact_type] = round(
                 time.monotonic() - dispatch_started, 3
             )
@@ -1453,6 +1458,8 @@ async def run_legbot_pipeline(
             "truncated": bool,         # True if more bills exist beyond bills_considered
             "duration_seconds": float, # whole-run wall-clock time
             "peak_memory_mb": float,   # this process' peak RSS so far, at run end
+            "claude_fallbacks_attempted": int,   # AGENTS-355: present only when > 0, with _succeeded, _failed,
+                                                  # claude_fallback_estimated_cost_usd and claude_fallback_cost_basis
             "results": [               # one entry per bill, in candidate order
                                         # (asyncio.gather preserves input order
                                         # regardless of completion order under
@@ -1464,6 +1471,8 @@ async def run_legbot_pipeline(
                     "artifacts_declined": [str],   # SYNC-248: a failed row LegBot labelled decline_kind=model_decline
                                                     # (read the text, could not answer); counted here, NOT in
                                                     # artifacts_failed. No label (an older LegBot) = artifacts_failed.
+                    "claude_fallbacks": [dict],    # AGENTS-355: present only when a piece's local inference timed out and
+                                                    # was retried once with Claude (artifact_type, outcome, task ids, est. cost)
                     "artifacts_failed": [str],     # SYNC-24: covers BOTH a raised
                                                     # dispatch/persistence exception AND a
                                                     # normal return with a written
@@ -1733,6 +1742,16 @@ async def run_legbot_pipeline(
     }
     # SYNC-259: a bill that failed because api-v3 did not answer, or got nothing though its text exists, is counted and
     # makes the run "partial" (every bill: "failed"); a run without such bills keeps its summary exactly as before.
+    # AGENTS-355: the Claude retries of locally timed-out pieces; a run with none keeps its summary exactly as before
+    fallback_events = [e for r in results for e in (r.get("claude_fallbacks") or [])]
+    if fallback_events:
+        summary.update(
+            claude_fallbacks_attempted=len(fallback_events),
+            claude_fallbacks_succeeded=sum(1 for e in fallback_events if e["outcome"] == "succeeded"),
+            claude_fallbacks_failed=sum(1 for e in fallback_events if e["outcome"] == "failed"),
+            claude_fallback_estimated_cost_usd=round(sum(e["estimated_cost_usd"] for e in fallback_events), 4),
+            claude_fallback_cost_basis="estimated",  # CAMS's answer carries no token usage: text size x Sonnet 5.5 prices
+        )
     text_unreachable = sum(1 for r in results if r.get("text_source_unreachable"))
     all_na_with_text = sum(1 for r in results if r.get("all_not_applicable_with_text"))
     if text_unreachable or all_na_with_text:
@@ -1754,6 +1773,7 @@ async def run_legbot_pipeline(
         bills_skipped_empty=summary["bills_skipped_empty"],
         artifacts_declined=summary["artifacts_declined"],
         artifacts_failed=summary["artifacts_failed"],
+        **{k: v for k, v in summary.items() if k.startswith("claude_fallback")},
     )
     if include_policy_statement:
         logger.info("session_pipeline_policy_statement_run_status", run_id=run_id, status=status, bills_failed=failed_bills,
