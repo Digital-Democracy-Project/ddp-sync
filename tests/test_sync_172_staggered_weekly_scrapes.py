@@ -9,7 +9,9 @@ manifest's: a temp manifest stands in for ddp-open-states here, and the SYNC-152
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
@@ -89,7 +91,7 @@ EXPECTED = {
     "nv": ("sat", "12", "0"), "or": ("sat", "12", "0"),
     "fl": ("sun", "2", "0"), "mi": ("sun", "2", "0"),
     "ar": ("tue", "12", "0"),  # SYNC-231
-    "nh": ("wed", "12", "0"),  # SYNC-250
+    "nh": ("wed", "3", "30"),  # SYNC-250
     "wi": ("thu", "12", "0"),  # SYNC-252
     "tn": ("wed", "12", "0"),  # SYNC-249
     "sc": ("fri", "12", "0"),  # SYNC-266
@@ -132,3 +134,42 @@ def test_south_carolina_runs_friday_noon_clear_of_the_long_runs_and_the_people_j
     nightly_end = max(scrape.state_timing(REAL, j)["hour"] for j in TIMING if scrape.state_timing(REAL, j)["floor"] == "nightly") + 7
     assert sc["hour"] >= nightly_end  # pa starts 04:00 and runs ~7 h
     assert REAL["people_pull"]["sync_time_utc"] == "03:00" and sc["day"] != REAL["people_refresh"]["sync_day"]
+
+
+# SYNC-250: a state that bans scraping outside a window (local time zone, first allowed hour, last allowed hour) must not be
+# scheduled inside its ban. The window is the legislature's own rule (scrapers/nh/bills.py: "NH bans scraping between 6am and 9pm").
+SCRAPING_WINDOWS = {"nh": ("America/New_York", 21, 6)}
+LONGEST_RUN_HOURS = 3  # NH's one-session run measured 55 min end to end (2026-12-15); the whole-session estimate was 1 to 3 h
+
+
+def _local_hours_of_run(start_utc, hours, tz):
+    return [(start_utc + timedelta(hours=h)).astimezone(tz) for h in range(hours + 1)]
+
+
+def _inside(local, first, last):
+    return local.hour >= first or local.hour < last
+
+
+def test_a_state_that_bans_scraping_part_of_the_day_never_starts_or_runs_inside_the_ban():
+    """Every date of a year (both sides of daylight saving), start and every hour of the longest run must be inside the allowed window."""
+    day_names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    for state, (zone, first, last) in SCRAPING_WINDOWS.items():
+        t = scrape.state_timing(REAL, state)
+        tz = ZoneInfo(zone)
+        day = datetime(2027, 1, 1, tzinfo=UTC)
+        checked = 0
+        while day.year == 2027:
+            if t["floor"] == "nightly" or day_names[day.weekday()] == t["day"]:
+                start = day.replace(hour=t["hour"], minute=t["minute"])
+                bad = [x for x in _local_hours_of_run(start, LONGEST_RUN_HOURS, tz) if not _inside(x, first, last)]
+                assert bad == [], f"{state} scheduled {start:%Y-%m-%d %H:%M}Z runs inside its ban at {bad[0]}"
+                checked += 1
+            day += timedelta(days=1)
+        assert checked >= 52
+
+
+def test_the_ban_check_fails_for_the_old_noon_start():
+    """The check itself: 12:00 UTC is 07:00 Eastern in winter and 08:00 in summer, both inside the ban."""
+    tz = ZoneInfo("America/New_York")
+    for start in (datetime(2027, 1, 13, 12, tzinfo=UTC), datetime(2027, 7, 14, 12, tzinfo=UTC)):
+        assert not _inside(start.astimezone(tz), 21, 6)

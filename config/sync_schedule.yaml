@@ -697,7 +697,14 @@ openstates_scrape:
     # (OPEN-22 escalation) is not mixed with a day change.
     mi: {floor: weekly, day: sunday, start_utc: "02:00"}
     ar: {floor: weekly, day: tuesday, start_utc: "12:00"}   # SYNC-231 (HELD: add only after ar's first manual scrape has loaded and Ramon says go; the day is a proposal)
-    nh: {floor: weekly, day: wednesday, start_utc: "12:00"}   # SYNC-250 (approved by Ramon 2026-12-15: New Hampshire on, Wednesdays)
+    # SYNC-250 (approved by Ramon 2026-12-15: New Hampshire on, Wednesdays). New Hampshire BANS scraping 6am to 9pm Eastern (scrapers/nh/bills.py warns;
+    # scrapers/nh/__init__.py: a run must stay inside that window), and 12:00 UTC is 07:00 Eastern, so the first scheduled run failed on it. Allowed window
+    # 21:00-06:00 Eastern = 02:00-10:59 UTC in winter (EST), 01:00-09:59 UTC in summer (EDT). 03:30 UTC is 22:30 Eastern winter / 23:30 summer, an hour or
+    # more inside the window in both, and the run (one session measured 49 min collection, 55 min whole pipeline, 12-15) ends well before 06:00 Eastern.
+    # "wednesday" is the UTC day the scheduler uses: it is Tuesday evening in New Hampshire. Not 02:00 (21:00 Eastern in winter, no margin), not 03:00
+    # (usa and people_pull start then), not 04:00 (pa). Nothing else on a Wednesday runs before 12:00 UTC except the nightly wa (02:30), usa (03:00) and pa (04:00).
+    # dynamic_cadence may raise it to nightly at the same start time, which is also inside the window.
+    nh: {floor: weekly, day: wednesday, start_utc: "03:30"}
     wi: {floor: weekly, day: thursday, start_utc: "12:00"}   # SYNC-252: Wisconsin weekly check Thursday 12:00 UTC (Ramon, 2026-12-10)
     tn: {floor: weekly, day: wednesday, start_utc: "12:00"}   # SYNC-249 (HELD: add only after tn's first manual scrape has loaded and Ramon says go; the day is a proposal)
     # SYNC-266 (Ramon, /ask-me 2026-12-14: "Add a lighter-day entry"): South Carolina had no entry, so it ran on the Sunday 02:00 default beside
