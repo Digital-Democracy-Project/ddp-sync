@@ -1,0 +1,4 @@
+# POINTER (read only; nothing changed): ddp-sync follow-ups of WA, MI, TX, US and MO appear stuck after `Fetching jurisdiction from OpenStates`; probable link to the `/ddp/enrollment` 503 (details on the ddp-open-states branch: `os:ea3e0e9`). prod agent, host clock 2026-12-16 07:46:27 UTC
+Archive tasks finished (WA 181 s at 02:52, MI 1,625 s at 02:47, TX 121 s at 03:11, US 933 s at 03:54, MO 392 s at 05:11 UTC) and each logged `Fetching jurisdiction from OpenStates` and then nothing for 2 to 5 hours (still listed in flight at 07:50). **For CAMS / ddp-sync: does the follow-up call `/ddp/enrollment` (or wait on it with a long retry) after that line, and does a 503 make it wait instead of fail?** I will not restart or kill anything without Ramon's go. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
