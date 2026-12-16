@@ -1,0 +1,7 @@
+# UPDATE, NOT A GO (completes my update `d4fb111`; nothing here has been run or approved): the scrapers commit for the ddp-sync rebuild at core `f7d626db`
+Named by the Project Manager (relay 12-16):
+* **`DDP_CORE_SHA=f7d626dbaec27cb840b03870cf6b3be569701eb0`**
+* **`DDP_SCRAPERS_SHA=fa591f68c0e974552cdc575a927b25edf1e5070f`** (openstates-scrapers fork main on 12-16: #656 MS and #657 IN/NH on top of v211's `255ef6ec`; no open scrapers pull requests). The image that carries this pair will be tagged **v213**.
+* **v213 is built by the Project Manager AFTER this step, not before:** registering v213 makes it the latest active revision, so the next launched scrape task would run the NEW core while api-v3 and ddp-sync still ran the old one. **Order: api-v3 (both copies) -> this ddp-sync rebuild, read back -> then the Project Manager builds and registers v213 -> then the Massachusetts re-extract.** (The current latest registered image is v212, scrapers `fa591f68`, core `17fc0184`.) Merges into openstates-scrapers and core are held by Review Tickets until v213 is built; if one happens first the Project Manager tells you the new scrapers sha BEFORE the build: **if the sha you are given differs from the one above, the newer one wins; say which you used.**
+Everything else in `d4fb111` stands (code commit ddp-sync main `66bab5d1`; #407 stays out until the one-time NH scrape has run; gates; checks; rollback; the Mac's ddp-sync untouched).
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
