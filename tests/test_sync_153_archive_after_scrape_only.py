@@ -145,7 +145,7 @@ def _config():
 
 @pytest.mark.parametrize("state,hours", [
     # sessions x (scrape Fargate wait + RDS load 2 h) + 3 archive attempts x 12 h + 30 min + 2 h retry delays + 1 h
-    ("usa", 2 * (12 + 2) + 3 * 12 + 2.5 + 1),   # two sessions: 67.5 h
+    ("usa", 4 * (12 + 2) + 3 * 12 + 2.5 + 1),   # four sessions (119th + 120th Congress, both chambers; SYNC-172): 95.5 h
     ("ma", 1 * (24 + 2) + 3 * 12 + 2.5 + 1),    # MA's 24 h scrape wait (OPEN-476): 65.5 h
     ("pa", 1 * (12 + 2) + 3 * 12 + 2.5 + 1),    # a one-session state: 53.5 h
 ])
