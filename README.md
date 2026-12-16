@@ -775,6 +775,18 @@ It holds LegBot session runs only: not scheduled jobs, scrapes, the post-archive
 `RUN_PAUSE_ALERT_AFTER_SECONDS` (default 7200, 0 = never) sends one alert when a pause has been on that long; nothing is resumed
 by it. HTTP: `POST /ddp-sync/v1/pause` and `/resume`, same API key as the triggers.
 
+**Holding ONE LegBot session run (SYNC-272): `ddp-sync pause --run <run_id> [--reason "..."]`, then `ddp-sync resume --run <run_id>`.**
+The run id is the `legbot-session-...` id `ddp-sync status` shows. The run starts no new bill, its bills already running finish,
+nothing is cancelled or failed, and the other runs go on (a place that frees goes to another run, never to the held one). `resume
+--run` lets it go on in its normal turn. The plain `ddp-sync resume` does NOT release a held run, and the plain `pause` still stops
+everything, held or not. The hold is kept in Redis (a restart keeps it) and ends with the run (done, killed or lost). `status`
+shows `HELD by <who> since <UTC>: <why>` under the run. 404 for an unknown run, 409 for one that already ended; holding a held run
+or releasing one that is not held changes nothing. HTTP: `POST /ddp-sync/v1/session-runs/<run_id>/hold` (`{by, reason}`) and `/release`,
+same API key. The run's heartbeat and session lock go on while it is held. The host that scraped (the archive hook) stops waiting
+for a run after 6 h and alerts "still not finished": harmless, the run itself is untouched, but a run held for days needs the
+archive follow-ups re-run after it ends. Its pre-bill broker reads are not held (they are light). The hold needs the ddp-sync of the
+host that runs LegBot (the Mac).
+
 **Ending one LegBot session run (SYNC-268): `ddp-sync kill <run_id> [--reason "started by mistake"]`.** The run id is the
 `legbot-session-...` id `ddp-sync status` shows. It ends that ONE run, waiting or running, **with the pause on or off**: no new bill
 starts, a bill in flight is stopped with the run (its CAMS task keeps going unattended, as at a restart), the run's record becomes

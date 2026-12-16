@@ -336,6 +336,10 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
         resumed_note = f", resumed {r['resume_count']} time(s) after a restart" if r.get("resume_count") else ""  # SYNC-211
         lines.append(f"  · background LegBot session run {r['run_id']} ({r.get('jurisdiction_iso2')} "
                      f"{r.get('session_code')}): {r.get('status')}, accepted {_clock(r.get('accepted_at'))}{resumed_note}")
+        hold = (data.get("pause") or {}).get("held_runs", {}).get(r["run_id"])  # SYNC-272
+        if hold:
+            lines.append(f"      HELD by {hold.get('held_by')} since {_clock(hold.get('held_at'))}"
+                         + (f": {hold['reason']}" if hold.get("reason") else "") + f" ({hold.get('waiting', 0)} bill(s) waiting)")
     for t in data.get("sync_tasks", []):
         lines.append(f"  ▶ sync task {t['task_id']} ({t.get('content_type')}): {t.get('status')}, "
                      f"{t.get('items_processed') or 0} items, {t.get('items_failed') or 0} failed, "

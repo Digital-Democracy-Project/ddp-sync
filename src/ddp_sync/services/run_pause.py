@@ -26,8 +26,15 @@ loop restores the switch the moment Redis answers.
 What it does not hold: a staff single-bill run (`run_single_bill_full` goes straight through, by design: a person asked for
 it), scheduled jobs, scrapes, the post-archive embedding hook, and CAMS tasks already running (they finish).
 
-Do not add a second pause switch, a per-run pause, or a second Redis key for it: anything that must wait for a pause goes through
-a `LegBotLine` or `light_read`.
+Hold ONE run (SYNC-272, Ramon 2026-12-16: `ddp-sync pause --run <id>`): `hold_run` puts a run id in `_held_runs`, kept as ONE Redis
+hash (`HOLDS_KEY`, run id -> who/when/why, read back by `restore()`). A `LegBotLine` queues a held run's bills (`acquire`) and
+skips them when a place frees (`_next`), so the place goes to another run and the held run starts no new bill; bills already
+running finish, nothing is cancelled. The global `resume` does NOT release a held run (only `release_run` does), and the global
+pause still stops every run. The run's own heartbeat and session lock go on, as under the global pause. The hold ends with the
+run (done, killed or lost at a restart). A held run's light reads (`light_read`, no run id) are not held.
+
+Do not add a second pause switch or a second mechanism for a hold: anything that must wait goes through a `LegBotLine` or
+`light_read`, and the per-run hold is the set above.
 """
 
 from __future__ import annotations
@@ -43,8 +50,10 @@ import structlog
 logger = structlog.get_logger(__name__)
 
 PAUSE_KEY = "ddp:run_pause"
+HOLDS_KEY = "ddp:run_holds"  # SYNC-272: hash, run id -> JSON {"held_by", "held_at", "reason"}
 
 _state: dict[str, Any] | None = None  # {"paused_by", "paused_at", "reason"} while paused, else None
+_held_runs: dict[str, dict[str, str]] = {}  # SYNC-272: runs held one by one (see the docstring)
 _lines: weakref.WeakSet = weakref.WeakSet()  # every LegBotLine (the LegBot line, and SYNC-209's check line when it exists)
 _waiters: list[asyncio.Future] = []  # `light_read` callers waiting for a resume
 _reading = 0  # runs inside a `light_read` right now
@@ -75,6 +84,10 @@ def is_paused() -> bool:
     return _state is not None
 
 
+def is_run_held(run_id: str) -> bool:
+    return run_id in _held_runs
+
+
 def register_line(line: Any) -> None:
     """Called by `LegBotLine.__init__`: a line asks `is_paused()` itself and is counted in `pause_state()`."""
     _lines.add(line)
@@ -87,11 +100,12 @@ def _held() -> int:
 def pause_state() -> dict[str, Any]:
     """`running`, or `pausing` (some places are still held or reads still running), or `paused` (nothing is). `held` counts
     the bills that still hold a place plus the runs inside a `light_read`; `waiting` counts the bills queued at the lines."""
+    runs = {"held_runs": {r: {**h, "waiting": sum(line.waiting_for(r) for line in _lines)} for r, h in _held_runs.items()}}
     if _state is None:
-        return {"state": "running"}
+        return {"state": "running", **(runs if _held_runs else {})}  # SYNC-272: the key is there only while a run is held
     held = _held()
     return {"state": "paused" if held == 0 else "pausing", "held": held, "waiting": sum(line.waiting() for line in _lines),
-            **_state}
+            **_state, **(runs if _held_runs else {})}
 
 
 async def light_read(awaitable):
@@ -156,6 +170,73 @@ async def resume() -> dict[str, Any]:
         return {**pause_state(), "was_paused": was_paused, "cleared": cleared}
 
 
+async def hold_run(run_id: str, by: str, reason: str = "") -> dict[str, Any]:
+    """SYNC-272: hold one run now (a repeat changes nothing). Set before anything is awaited, so none of its bills is granted a
+    place after this returns."""
+    async with _lock:
+        already = run_id in _held_runs
+        if not already:
+            _held_runs[run_id] = {"held_by": by, "held_at": _now().isoformat(), "reason": reason}
+        saved = await _hset(run_id)
+        if not already:
+            logger.warning("run_hold_set", run_id=run_id, held_by=by, reason=reason, saved=saved)
+        return {"run_id": run_id, "already_held": already, "saved": saved, **_held_runs[run_id]}
+
+
+async def release_run(run_id: str) -> dict[str, Any]:
+    """SYNC-272: let a held run go on in its normal turn (also what a run's end calls). Nothing held changes nothing."""
+    async with _lock:
+        was_held = _held_runs.pop(run_id, None) is not None
+        for line in list(_lines):
+            line.grant_waiting()  # its waiting bills take any free place, in the usual order
+        cleared = await _hdel(run_id)  # also when not held here: a field an earlier failed clear left behind goes now
+        if was_held:
+            logger.warning("run_hold_cleared", run_id=run_id, cleared=cleared)
+        return {"run_id": run_id, "was_held": was_held, "cleared": cleared}
+
+
+async def _hset(run_id: str) -> bool:
+    client = _client()
+    if client is None:
+        return False
+    try:
+        await client.hset(HOLDS_KEY, run_id, json.dumps(_held_runs[run_id]))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("run_hold_save_failed", error=str(exc))
+        return False
+
+
+async def _hdel(run_id: str) -> bool:
+    client = _client()
+    if client is None:
+        return False
+    try:
+        await client.hdel(HOLDS_KEY, run_id)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("run_hold_clear_failed", error=str(exc))
+        return False
+
+
+async def _restore_holds(client) -> None:
+    """The holds the previous process left stay on (an unreadable one is kept as a hold by "unknown": the safe side)."""
+    try:
+        stored = await client.hgetall(HOLDS_KEY)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("run_hold_restore_failed", error=str(exc))
+        return
+    for key, raw in (stored or {}).items():
+        run_id = key.decode() if isinstance(key, bytes) else str(key)
+        try:
+            h = json.loads(raw)
+            held = {"held_by": str(h.get("held_by") or "unknown"), "held_at": str(h["held_at"]), "reason": str(h.get("reason") or "")}
+        except (TypeError, ValueError, KeyError, AttributeError):
+            held = {"held_by": "unknown (unreadable record)", "held_at": _now().isoformat(), "reason": ""}
+        _held_runs.setdefault(run_id, held)
+        logger.warning("run_hold_restored", run_id=run_id, held_by=_held_runs[run_id]["held_by"])
+
+
 async def _save() -> bool:
     client = _client()
     if client is None:
@@ -181,6 +262,14 @@ async def _delete() -> bool:
 
 
 async def restore() -> bool:
+    """SYNC-272: the pause (below) and the per-run holds. Returns True when a pause was restored."""
+    client = _client()
+    if client is not None:
+        await _restore_holds(client)
+    return await _restore_pause()
+
+
+async def _restore_pause() -> bool:
     """At start-up, before any run starts (and again when Redis comes back late): a pause the previous process left stays on.
     A record that cannot be read is treated as a pause by "unknown" (the safe side for a rebuild; `resume` removes it). Returns
     True when a pause was restored."""
@@ -246,6 +335,7 @@ def _reset_for_tests() -> None:
     global _state, _reading, _alerted, _lock
     _lock = _new_lock()
     _state = None
+    _held_runs.clear()
     _reading = 0
     _alerted = False
     _waiters.clear()

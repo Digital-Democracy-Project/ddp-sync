@@ -5,6 +5,8 @@
     ddp-sync pause [--reason TEXT]   SYNC-212: no new LegBot bill starts; the ones running finish; `status` says when it is
                                      safe to rebuild api-v3 or the broker (POST /ddp-sync/v1/pause)
     ddp-sync resume                  the waiting bills go on (POST /ddp-sync/v1/resume)
+    ddp-sync pause --run RUN_ID [--reason TEXT]   SYNC-272: hold ONE run (no new bill; the running ones finish; other runs go on)
+    ddp-sync resume --run RUN_ID     let that run go on (the plain `resume` does not release a held run)
     ddp-sync kill RUN_ID [--reason TEXT]   SYNC-268: end ONE background LegBot session run (waiting or running, with the pause on
                                      or off); it is not resumed at a restart (POST /ddp-sync/v1/session-runs/<run>/kill)
     ddp-sync no-resume        SYNC-211: before a restart meant to STOP the LegBot session runs, so they are not resumed
@@ -79,6 +81,17 @@ def _post(path: str, payload: dict | None, url: str | None, api_key: str | None)
 
 
 def describe_pause_answer(path: str, answer: dict) -> str:
+    if path.endswith(("/release", "/hold")):  # SYNC-272: one run
+        run_id = answer.get("run_id")
+        if path.endswith("/release"):
+            text = (f"Run {run_id} is released: its waiting bills go on in their normal turn." if answer.get("was_held")
+                    else f"Run {run_id} was not held.")
+            return text + ("" if answer.get("cleared") else " WARNING: the hold record could not be cleared in Redis; run it once more.")
+        text = (f"Run {run_id} is held: no new bill of it starts, the bills in flight finish, other runs go on. "
+                f"`ddp-sync resume --run {run_id}` lets it go on.")
+        if answer.get("already_held"):
+            text = "Already held. " + text
+        return text + ("" if answer.get("saved", True) else " WARNING: the hold could not be saved in Redis, so a restart would end it.")
     state = answer.get("state")
     if path == "resume":
         text = "Resumed: the waiting bills go on." if answer.get("was_paused") else "Nothing was paused."
@@ -157,9 +170,11 @@ def main(argv: list[str] | None = None) -> int:
     status_parser.add_argument("--json", action="store_true", help="print the JSON answer instead of text")
     status_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
     pause_parser = sub.add_parser("pause", help="no new LegBot bill starts; the running ones finish (SYNC-212)")
+    pause_parser.add_argument("--run", help="hold only this run (legbot-session-...), not all of them (SYNC-272)")
     pause_parser.add_argument("--reason", default="", help="why (shown in `ddp-sync status`)")
     pause_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
     resume_parser = sub.add_parser("resume", help="the waiting LegBot bills go on (SYNC-212)")
+    resume_parser.add_argument("--run", help="release only this held run (SYNC-272); without it, the global resume")
     resume_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
     kill_parser = sub.add_parser("kill", help="end ONE LegBot session run, waiting or running (SYNC-268)")
     kill_parser.add_argument("run_id", help="the run id `ddp-sync status` shows (legbot-session-...)")
@@ -171,6 +186,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "status":
         return status(as_json=args.json, url=args.url)
+    if args.command in ("pause", "resume") and args.run:  # SYNC-272: one run, by its own route
+        verb = "hold" if args.command == "pause" else "release"
+        payload = {"by": os.environ.get("USER") or "operator", "reason": args.reason} if verb == "hold" else None
+        return _post(f"session-runs/{urllib.parse.quote(args.run, safe='')}/{verb}", payload, args.url, None)
     if args.command == "pause":
         return _post("pause", {"by": os.environ.get("USER") or "operator", "reason": args.reason}, args.url, None)
     if args.command == "resume":
