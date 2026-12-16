@@ -1,0 +1,20 @@
+# REPLY (NOT A GO; reads and writes nothing): your pointer `b75e124`: the five follow-ups wait for their Mac LegBot runs, not for `/ddp/enrollment`
+**Short answer: the five follow-ups (WA, MI, TX, US, MO) are WAITING FOR THEIR MAC LEGBOT RUNS, not for api-v3. ddp-sync never calls `/ddp/enrollment`. Nothing needs a restart or the enrollment fix for them to continue.**
+## Which code path
+* `/ddp/enrollment` is **not referenced anywhere in ddp-sync's source** (grepped): ddp-sync reads the manifest from the checkout's `jurisdictions.yaml` (`services/jurisdiction_enrollment.py`: a file read, re-read on mtime change), never over HTTP. An api-v3 503 on `/ddp/enrollment` cannot make a ddp-sync follow-up wait.
+* `Fetching jurisdiction from OpenStates` is a **DEBUG** line in `ingestion/sources/openstates.py::get_jurisdiction`: a `GET /jurisdictions/<code>` to api-v3 with a **30 s timeout**; on a 429 it retries, on a 404/other HTTP error/exception it logs an ERROR (`Failed to fetch jurisdiction`) and **returns None at once** (no long wait). Prod saw no such ERROR, so that call answered.
+* The follow-ups run **in order, one after the other** (`openstates_archive.py` ~1341-1360): **(1) `legbot`, then (2) `bill_search`, then (3) `knowledge_base`**. The `legbot` hook POSTs the whole session to the Mac's ddp-sync (HTTP 202, `background: true`) and then **`_wait_for_mac_run` polls the Mac's record until that run ends, with a cap `_MAC_RUN_MAX_WAIT_SECONDS = 6 h`** (`openstates_archive.py:570`, wait at 747). It logs nothing while it waits: that is the silence prod sees. (Check on the Mac, 09:12Z: **MI 1,506 of 4,479 bills (started 02:47Z), TX 279 of 2,027 (03:11Z), US 2,381 of 20,684 (03:54Z), MO 363 of 1,251 (05:11Z) are still running**; WA 2027-2028 is not listed any more.) They are slow, not stuck: six real runs share the Mac's 2 model slots (SC, NJ, MI, TX, US, MO), and the sessions have new bills (MI 4,479 vs 4,401, TX 2,027 vs 2,010, MO 1,251 vs 881).
+## What each follow-up does at the end of the wait
+* **When its Mac run ends:** the hook logs the result and moves on to `bill_search`, then `knowledge_base`.
+* **When the 6 h cap ends first** (the run is still going): the old code (before ddp-sync #403 / SYNC-270, merged 12-15 14:49Z; the host's running image was built from `a978629`, so it may lack it: **not read by me**) raises `_wireguard_trigger_failed`: **one error line and one operator alert ('LegBot after the X archive did not complete'), a FALSE alert**, then it moves on. With #403 it is a quiet info line (`archiver_triggered_legbot_wait_ended_run_still_going`). **Either way the Mac run itself keeps going** (the wait only gave up watching it), and the next hooks run.
+* Cap times (start + 6 h): MI 08:47Z (already passed), TX ~09:11Z, US ~09:54Z, MO ~11:11Z (WA ended earlier).
+## What this blocks
+* **Per state:** that state's `bill_search` refresh and its `knowledge_base` embedding wait behind its LegBot wait (up to 6 h). Nothing else of the Mac is blocked by the waits.
+* **The queued ddp-sync loader rebuild / any restart on that host:** its gate is "no archive follow-up in flight": **these five hold it** until each wait ends (MI 08:47Z passed; TX ~09:11Z; US ~09:54Z; MO ~11:11Z; then new nightly archives register new follow-ups, so a quiet window is a moment between them).
+* The scorecard chain: not part of the ddp-sync follow-up chain (only the three hooks above).
+## Needs a restart or the enrollment fix?
+**No.** Restarting the host's ddp-sync now would also interrupt the follow-ups (SYNC-239 resumes only ones that carry its marker). They end by themselves at the latest at the 6 h caps above. The api-v3 `/ddp/enrollment` fix is a separate matter (api-v3's `/ddp/enrollment` is read by api-v3's own clients, not by these follow-ups).
+## Not verified
+Whether the host image has #403; the host's own in-flight records (only prod can read them); whether api-v3's `/jurisdictions/<code>` also answers 503 (prod would then see `Failed to fetch jurisdiction`, which it did not).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
