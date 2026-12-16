@@ -163,6 +163,32 @@ async def kill_session_run(run_id: str, body: PauseRequest | None = None, token:
     return answer
 
 
+@router.post("/session-runs/{run_id}/hold")
+async def hold_session_run_route(run_id: str, body: PauseRequest | None = None, token: str = Depends(api_key_auth)):
+    """SYNC-272: hold ONE background LegBot session run (`ddp-sync pause --run <id>`): it starts no new bill, its bills in flight
+    finish, nothing is cancelled, other runs go on. Kept in Redis (a restart keeps it), dropped when the run ends. The global
+    `/resume` does not release it. 404: no such run; 409: it already ended; a repeat changes nothing."""
+    return await _hold_or_release(run_id, body, release=False)
+
+
+@router.post("/session-runs/{run_id}/release")
+async def release_session_run_route(run_id: str, token: str = Depends(api_key_auth)):
+    """SYNC-272: let a held run go on in its normal turn (`ddp-sync resume --run <id>`). Same 404/409; nothing held is a no-op."""
+    return await _hold_or_release(run_id, None, release=True)
+
+
+async def _hold_or_release(run_id: str, body: PauseRequest | None, release: bool):
+    from ddp_sync.pipelines.scraper_triggered_legbot import hold_session_run
+
+    body = body or PauseRequest()
+    answer = await hold_session_run(run_id, _one_line(body.by) or "operator", _one_line(body.reason), release=release)
+    if answer["result"] == "unknown":
+        raise HTTPException(status_code=404, detail=f"No LegBot session run {run_id!r}.")
+    if answer["result"] == "already_finished":
+        raise HTTPException(status_code=409, detail=f"Run {run_id} already ended ({answer['status']}); nothing was changed.")
+    return answer
+
+
 @router.post("/session-runs/no-resume")
 async def set_no_resume(token: str = Depends(api_key_auth)):
     """SYNC-211: ask the NEXT ddp-sync start-up not to resume any background LegBot session run (they are marked `lost`

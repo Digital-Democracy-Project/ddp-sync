@@ -187,14 +187,19 @@ class LegBotLine:
     def waiting(self) -> int:
         return sum(len(q) for runs in self._waiting.values() for q in runs.values())
 
+    def waiting_for(self, run_id: str) -> int:
+        return sum(len(runs[run_id]) for runs in self._waiting.values() if run_id in runs)
+
     def held(self) -> int:
         """SYNC-212: places in use right now (a pause is safe when every line holds none)."""
         return self._slots - self._free
 
     async def acquire(self, run_id: str, priority: int = PRIORITY_OTHER) -> None:
         # SYNC-212: while paused nobody is granted at once, even with a place free: the bill queues, and `grant_waiting` (a
-        # release, or the resume) hands the place out in the usual order.
-        if self._free > 0 and not self.waiting() and not run_pause.is_paused():
+        # release, or the resume) hands the place out in the usual order. SYNC-272: a bill of a held run queues too, and a
+        # queue of held runs' bills alone does not stop another run's bill from taking a free place.
+        if (self._free > 0 and not self._grantable_waiting() and not run_pause.is_paused()
+                and not run_pause.is_run_held(run_id)):
             self._free -= 1
             self._served(run_id)
             return
@@ -206,6 +211,10 @@ class LegBotLine:
             if fut.done() and not fut.cancelled():
                 self.release()  # the slot was handed over just as this bill was cancelled: pass it on
             raise
+
+    def _grantable_waiting(self) -> bool:
+        """SYNC-272: is any waiting bill of a run that is not held? (A held run's bills wait without blocking the others.)"""
+        return any(not run_pause.is_run_held(r) for runs in self._waiting.values() for r in runs)
 
     def release(self) -> None:
         self._free += 1
@@ -225,11 +234,14 @@ class LegBotLine:
 
     def _next(self):
         """The next waiting bill: highest priority first; within it the first bill of the run served longest ago. A
-        cancelled waiter is skipped."""
+        cancelled waiter is skipped, and so is every bill of a held run (SYNC-272)."""
         for priority in (PRIORITY_POLLED, PRIORITY_OTHER):
             runs = self._waiting[priority]
-            while runs:
-                run_id = min(runs, key=lambda r: self._last_served.get(r, 0))  # min keeps arrival order on ties
+            while True:
+                eligible = [r for r in runs if not run_pause.is_run_held(r)]  # SYNC-272: a held run's bills stay queued, in order
+                if not eligible:
+                    break
+                run_id = min(eligible, key=lambda r: self._last_served.get(r, 0))  # min keeps arrival order on ties
                 queue = runs[run_id]
                 fut = queue.popleft()
                 if not queue:

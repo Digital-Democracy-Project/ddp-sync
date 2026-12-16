@@ -454,6 +454,7 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
         write_cancelled()
         await save()
         _CANCEL_REQUESTS.pop(run_id, None)
+        await run_pause.release_run(run_id)
         return
     # Registered before the first await, so a kill from here on finds the task and cancels it (it cannot be missed between
     # "saved as running" and "registered").
@@ -483,6 +484,7 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
         write_cancelled()
         await save()
         _CANCEL_REQUESTS.pop(run_id, None)
+        await run_pause.release_run(run_id)  # SYNC-272: after the final record, so a hold set meanwhile is caught by `hold_session_run`'s re-read
         logger.warning("legbot_session_background_run_cancelled", run_id=run_id, jurisdiction_iso2=jurisdiction_iso2,
                        session_code=session_code, error=record["error"])
         return
@@ -499,6 +501,7 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
         write_cancelled()
         await save()
     _CANCEL_REQUESTS.pop(run_id, None)
+    await run_pause.release_run(run_id)  # SYNC-272: the run is over (a shutdown re-raised above keeps the hold for the restart)
     logger.info("legbot_session_background_run_end", run_id=run_id, jurisdiction_iso2=jurisdiction_iso2,
                 session_code=session_code, status=record["status"], error=record["error"])
 
@@ -539,11 +542,34 @@ async def cancel_session_run(run_id: str, by: str, reason: str = "") -> dict[str
         # gone (it would read `lost`). Write it now so nothing can resume it.
         _mark_cancelled(record, _CANCEL_REQUESTS[run_id])
         await store.set_legbot_session_run(run_id, record)
+        await run_pause.release_run(run_id)
         return {"result": "cancelled", "record": record}
     task.cancel()
     done, _pending = await asyncio.wait({task}, timeout=CANCEL_WAIT_SECONDS)
     record = await store.get_legbot_session_run(run_id) or record
     return {"result": "cancelled" if done else "cancelling", "record": record}
+
+
+async def hold_session_run(run_id: str, by: str, reason: str = "", release: bool = False) -> dict[str, Any]:
+    """SYNC-272: hold (or `release`) one background session run (`ddp-sync pause|resume --run <id>`). `{"result": "unknown"}`
+    (no such record), `{"result": "already_finished", "status": ...}`, or `{"result": "held" | "released", ...}`. Nothing is
+    cancelled: bills in flight finish. A repeat is a no-op."""
+    from ddp_sync.services.redis_store import get_redis_store
+
+    store = get_redis_store()
+    record = await store.get_legbot_session_run(run_id)
+    if record is None:
+        return {"result": "unknown"}
+    if record.get("status") in SESSION_RUN_FINAL:
+        return {"result": "already_finished", "status": record.get("status")}
+    if release:
+        return {"result": "released", **await run_pause.release_run(run_id)}
+    held = await run_pause.hold_run(run_id, by, reason)
+    after = await store.get_legbot_session_run(run_id)  # the run may have ended since the check above: a final run keeps no hold
+    if after is None or after.get("status") in SESSION_RUN_FINAL:
+        await run_pause.release_run(run_id)
+        return {"result": "already_finished", "status": (after or {}).get("status")}
+    return {"result": "held", **held}
 
 
 def _mark_cancelled(record: dict[str, Any], asked: dict[str, str]) -> None:
@@ -750,6 +776,7 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
             if refusal == "resume_cap_reached":
                 capped.append(record)
             await store.set_legbot_session_run(run_id, record)
+            await run_pause.release_run(run_id)  # SYNC-272: a run that ended has no hold
             counts["runs"] += 1
         if marker:
             await _consume_no_resume_marker(client)  # only after every record was dealt with: a failure above keeps it
