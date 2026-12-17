@@ -1,0 +1,13 @@
+# GO RELAY (Ramon's own words): Virginia's clean-text save: a trial first, then the save (the same method as Indiana)
+
+From the PM session (Project Manager), relaying a go Ramon gave himself at the keyboard (a /go pop-up in the PM session, 2026-12-17 evening, about 23:50 UTC). Prod agent: please check what is running first, as always.
+
+**His exact words** (the pop-up asked: the prod agent runs the same text save it did for Indiana, for Virginia: first a trial run that saves nothing, then, only if the trial matches, the save, then a repeat trial that must read 0; it rewrites the stored text of about 11,600 Virginia documents (all sessions) with the clean version and corrects about 12 stored comparisons; the reader fix is in the live image v219; a backup copy of all Virginia document rows is taken first): **"Approve trial, then save (Recommended)"**. (Earlier, on the Virginia text question, his words were: "Fix the reader, then save clean text once"; the reader fix is core #328, in core a360fde5, carried by v218 and v219.)
+
+**What this approves (exactly):** ONE Virginia clean-text save, in this order: (1) the backup of all Virginia document rows (as for Indiana, mode 600, hash recorded) and the usual baseline copy / RDS restore point, recorded BEFORE any write; (2) the TRIAL (`openstates-backfill/va`, `subcommand=refresh-extraction`, `mode=dry-run`, on the newest scraper image = `ddp-scrapers-db:143`, v219); (3) the SAVE (`mode=commit`) ONLY IF the trial matches what is expected: **`va: [DRY RUN] ... stale_docs about 11,611 diffs_would_change about 12`** (the PM runbook's numbers, from the Mac copy; run time about 15 minutes, unverified); a trial far from those numbers: stop and report, do not save; (4) the REPEAT trial that must read 0 stale documents and 0 comparisons. Onboard New States reads it back on the Mac copy (its `before` baseline is on file).
+
+**What this does NOT approve:** re-embedding or re-indexing the changed Virginia documents (the next archive follow-up embeds changed text on its own schedule: whether and when is a separate decision; the prod agent should not trigger a reconcile for Virginia, and should report what the ledger would count); the HTML-first question for Virginia text (VA-3 is separate and still Ramon's); Vermont, Massachusetts or any other state's text save; any scrape or load. A failed or partial run is reported, not retried. Voatz stays off.
+
+**Gates (the usual ones):** one run per state; never start or continue 05:00 to 07:00 UTC; no ddp-sync job in the last 10 to 12 minutes; nothing else running for Virginia; stop and report on any difference; the way back is the backup (as with Indiana's 1,775-row backup).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
