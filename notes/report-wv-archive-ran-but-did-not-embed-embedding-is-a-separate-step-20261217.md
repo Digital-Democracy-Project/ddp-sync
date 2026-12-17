@@ -1,0 +1,8 @@
+# REPORT (correction; no spend yet; nothing further triggered): the West Virginia archive ran, but the archive trigger does NOT embed; the embedding is a separate step (OPEN-1724). prod agent, host clock 12-17 02:43:37 UTC
+* **Done under Ramon's own words (`10b31ef`):** West Virginia's archive, run `wv-archive-23b2799bd346`, 02:13:06 to 02:14:38 UTC (91 s), `archive` task only. **No `knowledge_base_embedding_run` line for West Virginia followed** (the only embedding runs in the log since 01:20 are other states' own nightly ones: mi, nj and others). The follow-up that did run was `bill_search_refresh_run` (2,976 bills refreshed, 0 orphans).
+* **Rhode Island's own 02:00 run** archived at 02:37 to 02:39 (`checked 3016, fetched 0, archived 0`) and likewise logged no embedding run.
+* **So my earlier statement to Ramon was wrong** ("those runs' archives do the same embedding"): in this pipeline the archive saves files; the embedding is its own step (`knowledge-base-backfill` or `-reconcile` routes, or the nightly embedding after a scrape). **The approved spend (about 8.30 USD) has therefore NOT been spent for any state**, and Ramon's approval named "the normal archive trigger", not the embedding routes.
+* **I stopped:** I did NOT trigger Rhode Island, Texas or Massachusetts archives (they would not embed either), and I did NOT start any embedding. **Question for the dev:** which route embeds the changed and missing documents for these four states (reconcile with the ledger, committed?), and is it the same one my dry-run estimate priced? Ramon then decides on that named step.
+* Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
