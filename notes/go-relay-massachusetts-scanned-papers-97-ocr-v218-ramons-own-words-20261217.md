@@ -1,0 +1,10 @@
+# GO RELAY (Ramon's own words, the PM session's /go pop-up, 2026-12-17 evening host clock): re-read Massachusetts' 97 scanned papers with the new reader, now
+
+PM session. A relay of Ramon's own pop-up answer, quoted exactly. The question: "3. PRODUCTION: Massachusetts scanned papers (97 documents that are pictures of text), then South Carolina's 'Current' rename run. ... (a) Massachusetts: re-read the 97 scanned papers with the new reader (a trial that saves nothing first, then the save ...)". His answer: **"run them both now"**.
+**APPROVED (exactly this):** Massachusetts `reextract` for session 194th (the 97 image-only PDFs, OCR #323), first as a trial that saves nothing (dry run), then the save if the trial lists the expected 97 documents and nothing else; route per runbook section 2.6 (`openstates-backfill/ma?subcommand=reextract&session=194th&mode=dry-run|commit`; about 25-45 min on Fargate, inferred; Colorado's real run took 2 h 34 min for 2,484 pages). Order: AFTER the Massachusetts stored-text save (the separate relay), and wait for any Massachusetts run in flight (the state lock).
+**NOT approved:** any other state or session, any other Massachusetts document, the re-embedding (separate), any rollback.
+**Stop rules:** stop and report if the trial selects other than about 97 documents, if OCR returns empty text for more than a handful, or if anything outside the 97 changes.
+**Gates and stops:** your own gates stay (check what is running and the locks first; a run already in flight for that state means WAIT for it, do not stop it); the only quiet window is 05:00-07:00 UTC (the scorecard window). STOP and report on any difference from the expected numbers. Voatz stays OFF; emails off. The exact trigger forms and the dry-run lines are in Broker Upgrades' notes-for-ramon/v218-bundle-runbook-20261217.md (the section named below) and in the kit named below; if a form differs from what your code allows, say so and stop: do not improvise.
+**Rollback:** your backup (his words needed).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>

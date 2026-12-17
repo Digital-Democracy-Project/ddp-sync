@@ -1,0 +1,10 @@
+# GO RELAY (Ramon's own words, the PM session's /go pop-up, 2026-12-17 evening host clock): ONE South Carolina full run now so the latest version is labelled 'Current'
+
+PM session. A relay of Ramon's own pop-up answer, quoted exactly. The question: "3. ... (b) South Carolina: one full South Carolina run (about 7 hours) so its latest version is labelled 'Current' instead of 'Filed'; then, each as a separate step after your words, the removal of 4,962 old rows (with a saved list as the way back) and a recompute. This approval covers only the run, not the removals." His answer: **"run them both now"**.
+**APPROVED (exactly this):** ONE South Carolina run of the current session (the rename scrapers #671 + core #324 are in v218): per runbook section 2.7 (the daily SC run, about 7 h), on the NEWEST revision (ddp-scrapers:215), then the usual archive follow-up. Use WU's BEFORE numbers in notes-for-ramon/sc-rename-current-readback-kit-20261217.md (4,962 'Filed' versions; 275 Acts; 4,010 comparisons) and read back the AFTER (SC versions labelled 'Current'; no comparison to or from 'Current').
+**NOT approved:** `remove-stale-documents sc` and `recompute-diff-order sc` (each needs his separate words; request 4f5c522 stands), the re-embedding, any other state, any rollback.
+**Stop rules:** stop and report if the run fails, if SC bill/version counts fall, or if a version loses its text.
+**Gates and stops:** your own gates stay (check what is running and the locks first; a run already in flight for that state means WAIT for it, do not stop it); the only quiet window is 05:00-07:00 UTC (the scorecard window). STOP and report on any difference from the expected numbers. Voatz stays OFF; emails off. The exact trigger forms and the dry-run lines are in Broker Upgrades' notes-for-ramon/v218-bundle-runbook-20261217.md (the section named below) and in the kit named below; if a form differs from what your code allows, say so and stop: do not improvise.
+**Rollback:** none for the run itself.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>

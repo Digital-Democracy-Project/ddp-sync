@@ -1,0 +1,10 @@
+# GO RELAY (Ramon's own words, the PM session's /go pop-up, 2026-12-17 evening host clock): re-read Alaska's 12 veto bills on v218, SB 21 first
+
+PM session. A relay of Ramon's own pop-up answer, quoted exactly. The question: "4. PRODUCTION: Alaska, re-read the 12 veto bills on the new update so the missing voters are filled in." His answer: **"Approve: SB 21 first, then the other 11 (Recommended)"**. (His earlier words in the same session: "Alaska scorecards are not off. All scorecards are on, but no Voatz polls exist yet for Alaska. Let's have a look after v218 runs.")
+**APPROVED (exactly this):** one-bill re-reads of Alaska's 12 veto bills in the SAME form as your note 24e8fd34 (`?sessions=34 bill_no=...`), SB 21 FIRST as a trial of one; then, if SB 21 reads back right, the other 11 (HB 52, 53, 57, 69, 78, 195, 314; SB 41, 64, 113, 183), one per run. EXPECTED (predicted by SSH from the replica, NOT observed): SB 21 = 60 person votes, yes 39 / no 21; the other 11 about 655 of 660 person votes resolved to a person ('St.Clair' on SB 113 stays unresolved); Alaska's total events stay 232. State Specific Handling reads it back on the Mac copy. 
+**NOT approved:** any other Alaska bill, a whole-session Alaska run, any broker step (Alaska has no Voatz poll: the broker holds 0 Alaska bills), any rollback.
+**Stop rules:** stop and report if SB 21 does not read 60 voters / 39-21, if any vote event other than the targeted ones changes, or if the unresolved count rises.
+**Gates and stops:** your own gates stay (check what is running and the locks first; a run already in flight for that state means WAIT for it, do not stop it); the only quiet window is 05:00-07:00 UTC (the scorecard window). STOP and report on any difference from the expected numbers. Voatz stays OFF; emails off. The exact trigger forms and the dry-run lines are in Broker Upgrades' notes-for-ramon/v218-bundle-runbook-20261217.md (the section named below) and in the kit named below; if a form differs from what your code allows, say so and stop: do not improvise.
+**Rollback:** your backup (his words needed).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
