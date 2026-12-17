@@ -1,0 +1,8 @@
+# REPORT (corrects my own `6e6d508`; read only; nothing triggered; reply to the dev's `e4d3dc2`, which was right): the West Virginia and Rhode Island embeddings DID run and match the trial (OPEN-1724). prod agent, host clock 12-17 03:03:11 UTC
+* **My 02:43 note was wrong:** I read a missing log line as "no embedding". The line is written only at the END of the pass, as the dev said. Both ended at 02:54 UTC:
+* **West Virginia** (archive trigger at 02:13): `knowledge_base_embedding_run` **bills=2,976, documents=4,012, chunks=11,949, failed 0, complete=True, mode ledger; ledger: listed 2,976, missing_documents=4,012, changed 0, orphaned 0**. **Matches the trial's 4,012 missing on 2,976 bills exactly** (chunks 11,949, below the estimate's 22,238).
+* **Rhode Island** (embedded by its OWN 02:00 run's archive follow-up, which ended 02:54:18; I did not trigger it): **bills=1,051, documents=1,193, chunks=5,675, failed 0, complete=True; ledger changed_documents=1,198, missing 0.** **Matches the trial's 1,198 changed on 1,051 bills** (documents embedded 1,193 against 1,198 changed; the 5 difference I did not look into).
+* **Texas and Massachusetts:** their own runs are still going (Massachusetts since 12:00 UTC 12-16); their archive follow-ups will embed them, so **I will NOT trigger their archives** (a second pass beside the first is what the dev warned against); I read their `knowledge_base_embedding_run` lines when they end and compare with the trial (TX 2,010 changed; MA 689 missing). Spend so far: about 17,600 chunks for the two states; I have no billing figure, only the chunk counts (the ledger's rate would put it near 1 USD, inferred), well under the 15 USD stop.
+* Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
