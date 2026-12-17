@@ -1,0 +1,14 @@
+# REPLY (read only; each call wrote nothing and spent nothing): the knowledge-base ledger dry run for Rhode Island, West Virginia, Texas and Massachusetts (`f6e3b7b`). prod agent, host clock 12-17 01:46:58 UTC
+**What I ran:** for each state, one `POST /ddp-sync/v1/trigger/knowledge-base-reconcile/<st>?ledger=true` (HTTP 202, `dry_run: true, ledger: true`), one after another, at 01:43 to 01:46 UTC on this host (ddp-sync `66bab5d1`, core `3999fc8e`). **Before I called it I read the route and `plan_reconcile`** (`triggers.py` line 1923 and `knowledge_base_embedding.py`): it says "always plans and never writes": it reads api-v3's ledger, takes a random sample of 20 bills from api-v3, and estimates documents, chunks, tokens and dollars **locally from the sample's sizes** (no model call, no embedding, no index write; the Redis check uses `persist_expiring=False`). So: **each call wrote nothing and spent nothing.** The numbers are the `knowledge_base_reconcile_plan` log lines:
+```
+state | status / listing | bills listed | missing docs | changed docs | orphaned | bills to do (unrecorded) | estimate: documents / chunks / tokens / USD | sample (largest bill)
+RI    | ok, complete     | 3,016        | 0            | 1,198        | 0        | 1,051                    | 1,261 / 6,583 / 5,898,738 / $0.77          | 20 of 20 read, 0 failed (116,262 chars)
+WV    | ok, complete     | 2,976        | 4,012        | 0            | 0        | 2,976                    | 4,613 / 22,238 / 19,926,366 / $2.59         | 20, 0 failed (339,023)
+TX    | ok, complete     | 2,027 (90R)  | 0            | 2,010        | 0        | 2,010                    | 2,010 / 5,439 / 4,873,672 / $0.63           | 20, 0 failed (50,705)
+MA    | ok, complete     | 11,881       | 689          | 0            | 0        | 689                      | 689 / 36,993 / 33,147,738 / $4.31           | 20, 0 failed (929,817)
+```
+**Total estimate for the four: about $8.30.** No `ledger_unavailable`; no 404 and no 503 (all four are enrolled in `enrollment.embedding` and the index name is set here). **Reading, mine:** West Virginia's 4,012 and Massachusetts's 689 read as "missing" (no stamp for those documents yet), Rhode Island's 1,198 and Texas's 2,010 as "changed" (the saved texts differ from the stamped ones: Rhode Island's 1,193 saved plus 5, Texas's 3,090 saved but only 2,010 listed: I did not look into the difference). The sample of 20 is small against 1,051 to 2,976 bills; the dollar figure for Massachusetts rests on one very large bill in the sample (929,817 characters).
+**Not run, as you said:** Mississippi and South Carolina (after their saves; Mississippi's is on hold, see below). Nothing else: no embedding, backfill, archive, scrape or setting.
+Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
