@@ -180,11 +180,29 @@ async def test_the_light_read_answers_both_questions_from_one_request():
     read.assert_awaited_once()
     with patch.object(client, "_read_bill_detail", new=AsyncMock(return_value={"versions": [_version("A")]})):
         assert await get_bill_light_read("b") == BillLightRead(None, False)
-    with patch.object(client, "_read_bill_detail", new=AsyncMock(return_value={"versions": []})):
-        assert await get_bill_light_read("b") == BillLightRead("no_version", False)
+    # an empty shell is skipped first: the changelog question is not asked of it
+    with patch.object(client, "_read_bill_detail", new=AsyncMock(return_value={"versions": []})), \
+            patch.object(client, "archived_version_transitions", side_effect=AssertionError("not asked")):
+        assert await get_bill_light_read("b") == BillLightRead("no_version", None)
 
 
 @pytest.mark.asyncio
 async def test_the_light_read_says_cannot_tell_when_api_v3_cannot_answer():
     with patch.object(client, "_read_bill_detail", new=AsyncMock(return_value=None)):
         assert await get_bill_light_read("b") == BillLightRead(None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_version_of_an_unexpected_shape_says_cannot_tell_never_impossible_and_never_raises():
+    old = {"note": "A", "date": "d", "current_document_id": "doc-A", "links": [None]}  # `links: [None]` raises in the transition rule
+    new = _version("B", diff="- a", baseline="doc-A")  # the latest version is fine: the bill is not an empty shell
+    with patch.object(client, "_read_bill_detail", new=AsyncMock(return_value={"versions": [old, new]})):
+        assert await get_bill_light_read("b") == BillLightRead(None, None)
+
+
+def test_every_path_without_a_usable_transition_returns_none_never_an_empty_mapping():
+    one_old_text_empty = {"versions": [_version("A"), _version("B", diff="- a", baseline="doc-A", text="")]}
+    no_baseline = {"versions": [_version("A"), _version("B", diff="- a")]}
+    baseline_missing = {"versions": [_version("B", diff="- a", baseline="doc-NOPE")]}
+    for detail in ({"versions": None}, one_old_text_empty, no_baseline, baseline_missing):
+        assert archived_version_transitions(detail, "b") is None

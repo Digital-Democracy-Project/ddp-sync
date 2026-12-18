@@ -291,7 +291,15 @@ async def get_bill_light_read(bill_openstates_id: str) -> BillLightRead:
     data = await _read_bill_detail(bill_openstates_id)
     if data is None:
         return BillLightRead(None, None)
-    return BillLightRead(empty_bill_reason(data), archived_version_transitions(data, bill_openstates_id) is not None)
+    reason = empty_bill_reason(data)
+    if reason is not None:
+        return BillLightRead(reason, None)  # an empty shell is skipped before anything else: nothing more is asked of it
+    try:
+        possible = archived_version_transitions(data, bill_openstates_id) is not None
+    except (AttributeError, KeyError, TypeError):  # an unexpected shape of a version or link: say "cannot tell", never "impossible"
+        logger.warning("changelog_possible_unreadable", bill_openstates_id=bill_openstates_id, exc_info=True)
+        possible = None
+    return BillLightRead(None, possible)
 
 
 async def get_bill_version_document_text(
