@@ -57,7 +57,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import datetime
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import httpx
 import structlog
@@ -249,10 +249,9 @@ def empty_bill_reason(data: dict) -> str | None:
     return "no_text"
 
 
-async def get_empty_bill_reason(bill_openstates_id: str) -> str | None:
-    """`empty_bill_reason` for one bill, read from the same single-bill detail endpoint as the readers around it. None when
-    the bill has readable text AND when api-v3 cannot answer (unreachable, rejecting, non-JSON, bill not found): a caller
-    skips a bill only on a read that really showed it empty, so an outage changes nothing. Never raises."""
+async def _read_bill_detail(bill_openstates_id: str) -> dict | None:
+    """The single-bill detail (`include=versions`) of one bill, or None when api-v3 cannot answer (unreachable, rejecting,
+    non-JSON, bill not found). Never raises."""
     route = _route()
     if route is None:
         return None
@@ -263,9 +262,36 @@ async def get_empty_bill_reason(bill_openstates_id: str) -> str | None:
             resp = await client.get(url, params={"include": "versions"}, headers=_auth_headers(api_key))
         if resp.status_code >= 400:
             return None
-        return empty_bill_reason(resp.json())
+        return resp.json()
     except (httpx.RequestError, ValueError):
         return None
+
+
+async def get_empty_bill_reason(bill_openstates_id: str) -> str | None:
+    """`empty_bill_reason` for one bill, read from the same single-bill detail endpoint as the readers around it. None when
+    the bill has readable text AND when api-v3 cannot answer (unreachable, rejecting, non-JSON, bill not found): a caller
+    skips a bill only on a read that really showed it empty, so an outage changes nothing. Never raises."""
+    data = await _read_bill_detail(bill_openstates_id)
+    return None if data is None else empty_bill_reason(data)
+
+
+class BillLightRead(NamedTuple):
+    """What a session run learns about a bill from ONE api-v3 read in its light phase (SYNC-273).
+    `empty_reason`: as `get_empty_bill_reason`. `changelog_possible`: False only when api-v3 answered and no version
+    transition has a computed diff with readable text on both sides (a single-version bill, or a diff not archived yet), so
+    LegBot could only answer "not applicable"; True when one has; None when api-v3 could not answer (a caller then changes
+    nothing from today's behaviour)."""
+
+    empty_reason: str | None
+    changelog_possible: bool | None
+
+
+async def get_bill_light_read(bill_openstates_id: str) -> BillLightRead:
+    """`get_empty_bill_reason` and whether a changelog is possible, from the one read (SYNC-273). Never raises."""
+    data = await _read_bill_detail(bill_openstates_id)
+    if data is None:
+        return BillLightRead(None, None)
+    return BillLightRead(empty_bill_reason(data), archived_version_transitions(data, bill_openstates_id) is not None)
 
 
 async def get_bill_version_document_text(
@@ -574,6 +600,61 @@ def _baseline_version(versions: list[dict], newer: dict) -> dict | None:
     return None
 
 
+def archived_version_transitions(data: dict, bill_openstates_id: str) -> dict | None:
+    """The transitions of `get_archived_version_transitions` (see it for the rules), from an api-v3 bill detail already read
+    (`include=versions`). Pure: no request. SYNC-273: the session run asks it once in its light phase to learn, before it takes
+    a LegBot slot, whether a bill can have a changelog at all."""
+    versions = data.get("versions") or []
+    transitions: list[dict] = []
+    for newer in versions:
+        diff_source = newer.get("diff_from_previous_version")
+        if diff_source is None:
+            # Either `newer` is itself unclassifiable (api-v3 never attaches
+            # a diff to a STAGE_UNKNOWN version) or its true diff-lineage
+            # predecessor's text simply isn't archived yet -- either way,
+            # nothing to generate for this hop right now.
+            #
+            # SYNC-240: only None (or the key absent) means "not computed". An
+            # empty string is a computed comparison: the text is the same as
+            # the baseline's after cleaning (ddp-open-states stores it as ""),
+            # a real hop whose changelog says plainly that the law text did
+            # not change. It used to be dropped here like None (SYNC-110).
+            continue
+        older = _baseline_version(versions, newer)
+        if older is None:
+            logger.info(
+                "bill_changelog_transition_skipped_no_baseline_text",
+                bill_openstates_id=bill_openstates_id,
+                new_version_note=newer.get("note", ""),
+                diff_baseline_id=newer.get("diff_baseline_id"),
+            )
+            continue
+        if _text_link(newer) is None:
+            # SYNC-241: the new side has no readable text, so this is an empty bill, not a comparison (an all-removed
+            # diff against nothing). Nothing is written; the next run reads it again. Only when BOTH texts are readable
+            # does an empty `diff_source` mean "no change" (SYNC-240), so this test comes first and never looks at the diff.
+            logger.info(
+                "bill_changelog_transition_skipped_new_text_unreadable",
+                bill_openstates_id=bill_openstates_id,
+                new_version_note=newer.get("note", ""),
+            )
+            continue
+        old_link = _text_link(older)
+        transitions.append({
+            "old_bill_source": old_link["raw_text"],
+            "diff_source": diff_source,
+            "old_version_date": older.get("date", ""),
+            "old_version_note": older.get("note", ""),
+            "new_version_date": newer.get("date", ""),
+            "new_version_note": newer.get("note", ""),
+        })
+
+    if not transitions:
+        return None
+
+    return {"transitions": transitions, "versions": versions}
+
+
 async def get_archived_version_transitions(bill_openstates_id: str, *, raise_if_unreachable: bool = False) -> dict | None:
     """Look up EVERY already-archived version transition for bill_changelog --
     SYNC-44's full-history walk. A sibling of get_archived_changelog_inputs
@@ -682,55 +763,7 @@ async def get_archived_version_transitions(bill_openstates_id: str, *, raise_if_
         )
         return None
 
-    versions = data.get("versions") or []
-    transitions: list[dict] = []
-    for newer in versions:
-        diff_source = newer.get("diff_from_previous_version")
-        if diff_source is None:
-            # Either `newer` is itself unclassifiable (api-v3 never attaches
-            # a diff to a STAGE_UNKNOWN version) or its true diff-lineage
-            # predecessor's text simply isn't archived yet -- either way,
-            # nothing to generate for this hop right now.
-            #
-            # SYNC-240: only None (or the key absent) means "not computed". An
-            # empty string is a computed comparison: the text is the same as
-            # the baseline's after cleaning (ddp-open-states stores it as ""),
-            # a real hop whose changelog says plainly that the law text did
-            # not change. It used to be dropped here like None (SYNC-110).
-            continue
-        older = _baseline_version(versions, newer)
-        if older is None:
-            logger.info(
-                "bill_changelog_transition_skipped_no_baseline_text",
-                bill_openstates_id=bill_openstates_id,
-                new_version_note=newer.get("note", ""),
-                diff_baseline_id=newer.get("diff_baseline_id"),
-            )
-            continue
-        if _text_link(newer) is None:
-            # SYNC-241: the new side has no readable text, so this is an empty bill, not a comparison (an all-removed
-            # diff against nothing). Nothing is written; the next run reads it again. Only when BOTH texts are readable
-            # does an empty `diff_source` mean "no change" (SYNC-240), so this test comes first and never looks at the diff.
-            logger.info(
-                "bill_changelog_transition_skipped_new_text_unreadable",
-                bill_openstates_id=bill_openstates_id,
-                new_version_note=newer.get("note", ""),
-            )
-            continue
-        old_link = _text_link(older)
-        transitions.append({
-            "old_bill_source": old_link["raw_text"],
-            "diff_source": diff_source,
-            "old_version_date": older.get("date", ""),
-            "old_version_note": older.get("note", ""),
-            "new_version_date": newer.get("date", ""),
-            "new_version_note": newer.get("note", ""),
-        })
-
-    if not transitions:
-        return None
-
-    return {"transitions": transitions, "versions": versions}
+    return archived_version_transitions(data, bill_openstates_id)
 
 
 # api-v3's own enforced ceiling on a single page's size (confirmed live,

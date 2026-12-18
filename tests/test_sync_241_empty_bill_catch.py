@@ -26,6 +26,7 @@ from ddp_sync.services import legbot_client
 from ddp_sync.services.legbot_client import EmptyBillTextError, dispatch_bill_changelog, dispatch_bill_question
 from ddp_sync.services.local_openstates_client import (
     MIN_BILL_TEXT_CHARS,
+    BillLightRead,
     _latest_raw_text,
     bill_text_is_readable,
     empty_bill_reason,
@@ -338,11 +339,11 @@ class _Run:
 
     async def __call__(self, jurisdiction="fl", candidates=()):
         async def reason(bill_id):
-            return self.reasons.get(bill_id)
+            return BillLightRead(self.reasons.get(bill_id), None)  # SYNC-273: the run reads both from one call
 
         spr._legbot_line = None
         spr._check_line = None
-        with patch(f"{SPR}.get_empty_bill_reason", new=reason), patch(f"{SPR}.get_bill_artifacts", new=self.coverage), \
+        with patch(f"{SPR}.get_bill_light_read", new=reason), patch(f"{SPR}.get_bill_artifacts", new=self.coverage), \
                 patch(f"{SPR}.get_current_version_identity", new=self.version), \
                 patch(f"{SPR}.get_archived_bill_text", new=AsyncMock(return_value=REAL)), \
                 patch(f"{SPR}.ensure_bill_exists", new=self.ensure), \

@@ -113,7 +113,11 @@ def _no_empty_bill_lookup(monkeypatch):
     async def _not_empty(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(session_pipeline_runner, "get_empty_bill_reason", _not_empty)
+    async def _light(*args, **kwargs):  # SYNC-273: not empty, and "cannot tell" for the changelog (today's behaviour)
+        return local_openstates_client.BillLightRead(None, None)
+
+    monkeypatch.setattr(session_pipeline_runner, "get_bill_light_read", _light)
+    monkeypatch.setattr(local_openstates_client, "get_bill_light_read", _light)
     monkeypatch.setattr(local_openstates_client, "get_empty_bill_reason", _not_empty)
 
 
