@@ -94,8 +94,8 @@ from ddp_sync.services.local_openstates_client import (
     TextSourceUnreachable,
     bill_text_is_readable,
     get_archived_bill_text,
+    get_bill_light_read,
     get_current_version_identity,
-    get_empty_bill_reason,
     list_current_session_bill_candidates,
 )
 from ddp_sync.services.replica_freshness import check_bill_version_freshness
@@ -677,7 +677,9 @@ async def _changelog_fully_covered(
     inner function on every run. That costs one api-v3 read and one broker read
     per run for such a bill, after which the inner filter returns
     ``not_applicable`` -- no model call, no write, no artifact regenerated,
-    because SYNC-44's filter is what actually decides. The alternative
+    because SYNC-44's filter is what actually decides. (SYNC-273: the light
+    phase now reaches the same answer from the api-v3 read it already made,
+    so such a bill never takes a LegBot slot to hear it.) The alternative
     imprecision is the current bug, where a missing changelog is never generated
     at all. Cheap repeated reads beat permanently missing content.
 
@@ -780,6 +782,7 @@ async def _process_bill_inner(
         "policy_statement_judge_none": 0,
         "policy_statement_shortlisted": 0,  # SYNC-218: drafts narrowed by LegBot's policy_concepts, and drafts that fell back to the whole list
         "policy_statement_shortlist_fallback": 0,
+        "changelog_not_possible": False,  # SYNC-273: True when bill_changelog was left out because no changelog can be made (no slot taken)
         "skipped_empty_bill": None,  # SYNC-241: "no_version", "no_text" or "text_too_short" when the bill was skipped as an empty shell
         "dependency_failure": None,  # SYNC-196: "jev", "broker", "legbot" or "other" when a dependency failed this bill
         "duration_seconds": None,
@@ -856,7 +859,8 @@ async def _process_bill_inner(
     # a skip, not a failure: a no-version bill used to land in `artifacts_failed` through `session_pipeline_no_version_identity`.
     # One content rule for every state; nothing here reads a label or an enrolment. An api-v3 that cannot answer gives None
     # and the bill goes on exactly as before.
-    empty_reason = await get_empty_bill_reason(bill_openstates_id)
+    light = await get_bill_light_read(bill_openstates_id)  # SYNC-273: the same one read also says whether a changelog is possible
+    empty_reason = light.empty_reason
     if empty_reason is not None:
         logger.info("skipped_empty_bill", run_id=run_id, gov_id=gov_id, bill_openstates_id=bill_openstates_id,
                     reason=empty_reason)
@@ -933,6 +937,17 @@ async def _process_bill_inner(
             result["artifacts_skipped_present"].append(artifact_type)
         else:
             needs_dispatch.append(artifact_type)
+
+    # SYNC-273: a bill whose bill_changelog cannot be made (fewer than two versions, or no transition with a computed diff and
+    # readable text yet: `light.changelog_possible` is False, from the api-v3 read above) is not applicable and is not
+    # dispatched. LegBot would only answer "not_applicable" (0.024 s, nothing written), but the dispatch first took one of the
+    # few LegBot slots, so on 12-16 4,047 of US 119's 6,102 walked bills each waited a median 1.8 hours for a slot to be told
+    # that (SYNC-209 had moved the slot to just before each model call, but this call is made before LegBot's own filter
+    # answers). Nothing is written, as before; None (api-v3 could not answer) changes nothing from today.
+    if "bill_changelog" in needs_dispatch and light.changelog_possible is False:
+        needs_dispatch.remove("bill_changelog")
+        result["artifacts_not_applicable"].append("bill_changelog")
+        result["changelog_not_possible"] = True
 
     # SYNC-38: canonical order, not the caller's. See ARTIFACT_DISPATCH_ORDER.
     needs_dispatch.sort(key=ARTIFACT_DISPATCH_ORDER.index)
@@ -1747,6 +1762,7 @@ async def run_legbot_pipeline(
         "duration_seconds": round(time.monotonic() - run_started, 3),
         "peak_memory_mb": round(_peak_memory_mb(), 1),
         "bills_skipped_empty": sum(1 for r in results if r.get("skipped_empty_bill")),  # SYNC-241
+        "bills_changelog_not_possible": sum(1 for r in results if r.get("changelog_not_possible")),  # SYNC-273
         # SYNC-248: pieces (artifact types), declined by LegBot and failed, counted apart
         "artifacts_declined": sum(len(r.get("artifacts_declined") or []) for r in results),
         "artifacts_failed": sum(len(r.get("artifacts_failed") or []) for r in results),
@@ -1783,6 +1799,7 @@ async def run_legbot_pipeline(
         duration_seconds=summary["duration_seconds"],
         peak_memory_mb=summary["peak_memory_mb"],
         bills_skipped_empty=summary["bills_skipped_empty"],
+        bills_changelog_not_possible=summary["bills_changelog_not_possible"],
         artifacts_declined=summary["artifacts_declined"],
         artifacts_failed=summary["artifacts_failed"],
         **{k: v for k, v in summary.items() if k.startswith("claude_fallback")},
