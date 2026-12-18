@@ -7,8 +7,10 @@
     ddp-sync resume                  the waiting bills go on (POST /ddp-sync/v1/resume)
     ddp-sync pause --run RUN_ID [--reason TEXT]   SYNC-272: hold ONE run (no new bill; the running ones finish; other runs go on)
     ddp-sync resume --run RUN_ID     let that run go on (the plain `resume` does not release a held run)
-    ddp-sync kill RUN_ID [--reason TEXT]   SYNC-268: end ONE background LegBot session run (waiting or running, with the pause on
-                                     or off); it is not resumed at a restart (POST /ddp-sync/v1/session-runs/<run>/kill)
+    ddp-sync kill ID [--reason TEXT]   SYNC-268/274: end ONE run: a LegBot background session run (waiting or running, with the pause on
+                                     or off), or a scrape/load/archive job of one state (its cloud run id `mi-...`, a Fargate task id
+                                     or ARN, or the state code of a pipeline running here): its loop stops, its tasks are stopped and a
+                                     restart does not resume it (POST /ddp-sync/v1/session-runs/<id>/kill)
     ddp-sync no-resume        SYNC-211: before a restart meant to STOP the LegBot session runs, so they are not resumed
     ddp-sync no-resume --clear   withdraw it
 
@@ -121,7 +123,7 @@ def kill(run_id: str, reason: str = "", url: str | None = None, api_key: str | N
         with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
             answer = json.loads(response.read().decode())
     except urllib.error.HTTPError as exc:
-        reason_text = {401: "the API key was refused", 404: f"there is no run {run_id} (see `ddp-sync status`)",
+        reason_text = {401: "the API key was refused", 404: f"there is no run {run_id} that ddp-sync can end here (see `ddp-sync status` and the log)",
                        409: f"run {run_id} already ended"}.get(exc.code, f"it answered {exc.code}")
         print(f"ddp-sync at {base}: {reason_text}. Nothing was changed.", file=sys.stderr)
         return 1
@@ -133,6 +135,16 @@ def kill(run_id: str, reason: str = "", url: str | None = None, api_key: str | N
 
 
 def describe_kill_answer(run_id: str, answer: dict) -> str:
+    if answer.get("jurisdiction"):  # SYNC-274: a scrape/load/archive job or a state pipeline, not a LegBot session run
+        stopped = "; ".join(answer.get("stopped_tasks") or []) or "no task of it was in flight"
+        pipe = {"ended": "its pipeline has stopped (no further session entry, no archive or hand-off, its state lock is free)",
+                "stopping": "its pipeline has not stopped yet (it writes `cancelled` when it does)",
+                }.get(answer.get("pipeline"), "its pipeline was not running in this process")
+        warn = (" WARNING: the stop request FAILED for these Fargate tasks (the others were asked to stop; nothing here confirms they have), check them in AWS: "
+                + "; ".join(answer["stop_failed"]) + ".") if answer.get("stop_failed") else ""
+        return (f"{answer.get('kind', 'Run')} {run_id} of {answer['jurisdiction'].upper()} is ended: {pipe}; "
+                f"{answer.get('cleared_records', 0)} saved job record(s) cleared, so a restart will not resume it; Fargate: {stopped}. "
+                f"Work already loaded stays.{warn}")
     if answer.get("result") == "cancelling":
         return (f"Run {run_id} is being cancelled: no new bill starts, but a bill in flight has not stopped yet. "
                 "`ddp-sync status` says when the run is cancelled.")
@@ -176,8 +188,8 @@ def main(argv: list[str] | None = None) -> int:
     resume_parser = sub.add_parser("resume", help="the waiting LegBot bills go on (SYNC-212)")
     resume_parser.add_argument("--run", help="release only this held run (SYNC-272); without it, the global resume")
     resume_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
-    kill_parser = sub.add_parser("kill", help="end ONE LegBot session run, waiting or running (SYNC-268)")
-    kill_parser.add_argument("run_id", help="the run id `ddp-sync status` shows (legbot-session-...)")
+    kill_parser = sub.add_parser("kill", help="end ONE run: a LegBot session run, or a scrape/load/archive job of a state (SYNC-268, SYNC-274)")
+    kill_parser.add_argument("run_id", help="a run id `ddp-sync status` shows (legbot-session-...), a scrape's cloud run id (mi-...), a Fargate task id or ARN, or a state code")
     kill_parser.add_argument("--reason", default="", help="why (kept in the run's record and shown in `ddp-sync status`)")
     kill_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
     no_resume_parser = sub.add_parser("no-resume", help="do not resume the LegBot session runs at the next restart")

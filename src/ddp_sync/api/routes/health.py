@@ -148,16 +148,19 @@ async def resume_legbot_runs(token: str = Depends(api_key_auth)):
 
 @router.post("/session-runs/{run_id}/kill")
 async def kill_session_run(run_id: str, body: PauseRequest | None = None, token: str = Depends(api_key_auth)):
-    """SYNC-268: end ONE background LegBot session run (`ddp-sync kill <run_id>`), waiting or running, with the pause on or
-    off. Its bills in flight are stopped with it, no new bill starts, its record becomes `cancelled` (with who and why) and its
-    session lock is freed; bills already finished keep what they stored. A cancelled run is never resumed at a restart. 404:
-    no such run; 409: it already ended."""
-    from ddp_sync.pipelines.scraper_triggered_legbot import cancel_session_run
+    """SYNC-268, widened by SYNC-274: end ONE run (`ddp-sync kill <id>`). The id is a LegBot background session run (its bills in
+    flight are stopped with it, no new bill starts, its record becomes `cancelled`, its session lock is freed; never resumed at a
+    restart), or a scrape/load/archive job of one state (a cloud run id `<state>-<hex>`, a Fargate task id or ARN ddp-sync launched,
+    or the state code of a pipeline running here): its persisted records are cleared so a restart does not resume it, its pipeline
+    stops (no further session entry, no archive or hand-off after it, its state lock is freed, its status record reads
+    `cancelled` with who and why) and its Fargate tasks are stopped. Work already stored stays. 404: no such run; 409: a LegBot
+    run already ended. The path keeps its SYNC-268 name so a caller of that route keeps working."""
+    from ddp_sync.pipelines.run_kill import kill_run
 
     body = body or PauseRequest()
-    answer = await cancel_session_run(run_id, _one_line(body.by) or "operator", _one_line(body.reason))
+    answer = await kill_run(run_id, _one_line(body.by) or "operator", _one_line(body.reason))
     if answer["result"] == "unknown":
-        raise HTTPException(status_code=404, detail=f"No LegBot session run {run_id!r}.")
+        raise HTTPException(status_code=404, detail=f"No run {run_id!r} that ddp-sync can end here (a LegBot session run, an in-flight scrape, load or archive job, or a state pipeline running here).")
     if answer["result"] == "already_finished":
         raise HTTPException(status_code=409, detail=f"Run {run_id} already ended ({answer['status']}); nothing was changed.")
     return answer

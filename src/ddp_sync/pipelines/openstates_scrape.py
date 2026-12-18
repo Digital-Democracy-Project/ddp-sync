@@ -1900,6 +1900,7 @@ async def run_state_pipeline(
     took the lock before answering and passes its `lock_token`. The archive is `archive_with_retry` (retries, then an
     alert); a failed lock release is logged and never replaces the outcome.
     """
+    from ddp_sync.pipelines import run_kill
     from ddp_sync.pipelines.cloud_scrape_trigger import FULL_COLLECTION
     from ddp_sync.services.redis_store import state_lock
 
@@ -1911,12 +1912,25 @@ async def run_state_pipeline(
         # so its lock is renewed for as long as the run lasts and a nightly of the same state is refused throughout.
         keeper = asyncio.create_task(_keep_state_lock(jurisdiction, lock_token, ttl)) if full and lock_token else None
         full_token = FULL_COLLECTION.set(bool(full))
+        run_kill.forget(jurisdiction)  # SYNC-274: a kill asked of an earlier run never ends this one
+        # SYNC-274: the body runs as a task of its own so `ddp-sync kill` can end it (run_kill.kill_run cancels exactly this task);
+        # a cancel that is not the kill's (a shutdown cancels this coroutine, and so the task) propagates as it always did.
+        body = asyncio.create_task(_run_state_pipeline_locked(
+            jurisdiction, config, archive_config, skip_people_check=skip_people_check,
+            people_checked=people_checked, sessions=sessions, prior_results=prior_results,
+        ))
+        run_kill.register(jurisdiction, body)
         try:
-            return await _run_state_pipeline_locked(
-                jurisdiction, config, archive_config, skip_people_check=skip_people_check,
-                people_checked=people_checked, sessions=sessions, prior_results=prior_results,
-            )
+            return await body
+        except asyncio.CancelledError:
+            asked = run_kill.asked(jurisdiction)
+            if asked is None or getattr(asyncio.current_task(), "cancelling", lambda: 0)():
+                raise
+            return {"success": False, "cancelled": True, "jurisdiction": jurisdiction, "cancelled_by": asked["by"],
+                    "cancel_reason": asked["reason"]}
         finally:
+            run_kill.unregister(jurisdiction, body)
+            run_kill.forget(jurisdiction)
             FULL_COLLECTION.reset(full_token)
             if keeper is not None:  # stopped before state_lock releases the lock, so nothing renews it afterwards
                 keeper.cancel()
@@ -1946,6 +1960,7 @@ async def _run_state_pipeline_locked(
     sessions: list[str] | None = None, prior_results: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """`run_state_pipeline`'s body, run while the state's lock is held."""
+    from ddp_sync.pipelines import run_kill
     from ddp_sync.pipelines.cloud_scrape_trigger import REMAINING_SESSIONS
     from ddp_sync.pipelines.openstates_archive import archive_with_retry
 
@@ -1984,6 +1999,9 @@ async def _run_state_pipeline_locked(
             raise PipelineFailed(jurisdiction, results, archived)
         outcome = "completed"
         return {"success": True, "jurisdiction": jurisdiction, "results": results, "archived": archived}
+    except asyncio.CancelledError:  # SYNC-274: `ddp-sync kill` (or a shutdown): the record below says which
+        outcome = "cancelled"
+        raise
     finally:
         _PEOPLE_ALREADY_CHECKED.reset(checked_token)
         _SKIP_PEOPLE_CHECK.reset(skip_token)
@@ -1993,6 +2011,7 @@ async def _run_state_pipeline_locked(
             sessions=len(results), failed=sum(1 for r in results if not r.get("success")), duration_seconds=duration,
         )
         flow = f"openstates_scrape_{jurisdiction}"
+        killed = run_kill.asked(jurisdiction) if outcome == "cancelled" else None  # SYNC-274: who, when and why, when it was a kill
         await _logged("status", jurisdiction, _write_flow_status(flow, {
             "flow": flow,
             "started_at": started.isoformat(),
@@ -2001,6 +2020,7 @@ async def _run_state_pipeline_locked(
             "results": results,
             "archived": archived,
             "duration_seconds": duration,
+            **({"cancelled_by": killed["by"], "cancel_reason": killed["reason"], "cancelled_at": killed["at"]} if killed else {}),
         }))
 
 
