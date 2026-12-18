@@ -692,6 +692,7 @@ openstates_scrape:
     ga: {floor: weekly, day: friday, start_utc: "12:00"}
     nv: {floor: weekly, day: saturday, start_utc: "12:00"}
     or: {floor: weekly, day: saturday, start_utc: "12:00"}
+    tx: {floor: weekly, day: saturday, start_utc: "12:00"}   # SYNC-231 (HELD: add only after tx's first manual scrape has loaded and Ramon says go; the day is a proposal)
     # MI stays Sunday 02:00 (the ticket's layout). Nothing ties it to Sunday: mi_cookie_publish is monthly (day 1,
     # 08:00) and the cloud run only refuses a missing or expiring cookie; it is kept where it is so its WAF history
     # (OPEN-22 escalation) is not mixed with a day change.
