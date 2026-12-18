@@ -672,7 +672,8 @@ openstates_scrape:
     usa:
       floor: nightly
       start_utc: "03:00"
-      sessions: ["119 chamber=lower", "119 chamber=upper"]
+      # SYNC-172 (held): the 120th Congress starts 2027-01-03; the scrape covers both Congresses. Needs scrapers image v214.
+      sessions: ["119 chamber=lower", "119 chamber=upper", "120 chamber=lower", "120 chamber=upper"]
     # OPEN-494 (Ramon, 2026-11-06): nightly. The full walk is ~7 h (first scrape 7 h 9 min,
     # 2026-11-02/03), so it finishes ~11:00 UTC.
     pa: {floor: nightly, start_utc: "04:00"}
