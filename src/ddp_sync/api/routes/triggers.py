@@ -1466,6 +1466,11 @@ def _single_jurisdiction_targets(config: dict) -> set[str]:
 
 _SESSION_CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _SESSION_EXTRA = re.compile(r"^([a-z_]+)=([A-Za-z0-9_.-]+)$")
+# SYNC-275: `bill_no=HB1+HB2+...` is ONE entry's whole bill list. The entry is split on commas here, so the scraper's own
+# comma list cannot ride inside it; the plus is carried as is until the scrape turns the entry into its argument
+# (`openstates_scrape.session_entry_arg`). A plus is allowed here and nowhere else. An operator sends it as `%2B`: a raw
+# plus in a query string decodes to a space, which would split the list into separate arguments.
+_BILL_NO_PLUS = re.compile(r"^bill_no=[A-Za-z0-9_.-]+(\+[A-Za-z0-9_.-]+)*$")
 # Words a session entry may not carry: the session is the entry's first word, `start=` is the collector's cutoff (a
 # full re-import drops it), and `full=` is `?full=true`.
 _SESSION_RESERVED = {"session", "start", "full"}
@@ -1473,7 +1478,7 @@ _SESSION_RESERVED = {"session", "start", "full"}
 
 def _parse_sessions(raw: str | None) -> list[str] | None:
     """SYNC-181: `?sessions=` as the scrape runs them, comma-separated, each in the form of `timing.<state>.sessions` in
-    sync_schedule.yaml: a session code, then optional scraper arguments (`118 chamber=lower`; `bill_no=HB1` also works).
+    sync_schedule.yaml: a session code, then optional scraper arguments (`118 chamber=lower`; `bill_no=HB1` also works; `bill_no=HB1+HB2` is a list of bills in one entry, sent as `%2B`).
     None when absent; a 400 on anything else, so nothing unexpected reaches the scraper's command."""
     if raw is None:
         return None
@@ -1483,7 +1488,8 @@ def _parse_sessions(raw: str | None) -> list[str] | None:
     for entry in entries:
         code, *extras = entry.split()
         bad = not _SESSION_CODE.match(code) or any(
-            not (m := _SESSION_EXTRA.match(x)) or m.group(1) in _SESSION_RESERVED for x in extras)
+            not (_BILL_NO_PLUS.match(x) or ((m := _SESSION_EXTRA.match(x)) and m.group(1) not in _SESSION_RESERVED))
+            for x in extras)
         if bad:
             raise HTTPException(status_code=400, detail=(
                 f"bad session entry {entry!r}: a session code, then optional key=value scraper arguments "
