@@ -106,6 +106,15 @@ def _get_root(config: dict | None) -> str:
     return (config or {}).get("openstates_root", DEFAULT_OPENSTATES_ROOT)
 
 
+def session_entry_arg(session: str | None) -> str | None:
+    """SYNC-275: a session entry as the scraper argument. `bill_no=HB1+HB2` (one entry's bill list, kept whole by the
+    trigger's comma split) becomes the comma list the scraper reads, `bill_no=HB1,HB2`; nothing else changes."""
+    if not session:
+        return None
+    return "session=" + " ".join(
+        "bill_no=" + w[len("bill_no="):].replace("+", ",") if w.startswith("bill_no=") else w for w in session.split())
+
+
 def _alert_scrape_failure(label: str, error: str, duration_seconds: float) -> None:
     """Best-effort Slack + CAMS alert for a scrape that ddp-sync itself gave up on.
 
@@ -1980,7 +1989,7 @@ async def _run_state_pipeline_locked(
             [] if prior_results else [None])  # SYNC-210: a resumed session already ran; none left is not "one more"
         for i, session in enumerate(run_sessions):
             await run_pause.gate(f"{jurisdiction} scrape")  # SYNC-274: a pause stops the next entry from starting
-            session_arg = f"session={session}" if session else None
+            session_arg = session_entry_arg(session)
             # SYNC-208: the in-flight record of this session's task also holds the sessions after it
             ahead = REMAINING_SESSIONS.set(tuple(s for s in run_sessions[i + 1:] if s))
             try:

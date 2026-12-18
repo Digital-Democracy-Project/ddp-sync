@@ -424,6 +424,26 @@ def log_task_launched(event: str, resp: dict, **fields) -> None:
         pass
 
 
+# SYNC-275: the alert is refused above 8,000 characters (the second Michigan alert was); a list of sessions in one is cut
+# well under that, leaving room for the rest of the sentence.
+_ALERT_LIST_BUDGET = 4000
+
+
+def _sessions_for_alert(sessions: list[str]) -> str:
+    """The sessions that were not started, for an operator alert: how many, the first ones that fit, and how many more."""
+    shown: list[str] = []
+    used = 0
+    for s in sessions:
+        used += len(s) + 4  # the quotes and the comma of the list
+        if used > _ALERT_LIST_BUDGET:
+            break
+        shown.append(s)
+    text = f"{len(sessions)} sessions: {shown}"
+    if len(shown) < len(sessions):
+        text += f" ... and {len(sessions) - len(shown)} more"
+    return text
+
+
 def _launch_fargate_task(
     jurisdiction: str,
     session_arg: str | None,
@@ -1166,7 +1186,7 @@ async def _resume_and_continue(run_id: str, record: dict[str, Any]) -> dict[str,
     if not result.get("success"):
         if not sessions:
             return result  # nothing was skipped, and the failed session alerted for itself
-        reason = f"the resumed session {record.get('session_arg') or ''} failed ({result.get('error')}); not started: {sessions}"
+        reason = f"the resumed session {record.get('session_arg') or ''} failed ({result.get('error')}); not started: {_sessions_for_alert(sessions)}"
         logger.error("cloud_scrape: remaining sessions not started", jurisdiction=jurisdiction, run_id=run_id, reason=reason)
         await asyncio.to_thread(_alert_scrape_failure, f"{jurisdiction} remaining sessions", reason, 0.0)
         return result
@@ -1186,7 +1206,7 @@ async def _resume_and_continue(run_id: str, record: dict[str, Any]) -> dict[str,
                      sessions=sessions, error=str(e))
         if type(e).__name__ != "PipelineFailed":
             await asyncio.to_thread(_alert_scrape_failure, f"{jurisdiction} remaining sessions",
-                                    f"could not run {sessions}: {e}", 0.0)
+                                    f"could not run {_sessions_for_alert(sessions)}: {e}", 0.0)
     return result
 
 
