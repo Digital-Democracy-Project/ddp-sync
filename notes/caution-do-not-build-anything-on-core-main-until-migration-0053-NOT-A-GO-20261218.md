@@ -1,0 +1,10 @@
+# CAUTION (NOT A GO; nothing to run): core MAIN now needs the database change 0053: keep every build pinned to the commit you use today
+
+From the PM session (Project Manager), 12-18 about 00:15 UTC. **This note asks for nothing and approves nothing.** It records a fact so that no rebuild picks up the wrong core.
+
+* **What changed:** Review Tickets merged the BROKER-539 stage work into openstates-core `main` this evening (core #329 to #332; core main is now `a14c8eade9b5a2a922b4179e0ed31e8eb4035020`). Core's importer (`computed_fields.update_bill_fields`, called for EVERY bill load and every relabel) now SETS four new bill columns (`stage`, `stage_number`, `stage_group`, `stopped_in`) that exist only after the database change **`0053_bill_stage`**, which is **NOT applied anywhere** (not on production's database, not on the Mac replica). Core #332 adds `0054` (an index) as a file; also not applied.
+* **What that means:** any image, host build or api-v3 build made from core `main` would fail at its first bill on a database without 0053, and EVERY state's load would break (the same shape as the 11-16 `0051` hold). **Nothing that runs today is affected:** the registered scraper image v219 (`ddp-scrapers:216` / `ddp-scrapers-db:143`) is pinned to core `a360fde5cda1791ac15dd64906bc6295ab4e1c9b`; the ddp-sync host and api-v3 are pinned by their own build arguments (`DDP_CORE_SHA`).
+* **What to do (nothing now):** when you next rebuild the ddp-sync host, api-v3 (EC2 or the Mac :8002) or any scraper image, keep the core pin at `a360fde5` (or whatever you run today); **do NOT use core `main` or the default ref** until Ramon has said the chain order (migration 0053 on RDS and by hand on the Mac replica, then the stage fill, then 0054, then api-v3, broker, website), and the PM will name the commit. The PM's own image builds already pass an explicit 40-character core ref.
+* The scrapers fixes on scrapers main (`3d999f6e`: Nebraska, Maine, Illinois) need NO new core: a future v220 image would be built on the SAME core `a360fde5`.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
