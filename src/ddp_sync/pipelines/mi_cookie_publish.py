@@ -39,8 +39,10 @@ so nothing on the reading side needs to change to find what this job writes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
+from datetime import UTC, datetime
 
 import boto3
 import structlog
@@ -48,6 +50,7 @@ from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config
 
 from ddp_sync.services import scrapebot_client
+from ddp_sync.slack_alerts import post_alert
 
 logger = structlog.get_logger()
 
@@ -70,6 +73,30 @@ DEFAULT_SCRAPER_MEMORY_S3_BUCKET = "ddp-openstates-scraper-memory"
 # before. A single attempt (no retries) keeps that same rough ceiling: at most one 60s connect
 # + 60s read, matching what the old wrapper call actually bounded.
 _S3_CLIENT_CONFIG = Config(retries={"max_attempts": 1})
+
+
+_alerted: set[tuple[str, str]] = set()  # (jurisdiction, UTC date) already alerted by this process; CAMS dedupes across restarts
+
+
+async def _report_failure(jurisdiction: str, reason: str, exc: BaseException | None = None) -> None:
+    """OPEN-188: a failed publish leaves one ERROR log line and one Slack alert per jurisdiction per day (`post_alert`, the repo's
+    one helper). Only the reason code and the exception CLASS go out: never the exception text, a cookie or a secret. Never raises
+    and is independent of COOKIE_AGE_ALERT_ENABLED."""
+    error_type = type(exc).__name__ if exc is not None else None
+    logger.error("mi_cookie_publish: publish failed", job="mi_cookie_publish", jurisdiction=jurisdiction, reason=reason, error_type=error_type)
+    today = datetime.now(UTC).date().isoformat()
+    if (jurisdiction, today) in _alerted:
+        return
+    text = (f":warning: *WAF cookie publish for `{jurisdiction}` FAILED* (OPEN-188): reason `{reason}`"
+            f"{f' ({error_type})' if error_type else ''}. The previously published cookie is unchanged and keeps ageing. "
+            "The job retries daily for up to 7 days after the 1st; see the ddp-sync log line `mi_cookie_publish: publish failed`. "
+            "A mint that fails at the site itself is not fixed by a retry.")
+    try:
+        # Remembered only once the alert went out: a Slack failure must not silence the next failure the same day.
+        if await asyncio.to_thread(post_alert, text, source="mi_cookie_publish", dedupe_key=f"mi_cookie_publish_failed:{jurisdiction}:{today}"):
+            _alerted.add((jurisdiction, today))
+    except Exception as alert_exc:  # noqa: BLE001 - alerting must never break the scheduler
+        logger.warning("mi_cookie_publish: the failure alert could not be sent", error_type=type(alert_exc).__name__)
 
 
 def _publish_key(prefix: str, jurisdiction: str = JURISDICTION) -> str:
@@ -107,6 +134,7 @@ async def run_cookie_publish_job(jurisdiction: str, config: dict | None = None, 
             "mi_cookie_publish: SCRAPER_MEMORY_PREFIX is not set -- refusing to publish "
             "under an unnamespaced key"
         )
+        await _report_failure(jurisdiction, "missing_scraper_memory_prefix")
         return {"success": False, "reason": "missing_scraper_memory_prefix"}
 
     try:
@@ -117,6 +145,7 @@ async def run_cookie_publish_job(jurisdiction: str, config: dict | None = None, 
             "(if any) in place",
             error=str(e),
         )
+        await _report_failure(jurisdiction, "mint_failed", e)
         return {"success": False, "reason": "mint_failed", "error": str(e)}
 
     # An earlier pm-review already established the "never raises past this point" contract
@@ -146,6 +175,7 @@ async def run_cookie_publish_job(jurisdiction: str, config: dict | None = None, 
             bucket=bucket,
             error=str(e),
         )
+        await _report_failure(jurisdiction, "publish_failed", e)
         return {"success": False, "reason": "publish_failed", "error": str(e)}
     except Exception as e:  # noqa: BLE001 -- a bad tick must never crash the scheduler
         logger.error(
@@ -154,6 +184,7 @@ async def run_cookie_publish_job(jurisdiction: str, config: dict | None = None, 
             bucket=bucket,
             error=str(e),
         )
+        await _report_failure(jurisdiction, "unexpected_error", e)
         return {"success": False, "reason": "unexpected_error", "error": str(e)}
 
     logger.info("mi_cookie_publish: published fresh WAF cookies", jurisdiction=jurisdiction, bucket=bucket, key=key)
