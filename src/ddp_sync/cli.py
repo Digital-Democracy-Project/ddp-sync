@@ -2,8 +2,9 @@
 
     ddp-sync status           everything this host's ddp-sync is running, holding and has scheduled (plain text)
     ddp-sync status --json    the same as JSON (GET /ddp-sync/v1/status)
-    ddp-sync pause [--reason TEXT]   SYNC-212: no new LegBot bill starts; the ones running finish; `status` says when it is
-                                     safe to rebuild api-v3 or the broker (POST /ddp-sync/v1/pause)
+    ddp-sync pause [--reason TEXT]   SYNC-212/274: no new LegBot bill starts, and no scrape pipeline starts its next session entry
+                                     or its archive; what is running finishes; `status` says when it is safe to rebuild api-v3 or
+                                     the broker (POST /ddp-sync/v1/pause)
     ddp-sync resume                  the waiting bills go on (POST /ddp-sync/v1/resume)
     ddp-sync pause --run RUN_ID [--reason TEXT]   SYNC-272: hold ONE run (no new bill; the running ones finish; other runs go on)
     ddp-sync resume --run RUN_ID     let that run go on (the plain `resume` does not release a held run)
@@ -11,7 +12,8 @@
                                      or off), or a scrape/load/archive job of one state (its cloud run id `mi-...`, a Fargate task id
                                      or ARN, or the state code of a pipeline running here): its loop stops, its tasks are stopped and a
                                      restart does not resume it (POST /ddp-sync/v1/session-runs/<id>/kill)
-    ddp-sync no-resume        SYNC-211: before a restart meant to STOP the LegBot session runs, so they are not resumed
+    ddp-sync no-resume        SYNC-211/274: before a restart meant to STOP what is running: the LegBot session runs AND the in-flight
+                                     scrape, load and archive jobs are not resumed (their Fargate tasks are stopped)
     ddp-sync no-resume --clear   withdraw it
 
 It asks the running service (DDP_SYNC_URL, default http://localhost:8001) with the service's own API key, read through
@@ -170,7 +172,8 @@ def no_resume(clear: bool = False, url: str | None = None, api_key: str | None =
         print(f"ddp-sync is not answering at {base} ({getattr(exc, 'reason', exc)}). Nothing was changed.", file=sys.stderr)
         return 1
     print("The do-not-resume marker is withdrawn: a restart will resume the runs." if clear else
-          "Set: the next ddp-sync start-up will NOT resume the LegBot session runs (it marks them lost and forgets this). "
+          "Set: the next ddp-sync start-up will NOT resume the LegBot session runs, nor any in-flight scrape, load or archive job "
+          "(it marks the runs lost, clears the saved jobs, stops their Fargate tasks, and forgets this). "
           "It expires by itself after 6 hours; `ddp-sync no-resume --clear` withdraws it.")
     return 0
 
@@ -192,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     kill_parser.add_argument("run_id", help="a run id `ddp-sync status` shows (legbot-session-...), a scrape's cloud run id (mi-...), a Fargate task id or ARN, or a state code")
     kill_parser.add_argument("--reason", default="", help="why (kept in the run's record and shown in `ddp-sync status`)")
     kill_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
-    no_resume_parser = sub.add_parser("no-resume", help="do not resume the LegBot session runs at the next restart")
+    no_resume_parser = sub.add_parser("no-resume", help="do not resume LegBot session runs or in-flight scrape/load/archive jobs at the next restart (SYNC-211, SYNC-274)")
     no_resume_parser.add_argument("--clear", action="store_true", help="withdraw the request instead")
     no_resume_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
     args = parser.parse_args(argv)

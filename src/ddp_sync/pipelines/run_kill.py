@@ -110,6 +110,18 @@ def _stop_tasks(targets: list[tuple[str, str]], reason: str) -> list[dict[str, A
     return answers
 
 
+def stop_records_tasks(records: dict[str, dict[str, Any]], reason: str) -> list[str]:
+    """SYNC-274: ECS stop for every task ARN (scrape, load, archive, ...) of the given in-flight records; one line per task.
+    Blocking: run in a thread. Used by the start-up when the do-not-resume marker is set."""
+    targets: list[tuple[str, str]] = []
+    for rec in records.values():
+        cluster = (rec.get("fargate_cfg") or {}).get("cluster") or ""
+        for key in ("task_arn", "load_task_arn"):
+            if isinstance(rec.get(key), str) and rec[key]:
+                targets.append((cluster, rec[key]))
+    return [f"{a['task']}: {a['detail']}" for a in _stop_tasks(targets, reason[:250])] if targets else []
+
+
 async def kill_run(identifier: str, by: str, reason: str = "") -> dict[str, Any]:
     """End the run `identifier` names (see the module docstring). Answers `{"result": "unknown"}`, or SYNC-268's answers for a
     LegBot session run, or `{"result": "cancelled" | "cancelling", "kind", "jurisdiction", "pipeline", "stopped_tasks",

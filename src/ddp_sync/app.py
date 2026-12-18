@@ -103,7 +103,12 @@ async def lifespan(app: FastAPI):
     # here was orphaned, not a job still being watched by anyone else. Fire-and-forget:
     # each resumed job runs on its own background thread and this never blocks startup.
     from ddp_sync.pipelines.cloud_scrape_trigger import reconcile_inflight_fargate_jobs
-    reconcile_inflight_fargate_jobs()
+    from ddp_sync.pipelines.scraper_triggered_legbot import no_resume_seen
+    reconciled = reconcile_inflight_fargate_jobs()
+    if reconciled and no_resume_seen():
+        # SYNC-274: a restart meant to STOP what ran: its cleanup (stopping the old tasks) is finished before start-up goes on, so
+        # nothing new can start beside a task still being stopped; bounded, a hung AWS call must not hold start-up for ever.
+        await asyncio.wait(reconciled, timeout=120)
 
     yield
 

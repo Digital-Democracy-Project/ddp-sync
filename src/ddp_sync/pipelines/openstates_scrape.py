@@ -1963,6 +1963,7 @@ async def _run_state_pipeline_locked(
     from ddp_sync.pipelines import run_kill
     from ddp_sync.pipelines.cloud_scrape_trigger import REMAINING_SESSIONS
     from ddp_sync.pipelines.openstates_archive import archive_with_retry
+    from ddp_sync.services import run_pause
 
     openstates_root = _get_root(config)
     started = datetime.now(timezone.utc)
@@ -1978,6 +1979,7 @@ async def _run_state_pipeline_locked(
         run_sessions = (sessions if sessions is not None else state_timing(config, jurisdiction)["sessions"]) or (
             [] if prior_results else [None])  # SYNC-210: a resumed session already ran; none left is not "one more"
         for i, session in enumerate(run_sessions):
+            await run_pause.gate(f"{jurisdiction} scrape")  # SYNC-274: a pause stops the next entry from starting
             session_arg = f"session={session}" if session else None
             # SYNC-208: the in-flight record of this session's task also holds the sessions after it
             ahead = REMAINING_SESSIONS.set(tuple(s for s in run_sessions[i + 1:] if s))

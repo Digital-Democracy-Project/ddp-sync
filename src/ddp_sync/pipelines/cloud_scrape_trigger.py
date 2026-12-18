@@ -88,6 +88,7 @@ import subprocess
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from typing import Any
 
 import boto3
@@ -1212,6 +1213,52 @@ def _log_reconciliation_outcome(task: asyncio.Task) -> None:
         )
 
 
+async def _end_inflight_jobs_no_resume(records: dict[str, dict[str, Any]]) -> None:
+    """SYNC-274: end every persisted in-flight job instead of resuming it (the do-not-resume marker was set): stop its Fargate
+    task(s) FIRST, then clear its record and write `cancelled` on the status record of a scrape or archive. A job whose stop
+    failed keeps its record (so it can be found and retried, and the marker stays set for the next start-up) and is alerted.
+    The marker is consumed only after every record is dealt with. Never raises."""
+    from ddp_sync.pipelines.openstates_scrape import _write_flow_status
+    from ddp_sync.pipelines.run_kill import stop_records_tasks
+    from ddp_sync.pipelines.scraper_triggered_legbot import consume_no_resume_marker
+    from ddp_sync.services.redis_store import get_redis_store
+
+    now = datetime.now(UTC).isoformat()
+    reason = "stopped by a restart with no-resume: ddp-sync was restarted on purpose to stop what was running"
+    failed: list[str] = []
+    for run_id, record in records.items():
+        try:
+            lines = await asyncio.to_thread(stop_records_tasks, {run_id: record}, reason)
+            kind = record.get("kind")
+            if any(not line.endswith(": stop requested") for line in lines):
+                failed.append(run_id)
+                logger.error("cloud_scrape: no-resume could not stop a job's task; its record is kept", run_id=run_id,
+                             jurisdiction=record.get("jurisdiction"), kind=kind or "scrape", stop=lines)
+                continue
+            await asyncio.to_thread(inflight_fargate_jobs.clear, run_id)
+            logger.warning("cloud_scrape: in-flight job NOT resumed (no-resume marker)", run_id=run_id,
+                           jurisdiction=record.get("jurisdiction"), kind=kind or "scrape", stop=lines)
+            jurisdiction = str(record.get("jurisdiction") or "")
+            if jurisdiction and kind in (None, "archive"):  # the unmatched-voter check and the people refresh have no per-state record
+                flow = f"openstates_{'archive' if kind == 'archive' else 'scrape'}_{jurisdiction}"
+                await _write_flow_status(flow, {"flow": flow, "status": "cancelled", "completed_at": now, "cancelled_by": "no-resume",
+                                                "cancel_reason": reason, "cancelled_run": run_id})
+        except Exception:  # start-up: one record's trouble must not stop the others
+            failed.append(run_id)
+            logger.exception("cloud_scrape: ending an in-flight job (no-resume) failed", run_id=run_id)
+    if failed:
+        try:
+            await asyncio.to_thread(
+                post_alert,
+                f":warning: *ddp-sync no-resume restart*: could not confirm stopping the Fargate task of {len(failed)} in-flight job(s) "
+                f"({', '.join(failed)}). Their records were kept and the no-resume marker stays set; check them in AWS.",
+                source="inflight.no_resume_stop_failed")
+        except Exception:  # an alert must not break start-up
+            logger.exception("cloud_scrape: the no-resume stop-failure alert failed")
+        return
+    await consume_no_resume_marker(get_redis_store())
+
+
 def reconcile_inflight_fargate_jobs() -> list[asyncio.Task]:
     """Resume any Fargate jobs a previous ddp-sync process left in-flight (OPEN-251).
 
@@ -1234,6 +1281,16 @@ def reconcile_inflight_fargate_jobs() -> list[asyncio.Task]:
     """
     records = inflight_fargate_jobs.list_inflight()
     tasks = []
+    from ddp_sync.pipelines.scraper_triggered_legbot import no_resume_seen
+
+    if records and no_resume_seen():
+        # SYNC-274: `ddp-sync no-resume` is for a restart meant to STOP what is running, whatever its type: nothing of the
+        # previous process is resumed, and its tasks are stopped (left running, nobody would load or watch them).
+        task = asyncio.create_task(_end_inflight_jobs_no_resume(records))
+        _reconciliation_tasks.add(task)
+        task.add_done_callback(_reconciliation_tasks.discard)
+        task.add_done_callback(_log_reconciliation_outcome)
+        return [task]
     for run_id, record in records.items():
         if record.get("kind") == "archive":
             # SYNC-192: an archive's task waits and runs its follow-ups in openstates_archive, on the event loop (the

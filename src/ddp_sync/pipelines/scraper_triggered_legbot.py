@@ -612,8 +612,22 @@ RESTART_STOPPED_ERROR = "stopped by a restart: ddp-sync restarted during the run
 # (the coverage check skips covered artifacts, the policy_statement work list offers only statements with no match row), so a
 # run started again works only what is left. The one or two bills in flight at the restart are abandoned and done again.
 NO_RESUME_KEY = "ddp:legbot_session:no_resume"
+_NO_RESUME_SEEN = False  # SYNC-274: this process's start-up found the marker (it is consumed there); the Fargate-job reconcile asks
 NO_RESUME_TTL_SECONDS = 6 * 3600  # set before a restart meant to stop the runs; forgotten if no restart comes within 6 h
 _RESUMED_RUN_TASKS: set[asyncio.Task] = set()  # strong references: the loop only holds tasks weakly
+
+
+async def consume_no_resume_marker(redis_store) -> None:
+    """SYNC-274: the in-flight job cleanup of a start-up with the marker is done: forget the marker (read once)."""
+    client = getattr(redis_store, "_client", None)
+    if client is not None:
+        await _consume_no_resume_marker(client)
+
+
+def no_resume_seen() -> bool:
+    """SYNC-274: whether this process's start-up found the do-not-resume marker. The LegBot sweep reads and consumes it first; the
+    scrape/archive in-flight jobs are reconciled after it, so they ask here instead of reading a marker that is already gone."""
+    return _NO_RESUME_SEEN
 
 
 async def set_no_resume_marker(redis_store) -> bool:
@@ -745,6 +759,8 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
     try:
         cap = get_settings().legbot_session_resume_max
         marker = await _read_no_resume_marker(client)
+        global _NO_RESUME_SEEN
+        _NO_RESUME_SEEN = bool(marker)
         now = datetime.now(timezone.utc).isoformat()
         async for key in client.scan_iter(match=f"{RedisStore.LEGBOT_SESSION_RUN_PREFIX}*", count=1000):
             raw = await client.get(key)
@@ -779,7 +795,12 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
             await run_pause.release_run(run_id)  # SYNC-272: a run that ended has no hold
             counts["runs"] += 1
         if marker:
-            await _consume_no_resume_marker(client)  # only after every record was dealt with: a failure above keeps it
+            # SYNC-274: with persisted scrape/load/archive jobs still to deal with, `reconcile_inflight_fargate_jobs` ends them and
+            # consumes the marker itself afterwards, so a crash between the two start-up steps leaves it for the next start-up.
+            from ddp_sync.pipelines import inflight_fargate_jobs
+
+            if not await asyncio.to_thread(inflight_fargate_jobs.list_inflight):
+                await _consume_no_resume_marker(client)  # only after every record was dealt with: a failure above keeps it
     except Exception as e:  # noqa: BLE001 -- startup must not fail on this
         logger.error("legbot_session_runs_startup_cleanup_failed", error=str(e))
     for run_id, record, kwargs in to_start:
