@@ -1225,6 +1225,9 @@ async def _archive_with_retry(
             continue
         if delay:
             await asyncio.sleep(delay)
+        from ddp_sync.services import run_pause
+
+        await run_pause.gate(f"{j} archive")  # SYNC-274: a pause stops an archive (and each retry) from starting
         _archive_attempt.set(attempt)
         try:
             # SYNC-264: `limit` only when a person set it on the manual trigger; every other caller's call is unchanged

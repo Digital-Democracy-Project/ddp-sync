@@ -286,8 +286,10 @@ def _pause_lines(pause: dict[str, Any], now: datetime) -> list[str]:
     else:
         lines = [f"LegBot runs: PAUSED {since}: {pause.get('waiting', 0)} bill(s) waiting.",
                  "Safe to rebuild api-v3 or the broker: yes, for ddp-sync's LegBot runs"]
-    lines.append("  (a pause holds LegBot session runs only: not scheduled jobs, scrapes, the embedding hook or a staff "
-                 "single-bill run; `ddp-sync resume` continues the runs)")
+    if pause.get("pipelines_waiting"):  # SYNC-274: scrape and archive steps held at the pause
+        lines.append("  scrape/archive steps waiting for the resume: " + ", ".join(pause["pipelines_waiting"]))
+    lines.append("  (a pause holds LegBot bills and the START of each scrape session entry and archive; a task already running "
+                 "finishes; not the embedding hook or a staff single-bill run; `ddp-sync resume` continues them)")
     return lines + [""]
 
 

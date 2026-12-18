@@ -23,8 +23,12 @@ is worse) and the answer says it was not saved; a resume that cannot clear the k
 `resume` is sent once more). Redis down at start-up: runs cannot start anyway (their session lock needs Redis), and the reconnect
 loop restores the switch the moment Redis answers.
 
+SYNC-274: a pause also stops new work of the scrape and archive pipelines: a state's pipeline does not start its next session
+entry, nor its archive, while paused (`gate`; it waits holding its state lock, and a task already launched finishes). `resume`
+wakes it.
+
 What it does not hold: a staff single-bill run (`run_single_bill_full` goes straight through, by design: a person asked for
-it), scheduled jobs, scrapes, the post-archive embedding hook, and CAMS tasks already running (they finish).
+it), scheduled jobs other than those pipeline steps, the post-archive embedding hook, and CAMS tasks already running (they finish).
 
 Hold ONE run (SYNC-272, Ramon 2026-12-16: `ddp-sync pause --run <id>`): `hold_run` puts a run id in `_held_runs`, kept as ONE Redis
 hash (`HOLDS_KEY`, run id -> who/when/why, read back by `restore()`). A `LegBotLine` queues a held run's bills (`acquire`) and
@@ -58,6 +62,8 @@ _lines: weakref.WeakSet = weakref.WeakSet()  # every LegBotLine (the LegBot line
 _waiters: list[asyncio.Future] = []  # `light_read` callers waiting for a resume
 _reading = 0  # runs inside a `light_read` right now
 _alerted = False  # the long-pause alert was sent for this pause
+_gated: dict[int, str] = {}  # SYNC-274: scrape and archive steps waiting at `gate` (id of the waiter -> what it is)
+GATE_CHECK_SECONDS = 60  # how often a waiting step looks at whether the pause has gone on long enough to remind
 
 
 def _new_lock() -> asyncio.Lock:
@@ -105,7 +111,28 @@ def pause_state() -> dict[str, Any]:
         return {"state": "running", **(runs if _held_runs else {})}  # SYNC-272: the key is there only while a run is held
     held = _held()
     return {"state": "paused" if held == 0 else "pausing", "held": held, "waiting": sum(line.waiting() for line in _lines),
-            **_state, **(runs if _held_runs else {})}
+            **({"pipelines_waiting": sorted(_gated.values())} if _gated else {}), **_state, **(runs if _held_runs else {})}
+
+
+async def gate(label: str) -> None:
+    """SYNC-274: a step of a scrape or archive pipeline (the start of a session entry, the start of the archive) waits here
+    while paused, so a pause stops new work of every kind, not only LegBot bills: a task already launched finishes, nothing is
+    cancelled. `resume` wakes it. It is counted in `pause_state()['pipelines_waiting']` (shown by `ddp-sync status`), and while
+    it waits it reminds loudly once the pause is older than RUN_PAUSE_ALERT_AFTER_SECONDS (`alert_if_stale`), which until now
+    only a LegBot run's heartbeat did. Cancelled while waiting (a kill, a shutdown): it leaves the wait cleanly."""
+    loop = asyncio.get_running_loop()
+    while _state is not None:
+        waiter = loop.create_future()
+        _waiters.append(waiter)
+        _gated[id(waiter)] = label
+        try:
+            await asyncio.wait_for(waiter, timeout=GATE_CHECK_SECONDS)
+        except TimeoutError:
+            await alert_if_stale()
+        finally:
+            _gated.pop(id(waiter), None)
+            if waiter in _waiters:
+                _waiters.remove(waiter)
 
 
 async def light_read(awaitable):
@@ -321,9 +348,9 @@ async def alert_if_stale() -> None:
         from ddp_sync.slack_alerts import post_alert
 
         waiting = sum(line.waiting() for line in _lines)
-        text = (f"ddp-sync's LegBot runs have been paused for {int(age // 3600)} h {int(age % 3600 // 60)} min "
-                f"(by {_state['paused_by']}{', ' + _state['reason'] if _state['reason'] else ''}); {waiting} bill(s) are waiting. "
-                f"Nothing was resumed. `ddp-sync resume` continues them.")
+        text = (f"ddp-sync's runs (LegBot bills, and the start of each scrape session and archive) have been paused for {int(age // 3600)} h {int(age % 3600 // 60)} min "
+                f"(by {_state['paused_by']}{', ' + _state['reason'] if _state['reason'] else ''}); {waiting} bill(s) and "
+                f"{len(_gated)} pipeline step(s) are waiting. Nothing was resumed. `ddp-sync resume` continues them.")
         sent = await asyncio.to_thread(post_alert, text, source="legbot.run_paused",
                                        dedupe_key=f"legbot_run_paused:{_state['paused_at']}")
         _alerted = bool(sent)
@@ -339,4 +366,5 @@ def _reset_for_tests() -> None:
     _reading = 0
     _alerted = False
     _waiters.clear()
+    _gated.clear()
     _lines.clear()
