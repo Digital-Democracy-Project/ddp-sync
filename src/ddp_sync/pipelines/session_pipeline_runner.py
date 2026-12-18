@@ -94,8 +94,8 @@ from ddp_sync.services.local_openstates_client import (
     TextSourceUnreachable,
     bill_text_is_readable,
     get_archived_bill_text,
-    get_current_version_identity,
     get_bill_light_read,
+    get_current_version_identity,
     list_current_session_bill_candidates,
 )
 from ddp_sync.services.replica_freshness import check_bill_version_freshness
