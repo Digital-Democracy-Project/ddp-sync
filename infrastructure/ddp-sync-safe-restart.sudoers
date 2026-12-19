@@ -1,0 +1,4 @@
+# SYNC-277. Install ONCE, by Ramon, as /etc/sudoers.d/ddp-sync-safe-restart (mode 0440, owner root:wheel). Check first: visudo -cf <this file>
+# The "" entry means "no arguments at all" (a command listed without arguments would allow ANY argument, --yes included).
+# --yes is deliberately not listed: only Ramon, with his own sudo, accepts a restart the checks refuse.
+agentsmith ALL=(root) NOPASSWD: /usr/local/libexec/ddp-sync-safe-restart "", /usr/local/libexec/ddp-sync-safe-restart --dry-run

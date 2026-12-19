@@ -117,7 +117,7 @@ async def _background_session_runs(client, keys: dict[str, list[str]]) -> list[d
     for _key, record in await _json_values(client, keys[_SESSION_RUNS]):
         r = session_run_as_read(record)
         rows.append({k: r.get(k) for k in ("run_id", "status", "jurisdiction_iso2", "session_code", "accepted_at",
-                                           "updated_at", "finished_at", "error")})
+                                           "updated_at", "finished_at", "error", "resume_count", "paused_resume_count", "resume_refused")})  # SYNC-277: the restart script reads the count
     return rows
 
 
@@ -210,7 +210,17 @@ async def collect() -> dict[str, Any]:
     data["running"] += [r for r in activity.running() if r["run_id"] not in seen]
     data["restart"] = restart_safety(data)
     data["pause"] = run_pause.pause_state()  # SYNC-212
+    data["session_resume_max"] = _resume_max()  # SYNC-277: scripts/ddp-sync-safe-restart compares each run's resume_count with it
     return data
+
+
+def _resume_max() -> int | None:
+    from ddp_sync.config import get_settings
+
+    try:
+        return get_settings().legbot_session_resume_max
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def restart_safety(data: dict[str, Any]) -> dict[str, Any]:
