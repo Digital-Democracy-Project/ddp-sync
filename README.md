@@ -762,18 +762,18 @@ adds one to its `resume_count`; at `LEGBOT_SESSION_RESUME_MAX` (2) the run is ma
 happens while paused, so it does not count against a run's resume limit. The limit-1 and at-limit refusals are therefore now
 over-cautious but safe, and can be relaxed in a later change.
 
-*Installing it (once; nothing in this repo does it).* Two macOS accounts: `ramonperez` is Ramon, the admin account with sudo; `agentsmith` is the agent account every session runs as, and the account the ddp-sync launchd job, the checkout and its `.env` belong to. The sudoers rule is `ramonperez` granting `agentsmith` ONE narrow root command. `ramonperez` needs sudo for the install, for `--yes`, and to remove the grant. Step 1 fetches the two files from the public repo at one pinned commit into a new empty folder and checks them against these SHA-256 sums (the files at that commit are byte-identical to the PR's head). Absolute paths only: `~` is a different folder for each account.
+*Installing it (once; nothing in this repo does it).* Two macOS accounts: `ramonperez` is Ramon, the admin account with sudo; `agentsmith` is the agent account every session runs as, and the account the ddp-sync launchd job, the checkout and its `.env` belong to. The sudoers rule is `ramonperez` granting `agentsmith` ONE narrow root command. `ramonperez` needs sudo for the install, for `--yes`, and to remove the grant. Step 1 fetches the two files from the public repo at one pinned commit into a new empty folder and checks them against these SHA-256 sums (commit a1606b03 holds the final script and sudoers file; a commit cannot name itself, so the pin is that commit, and later commits on the branch change docs only. Check these sums, not older ones: any earlier sums, such as one starting 5a509c38, are for a script that is no longer current). Absolute paths only: `~` is a different folder for each account.
 
 ```text
-5a509c3847305e531ca4e045014142e3aab2b15b160831ec371a64d3964cf564  ddp-sync-safe-restart
+a201b08d13f8a74963be9d99dbfb19ddffabc838d0393f56b0f2470991a5474e  ddp-sync-safe-restart
 4a1f681a14051285bb65800b5002817762649761efc06c2d48b91c0db0fc92de  ddp-sync-safe-restart.sudoers
 ```
 
 ```bash
 # 1. fetch and check (any account; the folder must not exist yet)
-D=/Users/Shared/ddp-sync-277-pinned && mkdir "$D" && cd "$D" && B=https://raw.githubusercontent.com/Digital-Democracy-Project/ddp-sync/ff3404b980ab3faa2727bd60c31fa5e7c39eab32 && \
+D=/Users/Shared/ddp-sync-277-pinned && mkdir "$D" && cd "$D" && B=https://raw.githubusercontent.com/Digital-Democracy-Project/ddp-sync/a1606b03bdda46f5bfd616dba6bad9488fc7e7b2 && \
   curl -fsSLO "$B/scripts/ddp-sync-safe-restart" && curl -fsSL -o ddp-sync-safe-restart.sudoers "$B/infrastructure/ddp-sync-safe-restart.sudoers" && \
-  printf '%s\n' '5a509c3847305e531ca4e045014142e3aab2b15b160831ec371a64d3964cf564  ddp-sync-safe-restart' \
+  printf '%s\n' 'a201b08d13f8a74963be9d99dbfb19ddffabc838d0393f56b0f2470991a5474e  ddp-sync-safe-restart' \
   '4a1f681a14051285bb65800b5002817762649761efc06c2d48b91c0db0fc92de  ddp-sync-safe-restart.sudoers' > SHA256SUMS && shasum -a 256 -c SHA256SUMS
 # 2. install, as ramonperez, from that folder (only if step 1 printed OK twice)
 cd /Users/Shared/ddp-sync-277-pinned
