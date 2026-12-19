@@ -1474,6 +1474,26 @@ _BILL_NO_PLUS = re.compile(r"^bill_no=[A-Za-z0-9_.-]+(\+[A-Za-z0-9_.-]+)*$")
 # Words a session entry may not carry: the session is the entry's first word, `start=` is the collector's cutoff (a
 # full re-import drops it), and `full=` is `?full=true`.
 _SESSION_RESERVED = {"session", "start", "full"}
+# SYNC-278: a bare bill number (`HB4003`, `SB 12`, `HR5`), the shape of a piece left over when a bill list was joined with
+# commas. No session code has letters first and then only digits.
+_BARE_BILL_NO = re.compile(r"^[A-Za-z]+ ?\d+$")
+COMMA_BILL_LIST_MESSAGE = "join bills with +, not commas: put all the bills in ONE entry as 'bill_no=HB1+HB2' (send the plus as %2B)"
+
+
+def _refuse_comma_joined_bills(entries: list[str]) -> None:
+    """SYNC-278: on 2026-12-18 a list of 1,016 bills joined with commas became 1,016 sessions and 1,016 failing cloud scrapes.
+    An entry after one that carries `bill_no=` and that is only a bill number is that mistake: a 400 before anything starts."""
+    seen_bill_no = False
+    bare = []
+    for entry in entries:
+        if seen_bill_no and _BARE_BILL_NO.match(entry):
+            bare.append(entry)
+        seen_bill_no = seen_bill_no or any(x.startswith("bill_no=") for x in entry.split()[1:])
+    if bare:
+        logger.warning("refused sessions: %d entries after a bill_no= entry are bill numbers (first %r); bills must be joined with +",
+                       len(bare), bare[0])
+        raise HTTPException(status_code=400, detail=f"{len(bare)} of the sessions entries are bill numbers (first: {bare[0]!r}); "
+                                                    f"{COMMA_BILL_LIST_MESSAGE}")
 
 
 def _parse_sessions(raw: str | None) -> list[str] | None:
@@ -1485,6 +1505,7 @@ def _parse_sessions(raw: str | None) -> list[str] | None:
     entries = [" ".join(e.split()) for e in raw.split(",")]  # one spelling per entry, so duplicates collapse
     if not entries or any(not e for e in entries):
         raise HTTPException(status_code=400, detail="sessions must be a comma-separated list of non-empty entries")
+    _refuse_comma_joined_bills(entries)
     for entry in entries:
         code, *extras = entry.split()
         bad = not _SESSION_CODE.match(code) or any(
