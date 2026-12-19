@@ -83,7 +83,7 @@ from typing import Any
 import structlog
 
 from ddp_sync.config import get_settings
-from ddp_sync.services import activity, run_pause
+from ddp_sync.services import run_pause
 from ddp_sync.slack_alerts import post_alert
 
 logger = structlog.get_logger()
@@ -412,18 +412,7 @@ def new_session_run_record(run_id: str, jurisdiction_iso2: str, session_code: st
     now = datetime.now(timezone.utc).isoformat()
     return {"run_id": run_id, "status": "queued", "jurisdiction_iso2": jurisdiction_iso2, "session_code": session_code,
             "accepted_at": now, "updated_at": now, "finished_at": None, "error": None, "result": None,
-            "request": request, "resume_count": 0, "planned_resume_count": 0, "progress_bills": 0}
-
-
-def _bills_worked(jurisdiction_iso2: str, session_code: str) -> int | None:
-    """SYNC-276: the bills this process's pipeline for that session has finished with real work since it started (LegBot generated
-    or declined; skipped and failed bills are not work), read from the activity register (SYNC-178), the one place that counts
-    them. None while the pipeline is not in the register yet. One run per session holds the session lock, so the match is unique."""
-    for entry in activity.running():
-        if (entry.get("kind") == "LegBot session pipeline" and entry.get("jurisdiction") == jurisdiction_iso2
-                and entry.get("session") == session_code):
-            return int(entry.get("generated") or 0) + int(entry.get("declined") or 0)
-    return None
+            "request": request, "resume_count": 0, "paused_resume_count": 0}
 
 
 def _summary(result: dict[str, Any]) -> dict[str, Any]:
@@ -455,9 +444,6 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
     async def heartbeat() -> None:
         while True:
             await asyncio.sleep(SESSION_RUN_HEARTBEAT_SECONDS)
-            worked = _bills_worked(jurisdiction_iso2, session_code)
-            if worked is not None:
-                record["progress_bills"] = worked  # SYNC-276: what a restart's progress credit reads (bills since this start)
             await save()
             await run_pause.alert_if_stale()  # SYNC-212: never raises; at most one alert per pause
 
@@ -628,51 +614,7 @@ RESTART_STOPPED_ERROR = "stopped by a restart: ddp-sync restarted during the run
 NO_RESUME_KEY = "ddp:legbot_session:no_resume"
 _NO_RESUME_SEEN = False  # SYNC-274: this process's start-up found the marker (it is consumed there); the Fargate-job reconcile asks
 NO_RESUME_TTL_SECONDS = 6 * 3600  # set before a restart meant to stop the runs; forgotten if no restart comes within 6 h
-# SYNC-276: a PLANNED restart does not count against the cap. The previous process, on a clean shutdown (the app's lifespan shutdown
-# ran to its end), writes this marker; start-up reads it once and deletes it. With a global pause set at most
-# `legbot_session_resume_planned_pause_minutes` before that check, it means a person ran `ddp-sync pause` and stopped ddp-sync on
-# purpose. A crash writes no marker; a forgotten old pause is too old, so a crash loop under it still counts.
-CLEAN_SHUTDOWN_KEY = "ddp:legbot_session:clean_shutdown"
-CLEAN_SHUTDOWN_TTL_SECONDS = 3600
 _RESUMED_RUN_TASKS: set[asyncio.Task] = set()  # strong references: the loop only holds tasks weakly
-
-
-async def write_clean_shutdown_marker(redis_store) -> bool:
-    """SYNC-276: the last step of the lifespan shutdown (scheduler stopped, Redis still connected): "this process ended on purpose".
-    Never raises; a Redis that cannot be written leaves no marker, so the restart is counted (the safe side)."""
-    client = getattr(redis_store, "_client", None)
-    if client is None:
-        return False
-    try:
-        await client.set(CLEAN_SHUTDOWN_KEY, datetime.now(timezone.utc).isoformat(), ex=CLEAN_SHUTDOWN_TTL_SECONDS)
-        return True
-    except Exception as e:  # noqa: BLE001 -- shutdown must not fail on this
-        logger.warning("legbot_session_clean_shutdown_marker_failed", error=str(e))
-        return False
-
-
-async def _read_planned_restart(client, planned_pause_minutes: int) -> bool:
-    """SYNC-276: was this start-up a planned restart: the clean-shutdown marker is there AND the saved global pause was set at most
-    `planned_pause_minutes` ago. Anything unreadable, missing or odd is "not planned" (the run is counted, as under SYNC-211)."""
-    try:
-        # Consumed here, before anything else, so one clean shutdown excuses ONE start-up: a start-up that dies mid-scan leaves
-        # no marker for the next one (that next restart is counted, the safe side).
-        seen = await client.get(CLEAN_SHUTDOWN_KEY)
-        if seen is not None:
-            await client.delete(CLEAN_SHUTDOWN_KEY)
-        if seen is None or planned_pause_minutes <= 0:
-            return False
-        raw = await client.get(run_pause.PAUSE_KEY)
-        if raw is None:
-            return False
-        paused_at = datetime.fromisoformat(str(json.loads(raw)["paused_at"]))
-        if paused_at.tzinfo is None:
-            paused_at = paused_at.replace(tzinfo=timezone.utc)
-        age = (datetime.now(timezone.utc) - paused_at).total_seconds()
-    except Exception as e:  # noqa: BLE001 -- an unreadable answer is "not planned"
-        logger.warning("legbot_session_planned_restart_unreadable", error=str(e))
-        return False
-    return 0 <= age <= planned_pause_minutes * 60
 
 
 async def consume_no_resume_marker(redis_store) -> None:
@@ -749,9 +691,10 @@ def _resume_kwargs(request: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _resume_refusal(record: dict[str, Any], cap: int, marker: bool, planned: bool = False) -> str | None:
+def _resume_refusal(record: dict[str, Any], cap: int, marker: bool, paused: bool = False) -> str | None:
     """Why this run is not resumed, or None if it is. A record with no saved request (written before SYNC-211) is simply
-    `lost` as before, with no reason attached. `planned` (SYNC-276): a planned restart is not counted, so it is not stopped by the cap."""
+    `lost` as before, with no reason attached. `paused` (SYNC-276): a restart while ddp-sync is paused is not counted, so the cap
+    does not stop it."""
     request = record.get("request")
     if not isinstance(request, dict) or request.get("version") != SESSION_RUN_REQUEST_VERSION:
         return "no_saved_request"
@@ -767,7 +710,7 @@ def _resume_refusal(record: dict[str, Any], cap: int, marker: bool, planned: boo
         resumed_before = int(record.get("resume_count") or 0)
     except (TypeError, ValueError):
         return "resume_count_unreadable"
-    if resumed_before >= cap and not planned:
+    if resumed_before >= cap and not paused:
         return "resume_cap_reached"
     return None
 
@@ -814,12 +757,12 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
         logger.error("legbot_session_locks_startup_release_failed", error=str(e))
     to_start: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
     capped: list[dict[str, Any]] = []
-    resume_notes: dict[str, dict[str, bool]] = {}
     try:
         cap = get_settings().legbot_session_resume_max
         marker = await _read_no_resume_marker(client)
-        planned = await _read_planned_restart(client, get_settings().legbot_session_resume_planned_pause_minutes)
-        credit_bills = get_settings().legbot_session_resume_progress_bills
+        # SYNC-276: a restart while ddp-sync is PAUSED is not counted. The saved pause was restored (`run_pause.restore()`) before this
+        # scan, in the lifespan and in the late-Redis path alike, so `is_paused()` is the one pause reader (no second one).
+        paused = run_pause.is_paused()
         global _NO_RESUME_SEEN
         _NO_RESUME_SEEN = bool(marker)
         now = datetime.now(timezone.utc).isoformat()
@@ -833,15 +776,7 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
                 continue
             key_text = key.decode() if isinstance(key, bytes) else str(key)
             run_id = record.get("run_id") or key_text.removeprefix(RedisStore.LEGBOT_SESSION_RUN_PREFIX)
-            credited = False
-            try:
-                credited = credit_bills > 0 and int(record.get("progress_bills") or 0) >= credit_bills \
-                    and int(record.get("resume_count") or 0) > 0
-            except (TypeError, ValueError):
-                pass  # an unreadable counter is refused below, as before
-            if credited:  # SYNC-276: it made progress since its last start, so it is not a crash loop
-                record["resume_count"] = 0
-            refusal = _resume_refusal(record, cap, marker, planned)
+            refusal = _resume_refusal(record, cap, marker, paused)
             kwargs: dict[str, Any] = {}
             if refusal is None:
                 try:
@@ -849,12 +784,10 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
                 except Exception as e:  # noqa: BLE001 -- e.g. the prod broker target is not configured on this host
                     refusal = f"cannot_resume: {getattr(e, 'detail', None) or e}"[:200]
             if refusal is None:
-                counted = 0 if planned else 1  # SYNC-276: a planned restart is shown (`planned_resume_count`), not counted
+                counted = 0 if paused else 1  # SYNC-276: a paused restart is shown (`paused_resume_count`), not counted
                 record.update(status="running", resume_count=int(record.get("resume_count") or 0) + counted,
-                              planned_resume_count=int(record.get("planned_resume_count") or 0) + (1 - counted),
-                              progress_bills=0, resumed_at=now,
+                              paused_resume_count=int(record.get("paused_resume_count") or 0) + (1 - counted), resumed_at=now,
                               updated_at=now, finished_at=None, error=None, result=None)
-                resume_notes[run_id] = {"planned": planned, "progress_credit": credited}
                 await store.set_legbot_session_run(run_id, record)
                 to_start.append((run_id, record, kwargs))
                 counts["resumed"] += 1
@@ -897,7 +830,7 @@ async def stop_previous_process_session_runs() -> dict[str, int]:
         task.add_done_callback(_RESUMED_RUN_TASKS.discard)
         logger.info("legbot_session_run_resumed", run_id=run_id, jurisdiction_iso2=record["jurisdiction_iso2"],
                     session_code=record["session_code"], resume_count=record["resume_count"],
-                    planned_resume_count=record["planned_resume_count"], **resume_notes.get(run_id, {}))
+                    paused_resume_count=record.get("paused_resume_count", 0), paused=paused)
     for record in capped:
         await _alert_resume_cap(record, get_settings().legbot_session_resume_max)
     logger.info("legbot_session_runs_stopped_at_startup", **counts)

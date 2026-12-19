@@ -164,7 +164,7 @@ async def test_the_startup_sweep_remembers_that_it_saw_the_marker(monkeypatch):
     import ddp_sync.services.redis_store as rs
 
     monkeypatch.setattr(rs, "get_redis_store", lambda: store)
-    monkeypatch.setattr(stl, "get_settings", lambda: MagicMock(legbot_session_resume_max=2, legbot_session_resume_planned_pause_minutes=15, legbot_session_resume_progress_bills=25))
+    monkeypatch.setattr(stl, "get_settings", lambda: MagicMock(legbot_session_resume_max=2))
     await stl.stop_previous_process_session_runs()
     assert stl.no_resume_seen() is True
     client.delete.assert_any_call(stl.NO_RESUME_KEY)
@@ -184,10 +184,7 @@ async def test_the_marker_stays_until_the_in_flight_jobs_are_ended(world, monkey
     """pm-review: a crash between the LegBot sweep and the in-flight cleanup must not lose the operator's intent."""
     _records()
     client = MagicMock()
-    async def get(key):
-        return "2026-12-18T00:00:00" if key == stl.NO_RESUME_KEY else None  # only the do-not-resume marker is set
-
-    client.get = get
+    client.get = AsyncMock(return_value="2026-12-18T00:00:00")
     client.delete = AsyncMock()
 
     async def scan_iter(**kwargs):
@@ -200,7 +197,7 @@ async def test_the_marker_stays_until_the_in_flight_jobs_are_ended(world, monkey
     import ddp_sync.services.redis_store as rs
 
     monkeypatch.setattr(rs, "get_redis_store", lambda: store)
-    monkeypatch.setattr(stl, "get_settings", lambda: MagicMock(legbot_session_resume_max=2, legbot_session_resume_planned_pause_minutes=15, legbot_session_resume_progress_bills=25))
+    monkeypatch.setattr(stl, "get_settings", lambda: MagicMock(legbot_session_resume_max=2))
     await stl.stop_previous_process_session_runs()
     assert stl.no_resume_seen() is True
     client.delete.assert_not_called()  # in-flight jobs exist: the marker is still there
