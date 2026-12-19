@@ -758,9 +758,7 @@ service, then `resume`; 6) checks every run that was running: each must read que
 (with its reason) fails the script, exit non-zero. `--dry-run` runs the same checks (including the fetch) and changes nothing else. Each step is logged with a UTC time to
 the screen and `/var/log/ddp-sync-safe-restart.log`; a lock stops two copies. **What a restart does to LegBot runs:** pause holds new
 bills only; start-up (SYNC-211) starts each `queued`/`running` run again from its saved request (the bills in flight are redone) and
-adds one to its `resume_count`; at `LEGBOT_SESSION_RESUME_MAX` (2) the run is marked `lost`. **SYNC-276:** a restart this script makes
-happens while paused, so it does not count against a run's resume limit. The limit-1 and at-limit refusals are therefore now
-over-cautious but safe, and can be relaxed in a later change.
+adds one to its `resume_count`; at `LEGBOT_SESSION_RESUME_MAX` (2) the run is marked `lost`. **SYNC-276 (merged; see the next section):** a restart while ddp-sync is paused does not count against a run's resume limit, and the restart this script makes always happens while paused; a run already at its limit is also resumed in a paused restart. The script's limit-1 and at-limit refusals are therefore now over-cautious but safe, and can be relaxed in a later change (the limit-0 refusal stays: with resuming off every run is lost, paused or not).
 
 *Installing it (once; nothing in this repo does it).* Two macOS accounts: `ramonperez` is Ramon, the admin account with sudo; `agentsmith` is the agent account every session runs as, and the account the ddp-sync launchd job, the checkout and its `.env` belong to. The sudoers rule is `ramonperez` granting `agentsmith` ONE narrow root command. `ramonperez` needs sudo for the install, for `--yes`, and to remove the grant. Step 1 fetches the two files from the public repo at one pinned commit into a new empty folder and checks them against these SHA-256 sums (commit a1606b03 holds the final script and sudoers file; a commit cannot name itself, so the pin is that commit, and later commits on the branch change docs only. Check these sums, not older ones: any earlier sums, such as one starting 5a509c38, are for a script that is no longer current). Absolute paths only: `~` is a different folder for each account.
 
@@ -805,6 +803,21 @@ A session (as `agentsmith`) then runs `sudo -n /usr/local/libexec/ddp-sync-safe-
 (b) **The key.** ddp-sync's own process runs as `agentsmith` and reads its API key from the checkout's `.env` (on this Mac the Secrets Manager read is denied to the Mac's AWS identity; the start-up log says so). So the key must stay somewhere `agentsmith` can read, and **any key the service can read, a session running as the same `agentsmith` account can read too.** The root-only key file therefore adds NO real protection against sessions, however it is installed, and removing the key from `.env` would break the service. Its only benefit is that the script works without a session having to read the key. The guarantee "no session sees the key" is not technical on this Mac. What WOULD make it technical (out of scope here, a decision for Ramon): the service running as a separate account, or the key coming from a store only that account can read. The `.env` is mode 644 `agentsmith:staff` inside `/Users/agentsmith` (mode 750 `agentsmith:staff`), so it is also readable by members of group `staff` (macOS puts every normal user there, so most likely `ramonperez` too; not checked), and not by other users.
 (c) A session as `agentsmith` can read and write the checkout; a git hook or config it planted there runs as `agentsmith`, never as root. The service runs as `agentsmith` too, so the checkout's code never runs as root; root runs only the installed copy, `launchctl kickstart`, and (through `sudo -u agentsmith`) git. The script refuses a checkout that is not at origin/main after the pull.
 (d) A script change is not live until the root copy is re-installed. After installing, check the owners: `ls -ld /usr/local/libexec /usr/local/etc/ddp-sync-safe-restart; ls -l /usr/local/libexec/ddp-sync-safe-restart /usr/local/etc/ddp-sync-safe-restart/api-key /etc/sudoers.d/ddp-sync-safe-restart` (all owned by root, none writable by anyone else).
+
+**Restarting ddp-sync safely while LegBot runs are going (SYNC-276).** The rule: **a restart that happens while ddp-sync is PAUSED
+(the global `ddp-sync pause`) does not count against a LegBot run's resume limit; an unpaused restart counts as today; the limit
+(`LEGBOT_SESSION_RESUME_MAX`) stays 2.** "Pause, pull, restart, resume" does not use up a run's resumes. A background session run is
+started again after any restart (SYNC-211) under its own run id; the safe order is:
+
+1. `ddp-sync status`: read each run's line, `resumed N time(s) after a restart (counted C of 2; P while paused)`. A run with C at its limit is lost by the next *unpaused* restart.
+2. `ddp-sync pause`, then wait until `ddp-sync status` says paused (the bills in flight finish).
+3. `git pull origin main`, then `sudo launchctl kickstart -k system/com.ddp.ddp-sync`.
+4. `ddp-sync resume`.
+
+The pause is saved in Redis and restored before start-up looks at the runs, so the restart sees it. A run already at its limit is also
+resumed during a paused restart. Do the restart that deploys this change while paused too. One tradeoff: a crash while paused is also
+not counted (the pause survives a crash), accepted because a paused ddp-sync starts no new bills; every unpaused restart still counts.
+To stop runs on purpose, use `ddp-sync no-resume` first (it also applies while paused).
 
 **SVG logo drawing (SYNC-163), once on the Mac:** the logo step draws website SVG candidates for LegBot's judge with
 `resvg-py`, an optional extra: only the Mac draws SVGs (the logo step runs there), so EC2's image leaves it out. Install

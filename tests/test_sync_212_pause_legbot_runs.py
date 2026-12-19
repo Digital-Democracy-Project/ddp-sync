@@ -820,7 +820,8 @@ async def test_a_run_ddp_sync_starts_again_at_start_up_stays_held_while_the_paus
         await asyncio.sleep(0.1)
         assert trace == []  # the resumed run is held
         record = json.loads(resume_world.store[f"{PREFIX}legbot-session-held"])
-        assert record["status"] == "running" and record["resume_count"] == 1  # still alive, heartbeating, not failed
+        assert record["status"] == "running" and record["resume_count"] == 0  # still alive, heartbeating, not failed; SYNC-276: a paused restart is not counted
+        assert record["paused_resume_count"] == 1
         assert run_pause.pause_state()["state"] == "paused"
         await run_pause.resume()
         await asyncio.gather(*list(stl._RESUMED_RUN_TASKS))

@@ -117,7 +117,7 @@ async def _background_session_runs(client, keys: dict[str, list[str]]) -> list[d
     for _key, record in await _json_values(client, keys[_SESSION_RUNS]):
         r = session_run_as_read(record)
         rows.append({k: r.get(k) for k in ("run_id", "status", "jurisdiction_iso2", "session_code", "accepted_at",
-                                           "updated_at", "finished_at", "error", "resume_count", "resume_refused")})  # SYNC-277: the restart script reads the count
+                                           "updated_at", "finished_at", "error", "resume_count", "paused_resume_count", "resume_refused")})  # SYNC-277: the restart script reads the count
     return rows
 
 
@@ -345,7 +345,13 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
         if r.get("current"):
             lines.append(f"      on now: {', '.join(r['current'])}")
     for r in background:
-        resumed_note = f", resumed {r['resume_count']} time(s) after a restart" if r.get("resume_count") else ""  # SYNC-211
+        resumed_note = ""
+        counted, while_paused = r.get("resume_count") or 0, r.get("paused_resume_count") or 0  # SYNC-211, SYNC-276
+        if counted or while_paused:
+            from ddp_sync.config import get_settings
+
+            resumed_note = (f", resumed {counted + while_paused} time(s) after a restart "
+                            f"(counted {counted} of {get_settings().legbot_session_resume_max}; {while_paused} while paused)")
         lines.append(f"  · background LegBot session run {r['run_id']} ({r.get('jurisdiction_iso2')} "
                      f"{r.get('session_code')}): {r.get('status')}, accepted {_clock(r.get('accepted_at'))}{resumed_note}")
         hold = (data.get("pause") or {}).get("held_runs", {}).get(r["run_id"])  # SYNC-272
