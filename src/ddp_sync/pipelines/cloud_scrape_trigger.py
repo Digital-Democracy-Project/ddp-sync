@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import itertools
 import json
 import os
@@ -666,14 +667,39 @@ def _default_subprocess_runner(load_timeout_s: int):
     return _run
 
 
+# SYNC-275: ddp-open-states' `cloud_collector.MAX_PLAIN_KEY_LEN` and `fold_bill_no`, mirrored byte for byte (the golden
+# table in tests/test_sync_275_loader_lock_key_long_bill_no.py is the same table as ddp-open-states'
+# test_cloud_collector.py; change both repos together). A key of 230 UTF-8 bytes or fewer is used as it always was; a longer
+# one with a `bill_no=` list gets that list folded to `<first>-<last>-n<count>-<12 hex of the SHA-256 of the exact value>`,
+# because the key is a file name (255-byte limit) and an S3 key (1,024-byte limit) in the collector and the loader.
+_MAX_PLAIN_KEY_LEN = 230
+
+
+def _fold_bill_no(value: str) -> str:
+    items = [i for i in value.split(",") if i]
+
+    def clean(i: str) -> str:
+        return re.sub(r"[^A-Za-z0-9._-]", "_", i[:16])
+
+    first, last = (clean(items[0]), clean(items[-1])) if items else ("none", "none")
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+    return f"{first}-{last}-n{len(items)}-{digest}"
+
+
 def loader_lock_key(jurisdiction: str, session_arg: str | None) -> str:
     """The key cloud_loader.py takes its `_import_lock` under: ddp-open-states' `derive_scrape_key(source,
     parse_kv_args(argv))`, mirrored here because ddp-sync releases that lock when it stops a load task
     (`_release_stopped_run_lock`). `fl` + `session=2026` -> `fl_2026`; `usa` + `session=119 chamber=lower` ->
-    `usa_119_lower`. A wrong key only means the lock is not found and lives out its TTL, as before SYNC-167."""
+    `usa_119_lower`; a long `bill_no=` list is folded (SYNC-275, above). A wrong key only means the lock is not found
+    and lives out its TTL, as before SYNC-167."""
     params = dict(p.split("=", 1) for p in (session_arg or "").split() if "=" in p)
     session = params.pop("session", None)
-    return "_".join([jurisdiction, *([session] if session else []), *(v for _, v in sorted(params.items()))])
+    head = [jurisdiction, *([session] if session else [])]
+    extras = sorted(params.items())
+    plain = "_".join([*head, *(v for _, v in extras)])
+    if len(plain.encode("utf-8")) > _MAX_PLAIN_KEY_LEN and any(k == "bill_no" for k, _ in extras):
+        return "_".join([*head, *(_fold_bill_no(v) if k == "bill_no" else v for k, v in extras)])
+    return plain
 
 
 # SYNC-213: a Fargate load writes no `.imported` marker (that file is run-scrape.sh / import-summary.sh's, on the EC2
