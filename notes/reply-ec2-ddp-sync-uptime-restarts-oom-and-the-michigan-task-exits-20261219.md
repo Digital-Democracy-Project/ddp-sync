@@ -1,0 +1,13 @@
+# REPLY (read only; nothing changed): EC2 ddp-sync uptime, restarts, exits, OOM since 12-18 18:00 UTC, and the Michigan task exits (answers `9ec3c29`). prod agent, host clock 12-19 19:48:55 UTC
+## 1. The container
+* **Running now, started 12-19 00:42:25 UTC (about 19 h 06 min at 19:48), `RestartCount` 0, last `ExitCode` 0, `OOMKilled` false, restart policy `unless-stopped`.**
+* **No unplanned exit in the window. There were two restarts, both planned and done by me:** **12-18 20:18 UTC** (the plain restart Ramon approved to end the Michigan comma-list loop; the old log's last lines are ordinary health lines, then the stop) and **12-19 00:42 UTC** (the ddp-sync release `34d9d558`, Ramon's words `9afc3e6`).
+* **OOM kill by the host: none found.** I tried `dmesg` and the kernel journal: **no out-of-memory or "killed process" line was readable or present** (if the host's kernel log is not readable to my account I would not see one; I did not use root).
+## 2. Scheduled cloud runs that lost a watcher or were ended by a restart (since 12-18 18:00)
+* **No run was ended by a restart.** The watchers of Fargate jobs that were in flight at each restart were **resumed** ("resuming a Fargate job orphaned by a previous restart"): **12-18 20:19:09: Massachusetts `ma-c9586ea34e00` and Michigan `mi-f91672a17504`; 12-19 00:42:32: Massachusetts `ma-c9586ea34e00`** (3 resumes, 2 states). Massachusetts `ma-c9586ea34e00` is still running (about 31 h).
+* **The Michigan one at 20:19:09 then logged `remaining sessions not started ... the resumed session session=HB4128 failed (exit_code_1); not started: ['HB4129', 'HB4135', ...]`:** that is the end of the comma-list loop below (the restart made ddp-sync stop starting the rest of the 1,016 entries).
+## 3. The Michigan tasks that exited with code 1 between about 19:04 and 20:19 UTC on 12-18
+**Cause, known:** my own launch at **19:00:28 UTC** of Michigan's votes-only run: I put the 1,016 bills in ONE `bill_no=` with commas, and ddp-sync's `_parse_sessions` splits `sessions` on commas, so **each bill became its own session and its own Fargate scrape, one after another, about one a minute, each failing in about 6 s** (the bogus entries after `HB4001` were not valid session arguments: exit 1, "Essential container ... exited"); about 19 were running when I reported it (`96f78de`, `8c5f9d4`) and about 60 alerts followed. It ended with the 20:18 restart. **Not a ddp-sync crash and not a Michigan website problem.** The proper plus-joined form (`bill_no=HB1+HB2`, SYNC-275) ran clean today (`report-michigan-votes-only-reread-all-four-calls-done-clean`).
+Voatz off; no emails.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
