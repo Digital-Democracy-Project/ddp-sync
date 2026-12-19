@@ -745,6 +745,21 @@ sudo launchctl kickstart -k system/com.ddp.ddp-sync   # restart to pick up chang
 curl -s http://localhost:8001/ddp-sync/v1/schedule    # verify the six OpenStates jobs
 ```
 
+**Restarting ddp-sync safely while LegBot runs are going (SYNC-276).** The rule: **a restart that happens while ddp-sync is PAUSED
+(the global `ddp-sync pause`) does not count against a LegBot run's resume limit; an unpaused restart counts as today; the limit
+(`LEGBOT_SESSION_RESUME_MAX`) stays 2.** "Pause, pull, restart, resume" does not use up a run's resumes. A background session run is
+started again after any restart (SYNC-211) under its own run id; the safe order is:
+
+1. `ddp-sync status`: read each run's line, `resumed N time(s) after a restart (counted C of 2; P while paused)`. A run with C at its limit is lost by the next *unpaused* restart.
+2. `ddp-sync pause`, then wait until `ddp-sync status` says paused (the bills in flight finish).
+3. `git pull origin main`, then `sudo launchctl kickstart -k system/com.ddp.ddp-sync`.
+4. `ddp-sync resume`.
+
+The pause is saved in Redis and restored before start-up looks at the runs, so the restart sees it. A run already at its limit is also
+resumed during a paused restart. Do the restart that deploys this change while paused too. One tradeoff: a crash while paused is also
+not counted (the pause survives a crash), accepted because a paused ddp-sync starts no new bills; every unpaused restart still counts.
+To stop runs on purpose, use `ddp-sync no-resume` first (it also applies while paused).
+
 **SVG logo drawing (SYNC-163), once on the Mac:** the logo step draws website SVG candidates for LegBot's judge with
 `resvg-py`, an optional extra: only the Mac draws SVGs (the logo step runs there), so EC2's image leaves it out. Install
 it into the Mac's venv with `.venv/bin/pip install -e ".[svg-logos]"` before the restart. **Keep `-e`:** the Mac runs
