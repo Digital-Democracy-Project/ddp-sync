@@ -100,12 +100,13 @@ class IO:
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             raise RuntimeError(f"ddp-sync did not answer {method} {path} ({type(exc).__name__})") from None
 
-    def git(self, *args: str) -> tuple[int, str]:
-        """git as the checkout's own user, never root, with a fixed environment."""
+    def git(self, *args: str, raw: bool = False) -> tuple[int, str]:
+        """git as the checkout's own user, never root, with a fixed environment. `raw` keeps the output byte for byte (for -z lists)."""
         cmd = [SUDO, "-n", "-u", RUN_USER, "-H", ENV, "-i", f"PATH={SAFE_PATH}", f"HOME={RUN_HOME}", "GIT_TERMINAL_PROMPT=0",
                GIT, "-C", CHECKOUT, *args]
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
-        return done.returncode, (done.stdout + done.stderr).strip()
+        out = done.stdout + done.stderr
+        return done.returncode, out if raw else out.strip()
 
     def kickstart(self) -> tuple[int, str]:
         done = subprocess.run([LAUNCHCTL, "kickstart", "-k", SERVICE], capture_output=True, text=True, timeout=60, check=False)
@@ -187,9 +188,28 @@ def git_preflight(io: IO) -> None:
     rc, out = io.git("remote", "get-url", "origin")
     if rc != 0 or out.removesuffix(".git") not in ORIGINS:
         raise Refused("origin is not the Digital-Democracy-Project/ddp-sync repository")
-    rc, out = io.git("status", "--porcelain")
-    if rc != 0 or out:
-        raise Refused("the checkout has uncommitted or untracked changes (a pull could fail or hide them): " + out.replace("\n", "; ")[:300])
+    rc, out = io.git("status", "--porcelain", "-z", raw=True)  # NUL-separated: no quoting, no newline or space ambiguity
+    if rc != 0:
+        raise Refused("could not read the checkout's status: " + out[:200])
+    entries = [x for x in out.split("\0") if x]
+    tracked = [x for x in entries if not x.startswith("?? ")]
+    if tracked:  # modified, staged, deleted, renamed or conflicted: a pull could fail or hide them
+        raise Refused("the checkout has changes to tracked files: " + "; ".join(tracked)[:300])
+    untracked = [x[3:] for x in entries]  # names only, never contents
+    rc, out = io.git("fetch", "origin", "main")  # moves origin/main and FETCH_HEAD only; no working file changes
+    if rc != 0:
+        raise Refused("git fetch origin main failed, so the incoming files cannot be checked: " + out[-200:])
+    # --no-renames: a rename onto an untracked path must count as an ADD of that path, not hide behind an R status
+    rc, out = io.git("diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD..FETCH_HEAD", raw=True)
+    if rc != 0:
+        raise Refused("could not list the files the pull would add: " + out[-200:])
+    incoming = [x for x in out.split("\0") if x]
+    clash = sorted({u for u in untracked for p in incoming if p == u.rstrip("/") or p.startswith(u.rstrip("/") + "/")})
+    if clash:  # an untracked file or folder where the pull would ADD a path: git would refuse to overwrite it
+        raise Refused("an untracked path is in the way of a file the pull would add: " + ", ".join(clash[:20]))
+    if untracked:
+        shown = ", ".join(untracked[:20]) + (f" and {len(untracked) - 20} more" if len(untracked) > 20 else "")
+        io.log(f"untracked files left alone ({len(untracked)}; names only): {shown}")
 
 
 def run(io: IO, dry_run: bool = False, yes: bool = False) -> int:

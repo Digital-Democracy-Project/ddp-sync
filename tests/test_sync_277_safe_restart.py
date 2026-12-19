@@ -38,7 +38,8 @@ class FakeIO:
         self.calls: list[str] = []
         self.lines: list[str] = []
         self.git_answers = {"rev-parse --abbrev-ref HEAD": "main", "remote get-url origin": sr.ORIGINS[0] + ".git",
-                            "status --porcelain": "", "rev-parse HEAD": "aaa", "pull --ff-only origin main": "Fast-forward",
+                            "status --porcelain": "", "fetch origin main": "", "diff --name-only --diff-filter=A HEAD..FETCH_HEAD": "src/new.py",
+                            "rev-parse HEAD": "aaa", "pull --ff-only origin main": "Fast-forward",
                             "rev-parse FETCH_HEAD": "aaa", "log --oneline aaa..aaa": ""}
         self.git_answers.update(git_answers or {})
         self.kickstart_rc = kickstart_rc
@@ -66,14 +67,16 @@ class FakeIO:
             return self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
         return {}
 
-    def git(self, *args):
-        key = " ".join(args)
+    def git(self, *args, raw=False):
+        key = " ".join(a for a in args if a not in ("-z", "--no-renames"))
         self.calls.append("git " + key)
         answer = self.git_answers.get(key)
         if answer is None and args[:2] == ("log", "--oneline"):
             answer = ""
         if isinstance(answer, tuple):
             return answer
+        if "-z" in args and answer:  # the script reads NUL-separated lists; the table above is written one name per line
+            answer = "\0".join(answer.splitlines()) + "\0"
         return 0, answer
 
     def kickstart(self):
@@ -91,7 +94,8 @@ def clean_flow(count=0):
 
 def kinds(io):
     return [c for c in io.calls if not c.startswith("GET status") and not c.startswith("git rev-parse") and not c.startswith("git remote")
-            and not c.startswith("git status") and not c.startswith("git log")]
+            and not c.startswith("git status") and not c.startswith("git log") and not c.startswith("git fetch")
+            and not c.startswith("git diff")]
 
 
 def test_the_clean_case_runs_the_six_steps_in_order():
@@ -259,13 +263,51 @@ def test_no_restart_when_the_pause_wait_times_out():
 @pytest.mark.parametrize("git_answers", [
     {"rev-parse --abbrev-ref HEAD": "feature-x"},
     {"status --porcelain": " M src/ddp_sync/app.py"},
+    {"status --porcelain": "M  src/ddp_sync/app.py"},  # staged
+    {"status --porcelain": " D src/ddp_sync/app.py"},
+    {"status --porcelain": "?? .env.save\n M src/ddp_sync/app.py"},  # untracked does not excuse a tracked change
     {"remote get-url origin": "https://github.com/someone-else/ddp-sync.git"},
+    {"fetch origin main": (1, "fatal: unable to access")},
+    {"status --porcelain": "?? src/new.py"},  # an untracked file where the pull adds one
+    {"status --porcelain": "?? src/new.py/"},
+    {"diff --name-only --diff-filter=A HEAD..FETCH_HEAD": "docs/a/b.md", "status --porcelain": "?? docs/"},  # a folder in the way
+    {"diff --name-only --diff-filter=A HEAD..FETCH_HEAD": "docs/a/b.md", "status --porcelain": "?? docs/a"},
 ])
 def test_the_checkout_must_be_clean_main_of_the_ddp_sync_repo(git_answers):
     io = FakeIO([snapshot()], git_answers)
     with pytest.raises(sr.Refused):
         sr.run(io)
-    assert "POST pause" not in io.calls
+    assert "POST pause" not in io.calls  # refused before any pause
+    with pytest.raises(sr.Refused):
+        sr.run(FakeIO([snapshot()], git_answers), dry_run=True)  # the dry run does the same checks
+
+
+def test_untracked_files_alone_do_not_refuse_and_their_names_are_printed():
+    names = ".env.bak-1\n?? .env.bak-2\n?? .env.save"
+    io = FakeIO(clean_flow(), {"status --porcelain": "?? " + names})
+    assert sr.run(io) == 0
+    assert any(line.startswith("untracked files left alone (3; names only): .env.bak-1, .env.bak-2, .env.save") for line in io.lines)
+    assert "kickstart" in io.calls
+
+
+def test_a_long_untracked_list_is_capped_at_twenty_names():
+    many = "\n".join(f"?? f{i}.bak" for i in range(25))
+    io = FakeIO(clean_flow(), {"status --porcelain": many})
+    sr.run(io)
+    line = next(x for x in io.lines if x.startswith("untracked files left alone"))
+    assert "(25;" in line and line.endswith("and 5 more") and "f19.bak" in line and "f20.bak" not in line
+
+
+def test_an_untracked_file_that_does_not_collide_with_an_incoming_path_passes_the_dry_run():
+    io = FakeIO([snapshot()], {"status --porcelain": "?? .env.save"})
+    assert sr.run(io, dry_run=True) == 0
+
+
+def test_a_fetch_that_fails_refuses_before_any_pause_and_says_why():
+    io = FakeIO([snapshot()], {"fetch origin main": (128, "fatal: unable to access github")})
+    with pytest.raises(sr.Refused, match="git fetch origin main failed"):
+        sr.run(io)
+    assert kinds(io) == []
 
 
 def test_a_pull_that_is_not_a_fast_forward_stops_before_the_restart():
@@ -380,3 +422,93 @@ def test_the_pinned_cap_assumption_matches_the_service_default():
     from ddp_sync.config import Settings
 
     assert Settings.model_fields["legbot_session_resume_max"].default == 2 if hasattr(Settings, "model_fields") else True
+
+
+# ---- the preflight against REAL git (no sudo: a scratch origin and clone), so rename and quoting behaviour is git's own ----
+
+def _git(cwd, *args):
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(cwd), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+    done = subprocess.run(["/usr/bin/git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.quotepath=true", *args],
+                          cwd=cwd, env=env, capture_output=True, check=True, text=True)
+    return done.stdout
+
+
+class RealGitIO(FakeIO):
+    def __init__(self, checkout):
+        super().__init__([snapshot()])
+        self.checkout = checkout
+
+    def git(self, *args, raw=False):
+        done = subprocess.run(["/usr/bin/git", "-C", str(self.checkout), *args], capture_output=True, text=True, check=False,
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(self.checkout), "GIT_CONFIG_GLOBAL": "/dev/null",
+                                   "GIT_CONFIG_SYSTEM": "/dev/null"})
+        out = done.stdout if done.returncode == 0 else done.stdout + done.stderr  # (a sandbox's xcrun shim writes noise to stderr)
+        return done.returncode, out if raw else out.strip()
+
+
+@pytest.fixture
+def repos(tmp_path, monkeypatch):
+    origin, work, checkout = tmp_path / "origin.git", tmp_path / "work", tmp_path / "checkout"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(work))
+    _git(work, "checkout", "-q", "-b", "main")
+    (work / "keep.txt").write_text("a long enough line of text so that git detects a rename of this file\n" * 5)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "one")
+    _git(work, "push", "-q", "origin", "main")
+    _git(tmp_path, "clone", "-q", str(origin), str(checkout))
+    monkeypatch.setattr(sr, "ORIGINS", (_git(checkout, "remote", "get-url", "origin").strip().removesuffix(".git"),))
+    return work, checkout
+
+
+def _push(work, *, add=(), rename=()):
+    for name, text in add:
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(text)
+    for old, new in rename:
+        _git(work, "mv", old, new)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "two")
+    _git(work, "push", "-q", "origin", "main")
+
+
+def test_real_git_untracked_backups_do_not_refuse(repos):
+    _work, checkout = repos
+    (checkout / ".env.save").write_text("SECRET=1\n")
+    (checkout / ".env.bak-1").write_text("SECRET=2\n")
+    io = RealGitIO(checkout)
+    sr.git_preflight(io)
+    assert any(".env.save" in line and ".env.bak-1" in line and "SECRET" not in line for line in io.lines)
+
+
+def test_real_git_a_tracked_change_refuses(repos):
+    _work, checkout = repos
+    (checkout / "keep.txt").write_text("changed\n")
+    with pytest.raises(sr.Refused, match="tracked files"):
+        sr.git_preflight(RealGitIO(checkout))
+
+
+def test_real_git_a_rename_onto_an_untracked_path_refuses(repos):
+    work, checkout = repos
+    _push(work, rename=[("keep.txt", "renamed.txt")])
+    (checkout / "renamed.txt").write_text("my own untracked file\n")
+    with pytest.raises(sr.Refused, match="renamed.txt"):
+        sr.git_preflight(RealGitIO(checkout))
+
+
+@pytest.mark.parametrize("name", ["with space.txt", "caf\u00e9.txt", " leading.txt", "tab\there.txt", "new\nline.txt"])
+def test_real_git_unusual_names_are_compared_exactly(repos, name):
+    work, checkout = repos
+    _push(work, add=[(name, "incoming\n")])
+    (checkout / name).write_text("mine\n")
+    with pytest.raises(sr.Refused, match="in the way"):
+        sr.git_preflight(RealGitIO(checkout))
+
+
+def test_real_git_an_untracked_folder_in_front_of_an_incoming_file_refuses(repos):
+    work, checkout = repos
+    _push(work, add=[("docs/deep/page.md", "incoming\n")])
+    (checkout / "docs").mkdir()
+    (checkout / "docs" / "mine.txt").write_text("mine\n")
+    with pytest.raises(sr.Refused, match="docs"):
+        sr.git_preflight(RealGitIO(checkout))
