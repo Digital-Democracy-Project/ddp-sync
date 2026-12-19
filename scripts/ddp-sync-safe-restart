@@ -1,0 +1,313 @@
+#!/usr/bin/python3 -I
+"""SYNC-277: restart the Mac's ddp-sync safely, in one command: pause, wait until paused, pull, restart, resume, check.
+
+ONE STANDALONE FILE, standard library only, on purpose: a root-owned copy of it is installed at one fixed path
+(/usr/local/libexec/ddp-sync-safe-restart) and one sudoers rule lets the `agentsmith` user run exactly that copy, so root never
+imports or runs anything from the checkout a session can edit. Install lines, risks and the check: README.md, "Restarting ddp-sync
+safely (SYNC-277)", and infrastructure/ddp-sync-safe-restart.sudoers. Nothing installs itself.
+
+    sudo -n /usr/local/libexec/ddp-sync-safe-restart             a session: the six steps, refusing anything risky
+    sudo -n /usr/local/libexec/ddp-sync-safe-restart --dry-run   the plan, and only the read-only checks
+    sudo /usr/local/libexec/ddp-sync-safe-restart --yes          Ramon only (not in the sudoers rule): accept what the checks refuse
+                                                                  for a LegBot run one resume short of its limit
+
+It ignores the caller's environment: fixed URL, fixed PATH-free absolute tool paths, the service's API key read from a root-only file
+(never printed, never on a command line). It restarts ONLY system/com.ddp.ddp-sync, and never runs pkill, killall, limactl, colima
+or cams (the BINDING rule in CLAUDE.md).
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+SERVICE = "system/com.ddp.ddp-sync"
+URL = "http://localhost:8001"  # fixed: DDP_SYNC_URL and every other environment variable are ignored
+CHECKOUT = "/Users/agentsmith/Developer/repos/ddp-sync"  # the ddp-sync checkout the service runs, and only that one
+RUN_USER = "agentsmith"  # the user git runs as (never root) and the service's own user
+RUN_HOME = "/Users/agentsmith"
+KEY_FILE = "/usr/local/etc/ddp-sync-safe-restart/api-key"  # root:wheel 0600, in a root:wheel 0755 directory
+LOG_FILE = "/var/log/ddp-sync-safe-restart.log"
+LOCK_FILE = "/var/run/ddp-sync-safe-restart.lock"
+GIT, LAUNCHCTL, SUDO, ENV = "/usr/bin/git", "/bin/launchctl", "/usr/bin/sudo", "/usr/bin/env"
+SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+ORIGINS = ("https://github.com/Digital-Democracy-Project/ddp-sync", "git@github.com:Digital-Democracy-Project/ddp-sync")
+PAUSE_TIMEOUT_S = 600  # a bill in flight may need minutes to finish; past this, nothing is restarted
+UP_TIMEOUT_S = 180  # the service answering again after the kickstart
+SETTLE_TIMEOUT_S = 120  # the runs reading running/resumed again after the resume
+POLL_S = 5
+SESSION_KIND = "LegBot session pipeline"  # a background run a restart starts again (SYNC-211); any other running work is stopped by a restart
+BAD_AFTER = ("lost", "failed", "cancelled")
+GOOD_AFTER = ("queued", "running", "completed", "partial")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # the key goes to the fixed address only, never onward
+
+
+class Refused(Exception):
+    """A plain reason; the script stops here with a non-zero exit."""
+
+
+def stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")  # noqa: UP017 (the Mac's system python3 is 3.9: no datetime.UTC)
+
+
+class IO:
+    """Every outside effect lives here, so tests replace it whole (no real launchctl, git, network or key)."""
+
+    def __init__(self, log_file: str | None = LOG_FILE):
+        self.log_file = log_file
+        self._key: str | None = None
+
+    def log(self, text: str) -> None:
+        line = f"{stamp()} {text}"
+        print(line, flush=True)
+        if self.log_file:
+            try:
+                with open(self.log_file, "a") as fh:
+                    fh.write(line + "\n")
+            except OSError:
+                pass  # the screen line stands; a log file must not stop a restart plan
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def clock(self) -> float:
+        return time.monotonic()
+
+    def api(self, method: str, path: str, payload: dict | None = None) -> dict:
+        if self._key is None:
+            with open(KEY_FILE) as fh:
+                self._key = fh.read().strip()
+        request = urllib.request.Request(
+            f"{URL}/ddp-sync/v1/{path}", method=method, data=None if payload is None else json.dumps(payload).encode(),
+            headers={"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"})
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())  # no proxy from the environment
+            with opener.open(request, timeout=20) as response:
+                return json.loads(response.read().decode())
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"ddp-sync answered {exc.code} for {method} {path}") from None  # never the headers
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            raise RuntimeError(f"ddp-sync did not answer {method} {path} ({type(exc).__name__})") from None
+
+    def git(self, *args: str) -> tuple[int, str]:
+        """git as the checkout's own user, never root, with a fixed environment."""
+        cmd = [SUDO, "-n", "-u", RUN_USER, "-H", ENV, "-i", f"PATH={SAFE_PATH}", f"HOME={RUN_HOME}", "GIT_TERMINAL_PROMPT=0",
+               GIT, "-C", CHECKOUT, *args]
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
+        return done.returncode, (done.stdout + done.stderr).strip()
+
+    def kickstart(self) -> tuple[int, str]:
+        done = subprocess.run([LAUNCHCTL, "kickstart", "-k", SERVICE], capture_output=True, text=True, timeout=60, check=False)
+        return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def session_runs(status: dict) -> list[dict]:
+    return [r for r in status.get("background_session_runs") or [] if r.get("status") in ("queued", "running")]
+
+
+def check_restartable(status: dict, yes: bool) -> list[str]:
+    """Why a restart now is not safe (empty = safe). Runs before the pause and again once paused."""
+    why = []
+    jobs = status.get("fargate_jobs") or []
+    if jobs:
+        why.append(f"a cloud load/scrape is in flight ({len(jobs)} Fargate job(s): "
+                   + ", ".join(str(j.get("run_id")) for j in jobs) + ")")
+    other = [r for r in status.get("running") or [] if r.get("kind") != SESSION_KIND]
+    if other:
+        why.append("work a restart would stop and not resume: " + ", ".join(f"{r.get('kind')} {r.get('run_id')}" for r in other))
+    tasks = status.get("sync_tasks") or []
+    if tasks:
+        why.append(f"{len(tasks)} sync task(s) running")
+    unread = status.get("unreadable") or []
+    if unread:
+        why.append("ddp-sync could not read: " + ", ".join(unread))
+    cap = status.get("session_resume_max")
+    for run in session_runs(status):
+        count = run.get("resume_count")
+        label = f"{run.get('run_id')} ({run.get('jurisdiction_iso2')} {run.get('session_code')})"
+        if not isinstance(count, int) or not isinstance(cap, int):
+            why.append(f"run {label}: its resume count or the limit is not reported by the running ddp-sync (an older version)")
+        elif cap <= 0:
+            continue  # resuming is off: a restart marks the run lost whatever the count says; the caller sees it in the plan
+        elif count >= cap:
+            why.append(f"run {label} has already been resumed {count} time(s) of {cap} allowed: any restart marks it lost "
+                       "(refused even with --yes; end or re-send it first)")
+        elif count >= cap - 1 and not yes:
+            why.append(f"run {label} has been resumed {count} time(s) of {cap} allowed: one more restart marks it lost "
+                       "(needs --yes, run by Ramon)")
+    return why
+
+
+def describe(status: dict) -> list[str]:
+    cap = status.get("session_resume_max")
+    lines = [f"LegBot pause: {(status.get('pause') or {}).get('state')}; resume limit: {cap}"]
+    for run in session_runs(status):
+        lines.append(f"  run {run.get('run_id')} ({run.get('jurisdiction_iso2')} {run.get('session_code')}): {run.get('status')}, "
+                     f"resumed {run.get('resume_count')} time(s) of {cap}")
+    lines.append(f"  cloud jobs in flight: {len(status.get('fargate_jobs') or [])}; other running work: "
+                 f"{len([r for r in status.get('running') or [] if r.get('kind') != SESSION_KIND])}")
+    return lines
+
+
+def wait_for(io: IO, what: str, ready, timeout_s: int):
+    """Poll status until ready(status) is truthy; the last status when it is, or None at the timeout."""
+    start = io.clock()
+    last = None
+    while True:
+        try:
+            last = io.api("GET", "status")
+            if ready(last):
+                return last
+        except RuntimeError:
+            last = None
+        if io.clock() - start >= timeout_s:
+            return None
+        io.sleep(POLL_S)
+
+
+def git_preflight(io: IO) -> None:
+    rc, out = io.git("rev-parse", "--abbrev-ref", "HEAD")
+    if rc != 0 or out != "main":
+        raise Refused(f"the checkout is on '{out}', not main")
+    rc, out = io.git("remote", "get-url", "origin")
+    if rc != 0 or out.removesuffix(".git") not in ORIGINS:
+        raise Refused("origin is not the Digital-Democracy-Project/ddp-sync repository")
+    rc, out = io.git("status", "--porcelain")
+    if rc != 0 or out:
+        raise Refused("the checkout has uncommitted or untracked changes (a pull could fail or hide them): " + out.replace("\n", "; ")[:300])
+
+
+def run(io: IO, dry_run: bool = False, yes: bool = False) -> int:
+    io.log(f"ddp-sync safe restart: step 0, checks (dry_run={dry_run})")
+    status = io.api("GET", "status")
+    for line in describe(status):
+        io.log(line)
+    state = (status.get("pause") or {}).get("state")
+    if state in ("pausing", "paused"):
+        raise Refused(f"LegBot is already {state}: someone else's pause (an api-v3 or broker rebuild?); this script resumes only a pause it made")
+    why = check_restartable(status, yes)
+    if why:
+        raise Refused("; ".join(why))
+    git_preflight(io)
+    if dry_run:
+        io.log("dry run: all checks pass. A real run would: 1 pause, 2 wait until paused, 3 git pull --ff-only origin main, "
+               f"4 launchctl kickstart -k {SERVICE}, 5 wait for the service and resume, 6 check every run. Nothing was changed.")
+        return 0
+    before = {r["run_id"]: r for r in session_runs(status)}
+
+    io.log("step 1: pause")
+    def back_out(reason: str) -> int:
+        io.log(f"STOPPED before the restart: {reason}. Nothing was restarted. Putting the pause back (resume).")
+        try:
+            io.api("POST", "resume", {})
+        except RuntimeError as exc:
+            io.log(f"WARNING: could not resume ({exc}): ddp-sync is still PAUSED, run `ddp-sync resume`")
+        return 1
+
+    try:
+        answer = io.api("POST", "pause", {"by": "ddp-sync-safe-restart", "reason": "planned restart (SYNC-277)"})
+        if answer.get("already_paused"):  # someone paused between our check and our request: theirs, not ours to resume
+            io.log("REFUSED: LegBot was paused by someone else a moment ago; leaving their pause as it is. Nothing was restarted.")
+            return 1
+        io.log(f"step 2: wait until paused (up to {PAUSE_TIMEOUT_S}s)")
+        paused = wait_for(io, "paused", lambda s: (s.get("pause") or {}).get("state") == "paused", PAUSE_TIMEOUT_S)
+        if paused is None:
+            return back_out(f"ddp-sync was not fully paused after {PAUSE_TIMEOUT_S}s")
+        why = check_restartable(paused, yes)
+        if why:
+            return back_out("; ".join(why))
+        io.log("step 3: git pull --ff-only origin main")
+        rc, out = io.git("rev-parse", "HEAD")
+        head_before = out
+        rc, out = io.git("pull", "--ff-only", "origin", "main")
+        io.log(out[-600:])
+        if rc != 0:
+            return back_out("git pull --ff-only failed (not a fast-forward, or no network)")
+        rc, head_now = io.git("rev-parse", "HEAD")
+        rc2, remote = io.git("rev-parse", "FETCH_HEAD")
+        if rc != 0 or rc2 != 0 or head_now != remote:
+            return back_out("the checkout is not at origin/main after the pull (local commits ahead of it?)")
+        rc, out = io.git("log", "--oneline", f"{head_before}..{head_now}")
+        io.log("commits pulled: " + (out.replace("\n", "; ") if out else "none (already up to date)"))
+    except (RuntimeError, Refused) as exc:
+        return back_out(str(exc))
+
+    io.log(f"step 4: launchctl kickstart -k {SERVICE}")
+    rc, out = io.kickstart()
+    if rc != 0:
+        io.log(f"kickstart failed ({out}). ddp-sync is paused; check it, then `ddp-sync resume`.")
+        return 1
+    io.log(f"step 5: wait for ddp-sync to answer (up to {UP_TIMEOUT_S}s), then resume")
+    if wait_for(io, "up", lambda s: True, UP_TIMEOUT_S) is None:
+        io.log("ddp-sync did not answer after the restart. It stays as it is: look at the service log.")
+        return 1
+    try:
+        io.api("POST", "resume", {})
+    except RuntimeError as exc:
+        io.log(f"resume failed ({exc}). LegBot is PAUSED: run `ddp-sync resume`.")
+        return 1
+
+    io.log("step 6: check every run that was running")
+
+    def settled(s: dict) -> bool:
+        runs = {r.get("run_id"): r for r in s.get("background_session_runs") or []}
+        return (s.get("pause") or {}).get("state") == "running" and all(
+            runs.get(i, {}).get("status") in GOOD_AFTER + BAD_AFTER for i in before)
+
+    final = wait_for(io, "settled", settled, SETTLE_TIMEOUT_S)
+    if final is None:
+        io.log("could not read a settled status after the resume: run `ddp-sync status` and check by hand.")
+        return 1
+    after = {r.get("run_id"): r for r in final.get("background_session_runs") or []}
+    problems = []
+    for run_id in before:
+        r = after.get(run_id) or {}
+        io.log(f"  run {run_id}: {r.get('status')}, resumed {r.get('resume_count')} time(s)")
+        if r.get("status") not in GOOD_AFTER:
+            problems.append(f"{run_id} is {r.get('status')}: {r.get('error') or r.get('resume_refused') or 'no reason given'}")
+    if problems:
+        io.log("PROBLEM: " + "; ".join(problems))
+        return 1
+    io.log(f"done: ddp-sync restarted and resumed; {len(before)} LegBot run(s) running again, none lost.")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    allowed = {"--dry-run", "--yes"}
+    if any(a not in allowed for a in argv):
+        print("usage: ddp-sync-safe-restart [--dry-run] [--yes]", file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        print("run it through sudo (it reads the service key from a root-only file)", file=sys.stderr)
+        return 2
+    lock = open(LOCK_FILE, "a")  # noqa: SIM115 (held for the whole run)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another ddp-sync-safe-restart is running: nothing done", file=sys.stderr)
+        return 1
+    io = IO()
+    io.log(f"ddp-sync-safe-restart started by {os.environ.get('SUDO_USER') or 'root'}")
+    try:
+        return run(io, dry_run="--dry-run" in argv, yes="--yes" in argv)
+    except Refused as exc:
+        io.log(f"REFUSED: {exc}")
+        return 1
+    except (RuntimeError, OSError) as exc:
+        io.log(f"FAILED: {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

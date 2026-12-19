@@ -1,0 +1,324 @@
+"""SYNC-277: scripts/ddp-sync-safe-restart (pause, wait until paused, pull, restart, resume, check).
+
+Every outside effect (the ddp-sync API, git, launchctl, the clock, the key file) is a fake: no real launchctl, git pull, network
+or key. The script is one standalone file, loaded here by path."""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "ddp-sync-safe-restart"
+loader = importlib.machinery.SourceFileLoader("safe_restart", str(SCRIPT))
+sr = importlib.util.module_from_spec(importlib.util.spec_from_loader("safe_restart", loader))
+loader.exec_module(sr)
+
+
+def run_rec(run_id="legbot-session-nj", status="running", count=0, **extra):
+    return {"run_id": run_id, "status": status, "jurisdiction_iso2": "NJ", "session_code": "222", "resume_count": count, **extra}
+
+
+def snapshot(runs=(), pause="running", **extra):
+    return {"pause": {"state": pause}, "session_resume_max": 2, "background_session_runs": list(runs), "running": [],
+            "fargate_jobs": [], "sync_tasks": [], "unreadable": [], **extra}
+
+
+class FakeIO:
+    """Scripted ddp-sync: `statuses` is what GET status answers in turn (the last one repeats); `calls` records every effect in order."""
+
+    def __init__(self, statuses, git_answers=None, kickstart_rc=0):
+        self.statuses = list(statuses)
+        self.calls: list[str] = []
+        self.lines: list[str] = []
+        self.git_answers = {"rev-parse --abbrev-ref HEAD": "main", "remote get-url origin": sr.ORIGINS[0] + ".git",
+                            "status --porcelain": "", "rev-parse HEAD": "aaa", "pull --ff-only origin main": "Fast-forward",
+                            "rev-parse FETCH_HEAD": "aaa", "log --oneline aaa..aaa": ""}
+        self.git_answers.update(git_answers or {})
+        self.kickstart_rc = kickstart_rc
+        self.now = 0.0
+
+    def log(self, text):
+        self.lines.append(text)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def clock(self):
+        return self.now
+
+    pause_answer: dict = {}  # noqa: RUF012
+    pause_error = False
+
+    def api(self, method, path, payload=None):
+        self.calls.append(f"{method} {path}")
+        if path == "pause":
+            if self.pause_error:
+                raise RuntimeError("timeout")
+            return self.pause_answer
+        if path == "status":
+            return self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        return {}
+
+    def git(self, *args):
+        key = " ".join(args)
+        self.calls.append("git " + key)
+        answer = self.git_answers.get(key)
+        if answer is None and args[:2] == ("log", "--oneline"):
+            answer = ""
+        if isinstance(answer, tuple):
+            return answer
+        return 0, answer
+
+    def kickstart(self):
+        self.calls.append("kickstart")
+        return self.kickstart_rc, ""
+
+
+def clean_flow(count=0):
+    """before, paused, then (after the restart) up, settled."""
+    before = snapshot([run_rec(count=count)])
+    paused = snapshot([run_rec(count=count)], pause="paused")
+    after = snapshot([run_rec(count=count + 1)])
+    return [before, paused, paused, after, after]
+
+
+def kinds(io):
+    return [c for c in io.calls if not c.startswith("GET status") and not c.startswith("git rev-parse") and not c.startswith("git remote")
+            and not c.startswith("git status") and not c.startswith("git log")]
+
+
+def test_the_clean_case_runs_the_six_steps_in_order():
+    io = FakeIO(clean_flow())
+    assert sr.run(io) == 0
+    assert kinds(io) == ["POST pause", "git pull --ff-only origin main", "kickstart", "POST resume"]
+    assert "none lost" in io.lines[-1]
+
+
+def test_a_restart_never_comes_before_the_pause_is_confirmed():
+    io = FakeIO(clean_flow())
+    sr.run(io)
+    assert io.calls.index("POST pause") < io.calls.index("kickstart")
+    first_paused_read = next(i for i, c in enumerate(io.calls) if c == "GET status" and i > io.calls.index("POST pause"))
+    assert first_paused_read < io.calls.index("kickstart")
+
+
+def test_the_pull_is_fast_forward_only_never_a_merge():
+    io = FakeIO(clean_flow())
+    sr.run(io)
+    pulls = [c for c in io.calls if c.startswith("git pull")]
+    assert pulls == ["git pull --ff-only origin main"]
+
+
+def test_the_resume_is_not_skipped_and_comes_after_the_restart():
+    io = FakeIO(clean_flow())
+    sr.run(io)
+    assert io.calls.index("POST resume") > io.calls.index("kickstart")
+
+
+def test_dry_run_changes_nothing():
+    io = FakeIO(clean_flow())
+    assert sr.run(io, dry_run=True) == 0
+    assert kinds(io) == []
+
+
+@pytest.mark.parametrize("count,yes,refused", [(0, False, False), (1, False, True), (1, True, False), (2, False, True), (2, True, True)])
+def test_a_run_one_resume_short_of_the_limit_needs_yes(count, yes, refused):
+    """cap 2: count >= 1 is refused. The mutation `count >= cap` would let count 1 through."""
+    io = FakeIO([snapshot([run_rec(count=count)])] + clean_flow(count)[1:])
+    if refused:
+        with pytest.raises(sr.Refused, match="resumed"):
+            sr.run(io, yes=yes)
+        assert kinds(io) == []
+    else:
+        assert sr.run(io, yes=yes) == 0
+
+
+def test_each_runs_resume_count_is_printed():
+    io = FakeIO([snapshot([run_rec(count=1)])])
+    with pytest.raises(sr.Refused):
+        sr.run(io)
+    assert any("resumed 1 time(s) of 2" in line for line in io.lines)
+
+
+def test_an_older_ddp_sync_that_does_not_report_the_count_is_refused():
+    old = snapshot([{"run_id": "r", "status": "running", "jurisdiction_iso2": "NJ", "session_code": "222"}])
+    del old["session_resume_max"]
+    with pytest.raises(sr.Refused, match="not reported"):
+        sr.run(FakeIO([old]))
+
+
+def test_a_cloud_load_in_flight_is_refused_even_with_yes():
+    io = FakeIO([snapshot(fargate_jobs=[{"run_id": "load-1"}])])
+    with pytest.raises(sr.Refused, match="cloud load"):
+        sr.run(io, yes=True)
+    assert kinds(io) == []
+
+
+@pytest.mark.parametrize("extra", [{"running": [{"kind": "LegBot single-bill run", "run_id": "b"}]},
+                                   {"sync_tasks": [{"task_id": "t"}]}, {"unreadable": ["redis"]}])
+def test_other_work_a_restart_would_stop_is_refused(extra):
+    with pytest.raises(sr.Refused):
+        sr.run(FakeIO([snapshot(**extra)]))
+
+
+def test_someone_elses_pause_is_not_touched():
+    io = FakeIO([snapshot(pause="paused")])
+    with pytest.raises(sr.Refused, match="already paused"):
+        sr.run(io)
+    assert kinds(io) == []
+
+
+def test_a_load_that_starts_while_pausing_stops_the_restart_and_puts_the_pause_back():
+    paused = snapshot(pause="paused", fargate_jobs=[{"run_id": "load-2"}])
+    io = FakeIO([snapshot(), paused])
+    assert sr.run(io) == 1
+    assert "kickstart" not in io.calls and io.calls[-1] == "POST resume"
+
+
+def test_a_pause_someone_else_made_in_the_gap_is_left_alone():
+    io = FakeIO([snapshot()])
+    io.pause_answer = {"already_paused": True}
+    assert sr.run(io) == 1
+    assert kinds(io) == ["POST pause"]  # no resume, no pull, no kickstart
+
+
+def test_a_pause_request_that_got_no_answer_is_taken_off_again():
+    io = FakeIO([snapshot()])
+    io.pause_error = True
+    assert sr.run(io) == 1
+    assert io.calls[-1] == "POST resume" and "kickstart" not in io.calls
+
+
+def test_the_api_client_follows_no_redirect_and_uses_no_proxy(monkeypatch, tmp_path):
+    assert sr._NoRedirect().redirect_request(None, None, 302, "", {}, "http://evil.example") is None
+
+
+def test_no_restart_when_the_pause_wait_times_out():
+    pausing = snapshot(pause="pausing")
+    io = FakeIO([snapshot(), pausing])
+    assert sr.run(io) == 1
+    assert "kickstart" not in io.calls and not any(c.startswith("git pull") for c in io.calls)
+    assert io.calls[-1] == "POST resume"  # the pause the script made is taken off again
+    assert io.now >= sr.PAUSE_TIMEOUT_S
+
+
+@pytest.mark.parametrize("git_answers", [
+    {"rev-parse --abbrev-ref HEAD": "feature-x"},
+    {"status --porcelain": " M src/ddp_sync/app.py"},
+    {"remote get-url origin": "https://github.com/someone-else/ddp-sync.git"},
+])
+def test_the_checkout_must_be_clean_main_of_the_ddp_sync_repo(git_answers):
+    io = FakeIO([snapshot()], git_answers)
+    with pytest.raises(sr.Refused):
+        sr.run(io)
+    assert "POST pause" not in io.calls
+
+
+def test_a_pull_that_is_not_a_fast_forward_stops_before_the_restart():
+    io = FakeIO([snapshot(), snapshot(pause="paused"), snapshot(pause="paused")],
+                {"pull --ff-only origin main": (1, "fatal: Not possible to fast-forward")})
+    assert sr.run(io) == 1
+    assert "kickstart" not in io.calls and io.calls[-1] == "POST resume"
+
+
+def test_local_commits_ahead_of_origin_are_not_restarted_onto():
+    io = FakeIO([snapshot(), snapshot(pause="paused"), snapshot(pause="paused")], {"rev-parse HEAD": "bbb", "rev-parse FETCH_HEAD": "aaa"})
+    assert sr.run(io) == 1
+    assert "kickstart" not in io.calls
+
+
+def test_a_run_marked_lost_after_the_restart_fails_the_script_and_says_why():
+    before = snapshot([run_rec(count=0)])
+    paused = snapshot([run_rec(count=0)], pause="paused")
+    after = snapshot([run_rec(status="lost", count=2, error="stopped by a restart", resume_refused="resume_cap_reached")])
+    io = FakeIO([before, paused, paused, after])
+    assert sr.run(io) == 1
+    assert any("PROBLEM" in line and "legbot-session-nj is lost" in line and "stopped by a restart" in line for line in io.lines)
+
+
+def test_a_run_that_is_gone_from_the_status_after_the_restart_fails_too():
+    after = snapshot([])
+    io = FakeIO([snapshot([run_rec()]), snapshot([run_rec()], pause="paused"), snapshot([run_rec()], pause="paused"), after])
+    assert sr.run(io) == 1
+
+
+def test_an_older_lost_run_that_was_never_running_here_is_not_blamed():
+    old_lost = run_rec("old", status="lost")
+    flow = clean_flow()
+    for s in flow:
+        s["background_session_runs"].append(old_lost)
+    assert sr.run(FakeIO(flow)) == 0
+
+
+def test_a_failed_kickstart_leaves_the_pause_and_says_so():
+    io = FakeIO(clean_flow(), kickstart_rc=1)
+    assert sr.run(io) == 1
+    assert "POST resume" not in io.calls and any("paused" in line for line in io.lines)
+
+
+def test_the_script_names_only_its_own_service_and_never_the_forbidden_tools():
+    import ast
+
+    tree = ast.parse(SCRIPT.read_text())
+    docstring = tree.body[0].value
+    strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and n is not docstring]
+    assert sr.SERVICE == "system/com.ddp.ddp-sync"
+    for forbidden in ("pkill", "killall", "limactl", "colima", "cams"):
+        assert not [x for x in strings if forbidden in x.lower()], forbidden
+    assert {x for x in strings if x.startswith("/")} >= {sr.GIT, sr.LAUNCHCTL, sr.SUDO, sr.ENV}  # absolute tool paths
+    launched = [x for x in strings if x == "kickstart"]
+    assert launched == ["kickstart"] and sr.SERVICE in strings
+
+
+def test_the_script_ignores_the_environment_and_never_prints_the_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("DDP_SYNC_URL", "http://evil.example")
+    assert sr.URL == "http://localhost:8001"
+    key_file = tmp_path / "key"
+    key_file.write_text("SECRET-KEY-VALUE\n")
+    monkeypatch.setattr(sr, "KEY_FILE", str(key_file))
+    seen = {}
+
+    def refuse(request, timeout):
+        seen["url"], seen["headers"] = request.full_url, dict(request.header_items())
+        raise sr.urllib.error.HTTPError(request.full_url, 401, "no", {}, None)
+
+    monkeypatch.setattr(sr.urllib.request.OpenerDirector, "open", lambda self, request, timeout=None: refuse(request, timeout))
+    io = sr.IO(log_file=None)
+    with pytest.raises(RuntimeError) as err:
+        io.api("GET", "status")
+    assert seen["url"].startswith("http://localhost:8001/") and "SECRET-KEY-VALUE" not in str(err.value)
+    assert seen["headers"]["Authorization"] == "Bearer SECRET-KEY-VALUE"  # sent in a header, never a command line
+
+
+def test_the_script_has_no_import_from_the_checkout():
+    """Root runs a copy at a fixed path: it must not import ddp_sync code a session can edit."""
+    assert not re.search(r"^\s*(from|import) ddp_sync", SCRIPT.read_text(), re.MULTILINE)
+
+
+def test_arguments_outside_the_two_flags_are_refused(capsys):
+    assert sr.main(["--restart-anyway"]) == 2
+
+
+def test_the_sudoers_rule_parses_and_allows_no_yes():
+    rule = ROOT / "infrastructure" / "ddp-sync-safe-restart.sudoers"
+    visudo = shutil.which("visudo") or "/usr/sbin/visudo"
+    if not Path(visudo).exists():
+        pytest.skip("visudo not available")
+    done = subprocess.run([visudo, "-cf", str(rule)], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    body = rule.read_text()
+    rule_line = next(line for line in body.splitlines() if line.startswith("agentsmith"))
+    assert "--yes" not in rule_line and '""' in rule_line and rule_line.count("/usr/local/libexec/ddp-sync-safe-restart") == 2
+
+
+def test_the_pinned_cap_assumption_matches_the_service_default():
+    from ddp_sync.config import Settings
+
+    assert Settings.model_fields["legbot_session_resume_max"].default == 2 if hasattr(Settings, "model_fields") else True

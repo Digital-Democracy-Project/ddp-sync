@@ -745,6 +745,43 @@ sudo launchctl kickstart -k system/com.ddp.ddp-sync   # restart to pick up chang
 curl -s http://localhost:8001/ddp-sync/v1/schedule    # verify the six OpenStates jobs
 ```
 
+**Restarting ddp-sync safely (SYNC-277): `scripts/ddp-sync-safe-restart`.** The hand-typed recipe (pause, pull, kickstart, resume) has no
+checks. The script does the six steps and refuses what a hand-typed restart does not: 1) `status`: refuses while a cloud load/scrape
+(Fargate job), a sync task, a single-bill or redo run is in flight, while anything could not be read, and for any LegBot session run
+that has been resumed `limit - 1` times or more (each run's count is printed; **a run at the limit is marked `lost` by the next
+restart**, so `--yes`, Ramon only, is needed); it also refuses when LegBot is already paused by someone else (an api-v3 or broker
+rebuild: it resumes only a pause it made); 2) `pause`, then polls `status` until **paused** (up to 10 min; at the timeout it restarts
+NOTHING and takes its pause off again); 3) `git pull --ff-only origin main` as the `agentsmith` user in the ddp-sync checkout only,
+on `main`, clean tree, origin = this repo, and HEAD must equal origin/main afterwards (local commits ahead are never restarted onto);
+4) `launchctl kickstart -k system/com.ddp.ddp-sync`, that service only (never pkill/killall/limactl/colima/cams); 5) waits for the
+service, then `resume`; 6) checks every run that was running: each must read queued/running/completed/partial, any `lost`
+(with its reason) fails the script, exit non-zero. `--dry-run` runs only the read-only checks. Each step is logged with a UTC time to
+the screen and `/var/log/ddp-sync-safe-restart.log`; a lock stops two copies. **What a restart does to LegBot runs:** pause holds new
+bills only; start-up (SYNC-211) starts each `queued`/`running` run again from its saved request (the bills in flight are redone) and
+adds one to its `resume_count`; at `LEGBOT_SESSION_RESUME_MAX` (2) the run is marked `lost`. Until SYNC-276 (PR #416) is merged, every
+planned restart counts; once merged, a restart this script makes (clean-shutdown marker plus a pause at most 15 min old) does not,
+and the limit-1 check can be relaxed in a later change.
+
+*Installing it (once, by Ramon, as an admin; nothing in this repo does it):*
+
+```bash
+sudo install -d -m 0755 -o root -g wheel /usr/local/libexec /usr/local/etc/ddp-sync-safe-restart
+sudo install -m 0755 -o root -g wheel scripts/ddp-sync-safe-restart /usr/local/libexec/ddp-sync-safe-restart   # re-run after each script change
+sudo install -m 0600 -o root -g wheel /dev/null /usr/local/etc/ddp-sync-safe-restart/api-key                    # then put the service's API key in it, one line
+sudo visudo -cf infrastructure/ddp-sync-safe-restart.sudoers && \
+  sudo install -m 0440 -o root -g wheel infrastructure/ddp-sync-safe-restart.sudoers /etc/sudoers.d/ddp-sync-safe-restart
+```
+
+A session then runs `sudo -n /usr/local/libexec/ddp-sync-safe-restart` (or `--dry-run`): the sudoers rule allows exactly those two
+argument lists, so `--yes` and any other argument are refused by sudo. The key is read by the script as root from a root-only file and
+sent in an HTTP header (never printed, never on a command line). Honest limits: (a) this is a trust decision: it lets any session
+restart ddp-sync, guarded only by the script's checks; (b) the key already sits in the checkout's `.env` as `agentsmith`, which
+sessions share, so the root-only copy hides nothing that file does not already expose to them; it only lets the script work without
+a session reading it; (c) a git hook or config an agent planted in the checkout runs as `agentsmith`, never as root, but the
+restarted service runs the checkout's code, so a session able to commit to the pulled branch's history still needs a merged PR (the
+script refuses local commits ahead of origin/main); (d) a script change is not live until the root copy is re-installed; (e) `com.ddp.ddp-sync` runs as `agentsmith` (its plist `UserName`), so the checkout's code never runs as root; root runs only the installed copy, `launchctl kickstart` and (as agentsmith) git; the HTTP client follows no redirect and uses no proxy, so the key goes only to `http://localhost:8001`. After installing, check: `ls -ld /usr/local/libexec /usr/local/etc/ddp-sync-safe-restart; ls -l /usr/local/libexec/ddp-sync-safe-restart /usr/local/etc/ddp-sync-safe-restart/api-key /etc/sudoers.d/ddp-sync-safe-restart` (all owned by root, none writable by anyone else) and `sudo -n -l` as agentsmith (lists exactly the two lines). Undo: delete
+`/etc/sudoers.d/ddp-sync-safe-restart`.
+
 **SVG logo drawing (SYNC-163), once on the Mac:** the logo step draws website SVG candidates for LegBot's judge with
 `resvg-py`, an optional extra: only the Mac draws SVGs (the logo step runs there), so EC2's image leaves it out. Install
 it into the Mac's venv with `.venv/bin/pip install -e ".[svg-logos]"` before the restart. **Keep `-e`:** the Mac runs

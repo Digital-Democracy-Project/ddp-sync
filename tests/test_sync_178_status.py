@@ -489,3 +489,20 @@ async def test_a_malformed_stored_time_shows_a_question_mark_and_does_not_crash(
     redis.ttls[NO_RESUME_KEY] = 600
     text = status_report.format_text(await status_report.collect())
     assert "no-resume is set (since ?, expires " in text and "(in 10m)" in text
+
+
+@pytest.mark.asyncio
+async def test_the_json_carries_each_runs_resume_count_and_the_limit_for_the_restart_script(monkeypatch):
+    """SYNC-277: scripts/ddp-sync-safe-restart reads `resume_count` per background run and `session_resume_max`."""
+    record = {"run_id": "legbot-session-x", "status": "running", "jurisdiction_iso2": "NJ", "session_code": "222",
+              "updated_at": datetime.now(UTC).isoformat(), "resume_count": 1, "resume_refused": "resume_cap_reached"}
+
+    async def fake_values(client, keys):
+        return [("k", record)]
+
+    monkeypatch.setattr(status_report, "_json_values", fake_values)
+    [row] = await status_report._background_session_runs(None, {status_report._SESSION_RUNS: ["k"]})
+    assert (row["resume_count"], row["resume_refused"]) == (1, "resume_cap_reached")
+    monkeypatch.setattr(status_report, "get_settings", None, raising=False)
+    from ddp_sync.config import get_settings
+    assert status_report._resume_max() == get_settings().legbot_session_resume_max
