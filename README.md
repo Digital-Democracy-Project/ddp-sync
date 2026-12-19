@@ -749,7 +749,7 @@ curl -s http://localhost:8001/ddp-sync/v1/schedule    # verify the six OpenState
 checks. The script does the six steps and refuses what a hand-typed restart does not: 1) `status`: refuses while a cloud load/scrape
 (Fargate job), a sync task, a single-bill or redo run is in flight, while anything could not be read, and for any LegBot session run
 that has been resumed `limit - 1` times or more (each run's count is printed; **a run at the limit is marked `lost` by the next
-restart**, so `--yes`, Ramon only, is needed); it also refuses when LegBot is already paused by someone else (an api-v3 or broker
+restart**, so `--yes`, Ramon only, is needed; a run already AT the limit is refused even with `--yes`; and with resuming turned off (`LEGBOT_SESSION_RESUME_MAX=0`) it refuses while any run is in flight, because a restart then marks every run lost, `--yes` only); it also refuses when LegBot is already paused by someone else (an api-v3 or broker
 rebuild: it resumes only a pause it made); 2) `pause`, then polls `status` until **paused** (up to 10 min; at the timeout it restarts
 NOTHING and takes its pause off again); 3) `git pull --ff-only origin main` as the `agentsmith` user in the ddp-sync checkout only,
 on `main`, clean tree, origin = this repo, and HEAD must equal origin/main afterwards (local commits ahead are never restarted onto);
@@ -758,9 +758,9 @@ service, then `resume`; 6) checks every run that was running: each must read que
 (with its reason) fails the script, exit non-zero. `--dry-run` runs only the read-only checks. Each step is logged with a UTC time to
 the screen and `/var/log/ddp-sync-safe-restart.log`; a lock stops two copies. **What a restart does to LegBot runs:** pause holds new
 bills only; start-up (SYNC-211) starts each `queued`/`running` run again from its saved request (the bills in flight are redone) and
-adds one to its `resume_count`; at `LEGBOT_SESSION_RESUME_MAX` (2) the run is marked `lost`. Until SYNC-276 (PR #416) is merged, every
-planned restart counts; once merged, a restart this script makes (clean-shutdown marker plus a pause at most 15 min old) does not,
-and the limit-1 check can be relaxed in a later change.
+adds one to its `resume_count`; at `LEGBOT_SESSION_RESUME_MAX` (2) the run is marked `lost`. **SYNC-276:** a restart this script makes
+happens while paused, so it does not count against a run's resume limit. The limit-1 and at-limit refusals are therefore now
+over-cautious but safe, and can be relaxed in a later change.
 
 *Installing it (once; nothing in this repo does it).* Two macOS accounts: `ramonperez` is Ramon, the admin account with sudo; `agentsmith` is the agent account every session runs as, and the account the ddp-sync launchd job, the checkout and its `.env` belong to. The sudoers rule is `ramonperez` granting `agentsmith` ONE narrow root command. `ramonperez` needs sudo for the install, for `--yes`, and to remove the grant. Step 1 fetches the two files from the public repo at one pinned commit into a new empty folder and checks them against these SHA-256 sums (the files at that commit are byte-identical to the PR's head). Absolute paths only: `~` is a different folder for each account.
 
@@ -779,10 +779,20 @@ D=/Users/Shared/ddp-sync-277-pinned && mkdir "$D" && cd "$D" && B=https://raw.gi
 cd /Users/Shared/ddp-sync-277-pinned
 sudo install -d -m 0755 -o root -g wheel /usr/local/libexec /usr/local/etc/ddp-sync-safe-restart
 sudo install -m 0755 -o root -g wheel /Users/Shared/ddp-sync-277-pinned/ddp-sync-safe-restart /usr/local/libexec/ddp-sync-safe-restart   # re-run after each script change
-sudo install -m 0600 -o root -g wheel /dev/null /usr/local/etc/ddp-sync-safe-restart/api-key   # then `sudo nano /usr/local/etc/ddp-sync-safe-restart/api-key` and paste the service's key, one line
-sudo visudo -cf /Users/Shared/ddp-sync-277-pinned/ddp-sync-safe-restart.sudoers && \
-  sudo install -m 0440 -o root -g wheel /Users/Shared/ddp-sync-277-pinned/ddp-sync-safe-restart.sudoers /etc/sudoers.d/ddp-sync-safe-restart
-# 3. check what agentsmith may now run as root (as ramonperez): the new grant beside the existing narrow ones
+sudo install -m 0600 -o root -g wheel /dev/null /usr/local/etc/ddp-sync-safe-restart/api-key
+# 3. put the service's key into the root-only file WITHOUT printing it. It is the DDP_SYNC_API_KEY line of the checkout's .env
+#    (ddp-sync's setting `api_key`; .env is mode 644, so ramonperez can read it). tee keeps the file 0600 root:wheel; nothing is shown.
+grep -m1 '^DDP_SYNC_API_KEY=' /Users/agentsmith/Developer/repos/ddp-sync/.env | sed 's/^DDP_SYNC_API_KEY=//' | tr -d '\r"' | sudo tee /usr/local/etc/ddp-sync-safe-restart/api-key > /dev/null
+#    check: prints only mode, owner and size (about 30 to 70 bytes; 0 means the line was not found), never the content
+sudo stat -f '%Sp %Su:%Sg %z bytes' /usr/local/etc/ddp-sync-safe-restart/api-key
+# 4. stage the sudoers file under a DOTTED name (sudo ignores names with a dot), check it, and only then give it its live name
+sudo install -m 0440 -o root -g wheel /Users/Shared/ddp-sync-277-pinned/ddp-sync-safe-restart.sudoers /etc/sudoers.d/ddp-sync-safe-restart.staged
+sudo visudo -cf /etc/sudoers.d/ddp-sync-safe-restart.staged && sudo mv /etc/sudoers.d/ddp-sync-safe-restart.staged /etc/sudoers.d/ddp-sync-safe-restart
+# 5. verify the INSTALLED copies against the sums above (the sudoers file is root-only, so sudo)
+shasum -a 256 /usr/local/libexec/ddp-sync-safe-restart
+sudo shasum -a 256 /etc/sudoers.d/ddp-sync-safe-restart
+sudo ls -l /etc/sudoers.d/ddp-sync-safe-restart       # expect -r--r----- root wheel
+# 6. what agentsmith may now run as root (the new grant beside the existing narrow ones)
 sudo -l -U agentsmith
 ```
 

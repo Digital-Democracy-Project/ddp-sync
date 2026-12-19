@@ -133,13 +133,17 @@ def check_restartable(status: dict, yes: bool) -> list[str]:
     if unread:
         why.append("ddp-sync could not read: " + ", ".join(unread))
     cap = status.get("session_resume_max")
-    for run in session_runs(status):
+    runs = session_runs(status)
+    if isinstance(cap, int) and cap <= 0:
+        if runs and not yes:  # start-up resumes nothing when the limit is 0 (resuming_is_off): every run in flight is lost
+            why.append(f"resuming is turned off (limit {cap}): a restart marks every running run lost "
+                       f"({len(runs)} in flight; needs --yes, run by Ramon)")
+        return why
+    for run in runs:
         count = run.get("resume_count")
         label = f"{run.get('run_id')} ({run.get('jurisdiction_iso2')} {run.get('session_code')})"
         if not isinstance(count, int) or not isinstance(cap, int):
             why.append(f"run {label}: its resume count or the limit is not reported by the running ddp-sync (an older version)")
-        elif cap <= 0:
-            continue  # resuming is off: a restart marks the run lost whatever the count says; the caller sees it in the plan
         elif count >= cap:
             why.append(f"run {label} has already been resumed {count} time(s) of {cap} allowed: any restart marks it lost "
                        "(refused even with --yes; end or re-send it first)")

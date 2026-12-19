@@ -140,6 +140,35 @@ def test_a_run_one_resume_short_of_the_limit_needs_yes(count, yes, refused):
         assert sr.run(io, yes=yes) == 0
 
 
+def cap0(runs, cap=0):
+    return snapshot(runs, session_resume_max=cap)
+
+
+@pytest.mark.parametrize("cap", [0, -1])
+def test_resuming_turned_off_with_a_run_in_flight_is_refused_and_changes_nothing(monkeypatch, tmp_path, cap):
+    """Limit 0 (or below): start-up resumes nothing, so every run in flight would be marked lost (refused, exit 1, nothing touched)."""
+    io = FakeIO([cap0([run_rec()], cap)])
+    monkeypatch.setattr(sr.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(sr, "LOCK_FILE", str(tmp_path / "lock"))
+    monkeypatch.setattr(sr, "IO", lambda: io)
+    assert sr.main([]) == 1
+    assert kinds(io) == []
+    assert f"REFUSED: resuming is turned off (limit {cap}): a restart marks every running run lost" in io.lines[-1]
+
+
+def test_resuming_turned_off_with_a_run_in_flight_is_allowed_with_yes():
+    flow = [cap0([run_rec()]), cap0([run_rec()]) | {"pause": {"state": "paused"}}, cap0([run_rec()]) | {"pause": {"state": "paused"}}]
+    after = cap0([run_rec(status="lost", error="stopped by a restart")])
+    io = FakeIO(flow + [after])
+    assert sr.run(io, yes=True) == 1  # --yes lets it start; the run IS then lost and the final check says so
+    assert "kickstart" in io.calls and any("PROBLEM" in line for line in io.lines)
+
+
+def test_resuming_turned_off_with_nothing_in_flight_is_fine():
+    flow = [cap0([]), cap0([]) | {"pause": {"state": "paused"}}, cap0([]) | {"pause": {"state": "paused"}}, cap0([])]
+    assert sr.run(FakeIO(flow)) == 0
+
+
 def test_each_runs_resume_count_is_printed():
     io = FakeIO([snapshot([run_rec(count=1)])])
     with pytest.raises(sr.Refused):
@@ -320,8 +349,19 @@ def test_the_script_has_no_import_from_the_checkout():
     assert not re.search(r"^\s*(from|import) ddp_sync", SCRIPT.read_text(), re.MULTILINE)
 
 
-def test_arguments_outside_the_two_flags_are_refused(capsys):
-    assert sr.main(["--restart-anyway"]) == 2
+@pytest.mark.parametrize("args", [["--dry-run"], ["--yes"], ["--dry-run", "--yes"]])
+def test_the_two_supported_flags_are_accepted_by_main(args, monkeypatch, tmp_path):
+    io = FakeIO(clean_flow())
+    monkeypatch.setattr(sr.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(sr, "LOCK_FILE", str(tmp_path / "lock"))
+    monkeypatch.setattr(sr, "IO", lambda: io)
+    assert sr.main(args) == 0
+
+
+@pytest.mark.parametrize("args", [["--restart-anyway"], ["--bogus"], ["--dry-run", "--bogus"], ["--yes", "extra"]])
+def test_arguments_outside_the_two_flags_are_refused(args, monkeypatch):
+    monkeypatch.setattr(sr.os, "geteuid", lambda: 0)
+    assert sr.main(args) == 2
 
 
 def test_the_sudoers_rule_parses_and_allows_no_yes():
