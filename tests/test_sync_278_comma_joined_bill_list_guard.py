@@ -56,3 +56,14 @@ def test_valid_session_list_still_launches(redis):
     resp, bg = _post("ma", sessions="2027,2025-2026")
     assert resp.status_code == 202
     assert bg.await_args.kwargs["sessions"] == ["2027", "2025-2026"]
+
+
+def test_the_answer_text_is_the_detail_the_operator_sees():
+    with pytest.raises(Exception) as e:
+        _parse_sessions("34 bill_no=SB1,SB2,SB3")
+    assert e.value.detail == f"2 of the sessions entries are bill numbers (first: 'SB2'); {COMMA_BILL_LIST_MESSAGE}"
+
+
+def test_a_letter_first_session_code_before_the_bill_entry_is_untouched():
+    """The guard only looks after a `bill_no=` entry (the incident's shape); a session such as S1 ahead of it parses."""
+    assert _parse_sessions("S1,34 bill_no=SB21") == ["S1", "34 bill_no=SB21"]
