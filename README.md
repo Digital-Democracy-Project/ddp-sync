@@ -760,18 +760,18 @@ the screen and `/var/log/ddp-sync-safe-restart.log`; a lock stops two copies. **
 bills only; start-up (SYNC-211) starts each `queued`/`running` run again from its saved request (the bills in flight are redone) and
 adds one to its `resume_count`; at `LEGBOT_SESSION_RESUME_MAX` (2) the run is marked `lost`. **SYNC-276 (merged; see the next section):** a restart while ddp-sync is paused does not count against a run's resume limit, and the restart this script makes always happens while paused; a run already at its limit is also resumed in a paused restart. The script's limit-1 and at-limit refusals are therefore now over-cautious but safe, and can be relaxed in a later change (the limit-0 refusal stays: with resuming off every run is lost, paused or not).
 
-*Installing it (once; nothing in this repo does it).* Two macOS accounts: `ramonperez` is Ramon, the admin account with sudo; `agentsmith` is the agent account every session runs as, and the account the ddp-sync launchd job, the checkout and its `.env` belong to. The sudoers rule is `ramonperez` granting `agentsmith` ONE narrow root command. `ramonperez` needs sudo for the install, for `--yes`, and to remove the grant. Step 1 fetches the two files from the public repo at one pinned commit into a new empty folder and checks them against these SHA-256 sums (commit a1606b03 holds the final script and sudoers file; a commit cannot name itself, so the pin is that commit, and later commits on the branch change docs only. Check these sums, not older ones: any earlier sums, such as one starting 5a509c38, are for a script that is no longer current). Absolute paths only: `~` is a different folder for each account.
+*Installing it (once; nothing in this repo does it).* Two macOS accounts: `ramonperez` is Ramon, the admin account with sudo; `agentsmith` is the agent account every session runs as, and the account the ddp-sync launchd job, the checkout and its `.env` belong to. The sudoers rule is `ramonperez` granting `agentsmith` ONE narrow root command. `ramonperez` needs sudo for the install, for `--yes`, and to remove the grant. Step 1 fetches the two files from the public repo at one pinned commit into a new empty folder and checks them against these SHA-256 sums (commit 059aca10 holds the final script and sudoers file; a commit cannot name itself, so the pin is that commit, and later commits on the branch change docs only. Check these sums, not older ones: any earlier sums, such as ones starting 5a509c38 or a201b08d, are for a script that is no longer current). Absolute paths only: `~` is a different folder for each account.
 
 ```text
-a201b08d13f8a74963be9d99dbfb19ddffabc838d0393f56b0f2470991a5474e  ddp-sync-safe-restart
+28a6658ea89795f59fa81abc7cd5b93ce84e096f0a3c940007a9c027b4885d6d  ddp-sync-safe-restart
 4a1f681a14051285bb65800b5002817762649761efc06c2d48b91c0db0fc92de  ddp-sync-safe-restart.sudoers
 ```
 
 ```bash
 # 1. fetch and check (any account; the folder must not exist yet)
-D=/Users/Shared/ddp-sync-277-pinned && mkdir "$D" && cd "$D" && B=https://raw.githubusercontent.com/Digital-Democracy-Project/ddp-sync/a1606b03bdda46f5bfd616dba6bad9488fc7e7b2 && \
+D=/Users/Shared/ddp-sync-277-pinned && mkdir "$D" && cd "$D" && B=https://raw.githubusercontent.com/Digital-Democracy-Project/ddp-sync/059aca1095eea173ef00c54b0bee8cc89eba09f8 && \
   curl -fsSLO "$B/scripts/ddp-sync-safe-restart" && curl -fsSL -o ddp-sync-safe-restart.sudoers "$B/infrastructure/ddp-sync-safe-restart.sudoers" && \
-  printf '%s\n' 'a201b08d13f8a74963be9d99dbfb19ddffabc838d0393f56b0f2470991a5474e  ddp-sync-safe-restart' \
+  printf '%s\n' '28a6658ea89795f59fa81abc7cd5b93ce84e096f0a3c940007a9c027b4885d6d  ddp-sync-safe-restart' \
   '4a1f681a14051285bb65800b5002817762649761efc06c2d48b91c0db0fc92de  ddp-sync-safe-restart.sudoers' > SHA256SUMS && shasum -a 256 -c SHA256SUMS
 # 2. install, as ramonperez, from that folder (only if step 1 printed OK twice)
 cd /Users/Shared/ddp-sync-277-pinned
