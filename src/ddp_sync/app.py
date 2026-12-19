@@ -123,6 +123,9 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
     scheduler.stop()
+    # SYNC-276: "this process ended on purpose" (a crash never gets here); the next start-up reads it once, with the pause.
+    from ddp_sync.pipelines.scraper_triggered_legbot import write_clean_shutdown_marker
+    await write_clean_shutdown_marker(redis_store)
     await redis_store.disconnect()
     logger.info("DDP-Sync shutdown complete")
 

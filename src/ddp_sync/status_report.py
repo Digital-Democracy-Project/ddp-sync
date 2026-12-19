@@ -335,7 +335,13 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
         if r.get("current"):
             lines.append(f"      on now: {', '.join(r['current'])}")
     for r in background:
-        resumed_note = f", resumed {r['resume_count']} time(s) after a restart" if r.get("resume_count") else ""  # SYNC-211
+        resumed_note = ""
+        counted, planned = r.get("resume_count") or 0, r.get("planned_resume_count") or 0  # SYNC-211, SYNC-276
+        if counted or planned:
+            from ddp_sync.config import get_settings
+
+            resumed_note = (f", resumed {counted + planned} time(s) after a restart "
+                            f"(counted {counted} of {get_settings().legbot_session_resume_max}; {planned} planned)")
         lines.append(f"  · background LegBot session run {r['run_id']} ({r.get('jurisdiction_iso2')} "
                      f"{r.get('session_code')}): {r.get('status')}, accepted {_clock(r.get('accepted_at'))}{resumed_note}")
         hold = (data.get("pause") or {}).get("held_runs", {}).get(r["run_id"])  # SYNC-272

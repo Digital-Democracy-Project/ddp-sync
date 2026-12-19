@@ -333,6 +333,13 @@ class SyncSettings:
     # `lost` as before and one alert goes out, so a run that keeps taking ddp-sync down is not brought back forever.
     # 0 turns resuming off (every run is marked `lost` at a restart, as under SYNC-179).
     legbot_session_resume_max: int = 2
+    # SYNC-276: a PLANNED restart does not count against the cap above. Planned = the previous process shut down cleanly (it wrote a
+    # clean-shutdown marker, kept 1 hour, read once) AND a pause was set at most this many minutes before the start-up check
+    # (a person ran `ddp-sync pause`, then stopped ddp-sync on purpose). A crash leaves no marker; an old forgotten pause is not planned.
+    legbot_session_resume_planned_pause_minutes: int = 15
+    # SYNC-276: a run that finished at least this many bills (generated or declined by LegBot, not skipped, not failed) since its
+    # last start is not in a crash loop: its resume count goes back to 0 before the cap is checked. 0 turns the credit off.
+    legbot_session_resume_progress_bills: int = 25
     # SYNC-199: a draft under the cutoff whose closest Policies score at least the floor goes to LegBot's resolve_policy with
     # the top `shortlist` of them (at most 5). 0 (the default) = the judge is off and the step is exactly as before: it is
     # turned on in the production .env at the SYNC-184 rollout, after AGENTS-272 (LegBot) and BROKER-610 (broker) are
@@ -777,21 +784,26 @@ def _stop_after_failures(raw: str | None) -> int:
     return value
 
 
-def _resume_max(raw: str | None) -> int:
-    """LEGBOT_SESSION_RESUME_MAX (SYNC-211): fails safe like POLICY_STATEMENT_STOP_AFTER_FAILURES. Unset, blank, not a whole
-    number or negative uses the default 2 (with a warning); only an explicit 0 turns resuming off."""
-    default = 2
+def _whole_number_setting(raw: str | None, name: str, default: int) -> int:
+    """A whole-number setting that fails safe (SYNC-211, SYNC-276): unset, blank, not a whole number or negative uses `default`
+    (with a warning); an explicit 0 is kept."""
     if raw is None or not raw.strip():
         return default
     try:
         value = int(raw)
     except ValueError:
-        logging.getLogger(__name__).warning("LEGBOT_SESSION_RESUME_MAX=%r is not a whole number; using %s", raw, default)
+        logging.getLogger(__name__).warning("%s=%r is not a whole number; using %s", name, raw, default)
         return default
     if value < 0:
-        logging.getLogger(__name__).warning("LEGBOT_SESSION_RESUME_MAX=%r is negative; using %s (0 turns it off)", raw, default)
+        logging.getLogger(__name__).warning("%s=%r is negative; using %s", name, raw, default)
         return default
     return value
+
+
+def _resume_max(raw: str | None) -> int:
+    """LEGBOT_SESSION_RESUME_MAX (SYNC-211): fails safe like POLICY_STATEMENT_STOP_AFTER_FAILURES. Unset, blank, not a whole
+    number or negative uses the default 2 (with a warning); only an explicit 0 turns resuming off."""
+    return _whole_number_setting(raw, "LEGBOT_SESSION_RESUME_MAX", 2)
 
 
 def _parse_trigger_limit(raw: str | None) -> int | None:
@@ -889,6 +901,10 @@ def _load_from_env() -> dict:
         ),
         "policy_statement_stop_after_failures": _stop_after_failures(os.getenv("POLICY_STATEMENT_STOP_AFTER_FAILURES")),
         "legbot_session_resume_max": _resume_max(os.getenv("LEGBOT_SESSION_RESUME_MAX")),
+        "legbot_session_resume_planned_pause_minutes": _whole_number_setting(
+            os.getenv("LEGBOT_SESSION_RESUME_PLANNED_PAUSE_MINUTES"), "LEGBOT_SESSION_RESUME_PLANNED_PAUSE_MINUTES", 15),
+        "legbot_session_resume_progress_bills": _whole_number_setting(
+            os.getenv("LEGBOT_SESSION_RESUME_PROGRESS_BILLS"), "LEGBOT_SESSION_RESUME_PROGRESS_BILLS", 25),
         "policy_statement_judge_shortlist": _judge_shortlist(os.getenv("POLICY_STATEMENT_JUDGE_SHORTLIST")),
         "policy_statement_concept_shortlist": _concept_shortlist(os.getenv("POLICY_STATEMENT_CONCEPT_SHORTLIST")),
         "policy_statement_judge_floor": _unit_interval(
