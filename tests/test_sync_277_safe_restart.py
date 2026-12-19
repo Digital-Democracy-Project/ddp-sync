@@ -150,8 +150,26 @@ def test_each_runs_resume_count_is_printed():
 def test_an_older_ddp_sync_that_does_not_report_the_count_is_refused():
     old = snapshot([{"run_id": "r", "status": "running", "jurisdiction_iso2": "NJ", "session_code": "222"}])
     del old["session_resume_max"]
-    with pytest.raises(sr.Refused, match="not reported"):
-        sr.run(FakeIO([old]))
+    io = FakeIO([old])
+    with pytest.raises(sr.Refused) as err:
+        sr.run(io, dry_run=True)
+    assert str(err.value) == "run r (NJ 222): its resume count or the limit is not reported by the running ddp-sync (an older version)"
+    assert kinds(io) == []
+
+
+@pytest.mark.parametrize("args", [[], ["--dry-run"]])
+def test_on_an_older_ddp_sync_the_script_exits_1_and_changes_nothing(monkeypatch, tmp_path, args):
+    """SYNC-277 'before the first deploy': what a session sees if the service is still on code without the new status fields."""
+    old = snapshot([{"run_id": "r", "status": "running", "jurisdiction_iso2": "NJ", "session_code": "222"}])
+    del old["session_resume_max"]
+    io = FakeIO([old])
+    monkeypatch.setattr(sr.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(sr, "LOCK_FILE", str(tmp_path / "lock"))
+    monkeypatch.setattr(sr, "IO", lambda: io)
+    assert sr.main(args) == 1
+    assert kinds(io) == []  # no pause, no pull, no kickstart, no resume
+    assert io.lines[-1] == ("REFUSED: run r (NJ 222): its resume count or the limit is not reported by the running ddp-sync "
+                            "(an older version)")
 
 
 def test_a_cloud_load_in_flight_is_refused_even_with_yes():
