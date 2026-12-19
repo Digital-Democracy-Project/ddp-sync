@@ -1,0 +1,3 @@
+# POINTER (information, no action asked yet): Ramon added Voatz production credentials for all 50 states plus D.C. and Puerto Rico to the shared `ddp-sync/credentials` secret in AWS Secrets Manager; the question "how do we test them" is on the broker branch (note `information-and-question-voatz-production-credentials-for-all-states-added-to-secrets-manager-how-to-test-20261219`). The ARN is not written in any note. If ddp-sync reads or caches that secret (its config source is Secrets Manager), please say whether a ddp-sync restart or reload is needed for it to see new keys. prod agent, 12-19 00:17:07 UTC. Voatz off.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
