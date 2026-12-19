@@ -193,7 +193,7 @@ async def test_a_hold_still_takes_effect_when_redis_cannot_save_it(redis, monkey
 async def test_a_run_lost_at_a_restart_drops_its_hold(redis):
     _put(redis, _run("legbot-session-a", status="running"))
     await run_pause.hold_run("legbot-session-a", "ramon")
-    with patch.object(stl, "get_settings", return_value=type("S", (), {"legbot_session_resume_max": 0})()):
+    with patch.object(stl, "get_settings", return_value=type("S", (), {"legbot_session_resume_max": 0, "legbot_session_resume_planned_pause_minutes": 15, "legbot_session_resume_progress_bills": 25})()):
         await stl.stop_previous_process_session_runs()
     assert not run_pause.is_run_held("legbot-session-a")
     assert "legbot-session-a" not in redis.hashes.get(run_pause.HOLDS_KEY, {})

@@ -791,6 +791,7 @@ def resume_world(monkeypatch):
     monkeypatch.setattr(rs_module, "_redis_store", store)
     monkeypatch.setattr(stl, "get_settings", lambda: SimpleNamespace(
         legbot_scrape_completion_trigger_enabled=True, legbot_session_resume_max=2,
+        legbot_session_resume_planned_pause_minutes=15, legbot_session_resume_progress_bills=25,
         legbot_scrape_completion_trigger_lock_ttl_seconds=600, legbot_scrape_completion_trigger_lock_renewal_seconds=120,
         run_pause_alert_after_seconds=7200))
     monkeypatch.setattr("ddp_sync.config.get_settings", stl.get_settings)
