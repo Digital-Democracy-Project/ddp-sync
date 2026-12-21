@@ -240,3 +240,117 @@ def test_age_alert_on_registers_and_does_not_warn():
     with capture_logs() as logs:
         sched._register_cookie_age_alert_job()
     assert "cookie_age_alert" in _ids(sched) and not [e for e in logs if e["log_level"] == "warning"]
+
+
+# ---- (c) the daily retry covers the manifest's published-cookie states, not a hardcoded one (same set as the age alert) ----
+
+class _FakeDT(datetime):
+    """monthly_catch_up's own clock, fixed at 2026-12-02 10:00 UTC: one day after the 1st 08:00 fire."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def published_set(tmp_path, monkeypatch):
+    """A manifest with two states in the age alert's set (mi, zz), one cookie_provider that is fargate_safe, one with no cookie_provider."""
+    import yaml
+
+    from ddp_sync.services import jurisdiction_enrollment as je
+
+    manifest = {
+        "mi": {"waf": {"profile": "cookie_provider", "fargate_safe": False}},
+        "zz": {"waf": {"profile": "cookie_provider", "fargate_safe": False}},
+        "fs": {"waf": {"profile": "cookie_provider", "fargate_safe": True}},
+        "np": {"waf": {"profile": "none", "fargate_safe": False}},
+    }
+    (tmp_path / "jurisdictions.yaml").write_text(yaml.safe_dump(manifest))
+    je._cache.clear()
+    monkeypatch.setenv("OPENSTATES_ROOT", str(tmp_path))
+    monkeypatch.delenv("JURISDICTION_MANIFEST_MODE", raising=False)
+    return tmp_path
+
+
+def _daily_retry_func():
+    sched = _sched('            daily_retry_utc: "10:00"')
+    sched._register_mi_cookie_publish_job()
+    return next(p[0].func for p in sched.scheduler._pending_jobs if p[0].id == "mi_cookie_publish_daily_retry")
+
+
+async def _run_daily_retry(last_by_state):
+    """Run the registered daily-retry job against a fixed clock; return the states whose publish it started."""
+    published = []
+
+    async def fake_publish(state, config=None, prefix=None):
+        published.append(state)
+        return {"success": True}
+
+    async def fake_last(now, state=None):
+        return last_by_state.get(state)
+
+    with patch("ddp_sync.pipelines.monthly_catch_up.datetime", _FakeDT), \
+            patch("ddp_sync.scheduler._cookie_last_run", fake_last), \
+            patch("ddp_sync.pipelines.mi_cookie_publish.run_cookie_publish_job", fake_publish):
+        await _daily_retry_func()()
+    return published
+
+
+OLD = datetime(2026, 11, 1, 8, 5, tzinfo=UTC)   # last month's publish: older than the 12-01 fire
+NEW = datetime(2026, 12, 1, 8, 5, tzinfo=UTC)   # this month's publish landed
+
+
+@pytest.mark.asyncio
+async def test_the_daily_retry_covers_every_manifest_state_in_the_published_set(published_set):
+    assert await _run_daily_retry({"mi": OLD, "zz": OLD, "fs": OLD, "np": OLD}) == ["mi", "zz"]
+
+
+@pytest.mark.asyncio
+async def test_a_state_outside_the_set_is_never_retried(published_set):
+    published = await _run_daily_retry({"mi": OLD, "zz": OLD, "fs": OLD, "np": OLD})
+    assert "fs" not in published and "np" not in published  # fargate_safe true, and no cookie_provider
+
+
+@pytest.mark.asyncio
+async def test_each_state_is_judged_on_its_own_published_file(published_set):
+    assert await _run_daily_retry({"mi": NEW, "zz": OLD}) == ["zz"]   # mi's landed, zz's did not
+    assert await _run_daily_retry({"mi": OLD, "zz": NEW}) == ["mi"]
+    assert await _run_daily_retry({"mi": NEW, "zz": NEW}) == []
+
+
+@pytest.mark.asyncio
+async def test_michigan_alone_in_the_set_behaves_as_before(published_set):
+    (published_set / "jurisdictions.yaml").write_text("mi:\n  waf: {profile: cookie_provider, fargate_safe: false}\n")
+    assert await _run_daily_retry({"mi": OLD, "zz": OLD}) == ["mi"]
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_manifest_retries_nothing_and_says_so(published_set):
+    (published_set / "jurisdictions.yaml").write_text("not: [a mapping of mappings")
+    with capture_logs() as logs:
+        assert await _run_daily_retry({"mi": OLD, "zz": OLD}) == []
+    assert [e for e in logs if e["log_level"] == "warning" and "cannot say which states" in e["event"]]
+
+
+@pytest.mark.asyncio
+async def test_the_last_run_is_read_from_the_named_states_file():
+    from ddp_sync import scheduler as sched_mod
+
+    with patch("ddp_sync.pipelines.cookie_age_alert.read_cookie_age", return_value={"status": "read", "age_days": 3.0}) as read:
+        await sched_mod._cookie_last_run(datetime(2026, 12, 2, tzinfo=UTC), "zz")
+        await sched_mod._cookie_last_run(datetime(2026, 12, 2, tzinfo=UTC))
+    assert [c.args[0] for c in read.call_args_list] == ["zz", "mi"]  # the start-up catch-up still reads Michigan's
+
+
+@pytest.mark.asyncio
+async def test_a_second_state_failure_alerts_once_and_names_that_state():
+    with patch.object(mcp.scrapebot_client, "dispatch_mint_cookies", side_effect=ScrapeBotDispatchError("x")), \
+            patch.object(mcp, "post_alert", return_value=True) as alert:
+        await mcp.run_cookie_publish_job("zz", {})
+        await mcp.run_cookie_publish_job("zz", {})   # the same state again the same day: silent
+        await mcp.run_mi_cookie_publish_job({})      # Michigan has its own alert
+    assert alert.call_count == 2
+    zz_text, mi_text = alert.call_args_list[0].args[0], alert.call_args_list[1].args[0]
+    assert "`zz`" in zz_text and "`mi`" not in zz_text and "`mi`" in mi_text
+    today = datetime.now(UTC).date().isoformat()
+    assert alert.call_args_list[0].kwargs["dedupe_key"] == f"mi_cookie_publish_failed:zz:{today}"

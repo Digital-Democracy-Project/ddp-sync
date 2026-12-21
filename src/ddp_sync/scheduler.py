@@ -71,8 +71,9 @@ def _cadence_excluded(scrape_config: dict | None) -> set[str]:
     return set(scraped) - set(escalating)
 
 
-async def _cookie_last_run(now: datetime) -> datetime | None:
+async def _cookie_last_run(now: datetime, state: str | None = None) -> datetime | None:
     """SYNC-262: when the cookie publish last succeeded = the published file's age (SYNC-261's read_cookie_age, unrounded).
+    `state` defaults to Michigan (the start-up catch-up); OPEN-188's daily retry passes each manifest state in turn.
     None (with the reason in one INFO line) when there is no usable record; an exception propagates to monthly_catch_up, which
     logs it and keeps start-up alive."""
     from ddp_sync.pipelines.cookie_age_alert import read_cookie_age
@@ -83,7 +84,7 @@ async def _cookie_last_run(now: datetime) -> datetime | None:
         logger.info("monthly catch-up: no last-run record: SCRAPER_MEMORY_PREFIX is not set", job="mi_cookie_publish")
         return None
     bucket = os.environ.get("SCRAPER_MEMORY_S3_BUCKET", DEFAULT_SCRAPER_MEMORY_S3_BUCKET)
-    entry = await asyncio.to_thread(read_cookie_age, JURISDICTION, bucket, prefix, now)
+    entry = await asyncio.to_thread(read_cookie_age, state or JURISDICTION, bucket, prefix, now)
     if entry["status"] != "read":
         logger.info(f"monthly catch-up: no last-run record: the published cookie is {entry['status']}", job="mi_cookie_publish", status=entry["status"])
         return None
@@ -1437,13 +1438,26 @@ class UpdateScheduler:
         # OPEN-188: the same check once a day, so a failed or missed publish on the 1st is retried the next day and every day after
         # until the file is newer than that fire. Bounded by the same CATCH_UP_WINDOW_DAYS (7): after that the age alert is what
         # tells people. Optional yaml `daily_retry_utc`; absent = no daily retry (start-up catch-up only, as before).
+        # Which states: the same manifest set the age alert checks (`cookie_published`, read at each run like the alert does;
+        # ddp-sync names no state), so a state that joins the manifest is retried with no change here.
         retry_at = self._sync_config.get("openstates_scrape", {}).get("mi_cookie_publish", {}).get("daily_retry_utc")
         if retry_at:
             retry_hour, retry_minute = map(int, str(retry_at).split(":"))
 
             async def _daily_retry():
-                async with lock:
-                    return await monthly_catch_up(job_id, day_of_month, hour, minute, _cookie_last_run, lambda: run_job(config))
+                from ddp_sync.pipelines.mi_cookie_publish import run_cookie_publish_job
+                from ddp_sync.pipelines.openstates_scrape import _get_root
+                from ddp_sync.services.jurisdiction_enrollment import manifest_codes
+
+                states = manifest_codes("cookie_published", _get_root(config))
+                if states is None:
+                    logger.warning("cookie publish daily retry: the manifest cannot say which states publish a cookie")
+                    return
+                for state in states:
+                    async with lock:
+                        await monthly_catch_up(f"{job_id}:{state}", day_of_month, hour, minute,
+                                               lambda now, _s=state: _cookie_last_run(now, _s),
+                                               lambda _s=state: run_cookie_publish_job(_s, config))
 
             self._add_job_replacing(
                 _daily_retry,
