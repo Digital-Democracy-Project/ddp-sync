@@ -750,6 +750,24 @@ class LegBotAnalyzeBillFullRequest(BaseModel):
             "result is skipped, as everywhere here."
         ),
     )
+    background: bool = Field(
+        False,
+        description=(
+            "SYNC-280. False (default): the request answers with the run's full result when it ends, as always. True: answer 202 "
+            "with the `run_id` at once and run the bill afterwards (same run, same result); read it with GET "
+            "/trigger/legbot-analyze-bill-full/{run_id}. A repeat of the same `run_id` is ONE run: it answers 202 with the run it "
+            "already has. Needs Redis (503 without it)."
+        ),
+    )
+    run_id: str | None = Field(
+        None,
+        pattern=r"^[A-Za-z0-9:._-]{8,120}$",
+        description=(
+            "SYNC-280: the caller's id for a background run (only with `background`): its status is kept under it and a repeat "
+            "of the same id is not a second run. Made by the caller once per request, never per attempt (the broker sends its own "
+            "LegBotRequest id). Omitted: one is made here. Not the LegBot `request_id` above (that one is for a redo)."
+        ),
+    )
     include_org_research: bool = Field(
         ...,
         description=(
@@ -805,6 +823,8 @@ class LegBotAnalyzeBillFullRequest(BaseModel):
 @router.post("/trigger/legbot-analyze-bill-full")
 async def trigger_legbot_analyze_bill_full(
     body: LegBotAnalyzeBillFullRequest,
+    background_tasks: BackgroundTasks,
+    response: Response,
     x_ddp_environment: str | None = Header(default=None),
     token: str = Depends(api_key_auth),
 ):
@@ -840,30 +860,77 @@ async def trigger_legbot_analyze_bill_full(
 
     from ddp_sync.pipelines.session_pipeline_runner import run_single_bill_full
 
-    try:
-        result = await run_single_bill_full(
-            bill_openstates_id=body.bill_openstates_id,
-            jurisdiction_iso2=body.jurisdiction,
-            session_code=body.session_code,
-            gov_id=body.gov_id,
-            bill_source=body.bill_source,
-            artifact_types=body.artifact_types,
-            include_org_research=body.include_org_research,
-            include_concept_statements=body.include_concept_statements,
-            include_policy_statement=body.include_policy_statement,
-            retry_failed=body.retry_failed,
-            dry_run=body.dry_run,
-            broker_api_base=broker_api_base,
-            broker_api_token=broker_api_token,
-            request_id=body.request_id,
-            redo=body.redo.model_dump() if body.redo is not None else None,
-            force_org_research=body.force_org_research,
+    run_kwargs = dict(
+        bill_openstates_id=body.bill_openstates_id,
+        jurisdiction_iso2=body.jurisdiction,
+        session_code=body.session_code,
+        gov_id=body.gov_id,
+        bill_source=body.bill_source,
+        artifact_types=body.artifact_types,
+        include_org_research=body.include_org_research,
+        include_concept_statements=body.include_concept_statements,
+        include_policy_statement=body.include_policy_statement,
+        retry_failed=body.retry_failed,
+        dry_run=body.dry_run,
+        broker_api_base=broker_api_base,
+        broker_api_token=broker_api_token,
+        request_id=body.request_id,
+        redo=body.redo.model_dump() if body.redo is not None else None,
+        force_org_research=body.force_org_research,
+    )
+
+    if body.background:
+        # SYNC-280: answer 202 now, run afterwards; the record is written BEFORE the 202 so a read straight after finds it, and a repeat of
+        # the same run_id is the run it already has (the broker's retry of a request that was "not sent" relies on this)
+        import uuid
+
+        from ddp_sync.pipelines.single_bill_background import (
+            new_bill_run_record,
+            run_single_bill_in_background,
+            storage_id,
         )
+        from ddp_sync.services.redis_store import get_redis_store
+
+        store = get_redis_store()
+        if not store.is_available:
+            raise HTTPException(status_code=503, detail="Redis is not available: a background run needs its record (retry shortly).")
+        run_id = body.run_id or f"bill-{uuid.uuid4().hex[:16]}"
+        request_facts = {"bill_openstates_id": body.bill_openstates_id, "jurisdiction": body.jurisdiction, "session_code": body.session_code,
+                         "gov_id": body.gov_id, "include_org_research": body.include_org_research,
+                         "include_concept_statements": body.include_concept_statements,
+                         "include_policy_statement": body.include_policy_statement, "environment": x_ddp_environment}
+        record = new_bill_run_record(run_id, request_facts)
+        if not await store.create_legbot_session_run(storage_id(run_id), record):  # atomic: one winner per id; a loser (or a failed write) starts nothing
+            if await store.get_legbot_session_run(storage_id(run_id)) is None:
+                raise HTTPException(status_code=503, detail="The run record could not be written: retry shortly.")
+            response.status_code = 202
+            return {"status": "accepted", "run_id": run_id, "already_known": True}
+        background_tasks.add_task(run_single_bill_in_background, run_id, record, **run_kwargs)
+        response.status_code = 202
+        return {"status": "accepted", "run_id": run_id}
+
+    try:
+        result = await run_single_bill_full(**run_kwargs)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     result["environment"] = x_ddp_environment
     return result
+
+
+@router.get("/trigger/legbot-analyze-bill-full/{run_id}")
+async def get_legbot_analyze_bill_full_run(run_id: str, token: str = Depends(api_key_auth)):
+    """A background one-bill run's record (SYNC-280): status queued / running / completed / failed / lost, `error` (invalid_request,
+    pipeline_error), `detail`, and `result` (what the synchronous route would have answered). 404 for a run id it has no record of
+    (never accepted here, or older than 7 days)."""
+    from ddp_sync.pipelines.scraper_triggered_legbot import session_run_as_read
+    from ddp_sync.pipelines.single_bill_background import storage_id
+    from ddp_sync.services.redis_store import get_redis_store
+
+    record = await get_redis_store().get_legbot_session_run(storage_id(run_id))
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"No one-bill LegBot run {run_id}.")
+    return session_run_as_read(record)
 
 
 class VerifyOrgCitationItem(BaseModel):
