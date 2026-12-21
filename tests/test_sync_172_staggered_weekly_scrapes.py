@@ -127,7 +127,11 @@ def test_the_scheduler_registers_exactly_the_agreed_layout():
     """pm-review: every state, not a sample, so a wrong-but-valid day for one state cannot slip through."""
     assert set(TIMING) == set(EXPECTED)
     sched = _registered()
-    assert {j: _trigger(sched, j) for j in EXPECTED} == EXPECTED
+    # a state with `scheduled_skip` keeps its layout entry (day and hour for the day it is released) but has no job
+    # (test_sync_172_scheduled_skip.py); every other state is exactly as agreed
+    held = {j for j in EXPECTED if scrape.scheduled_skip_reason(REAL, j)}
+    assert {j: _trigger(sched, j) for j in EXPECTED if j not in held} == {j: v for j, v in EXPECTED.items() if j not in held}
+    assert all(sched.scheduler.get_job(f"openstates_scrape_{j}") is None for j in held)
     assert {j for j in EXPECTED if EXPECTED[j][0] == "*"} == {j for j in TIMING if TIMING[j]["floor"] == "nightly"}
 
 

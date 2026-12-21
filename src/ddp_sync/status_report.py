@@ -165,7 +165,8 @@ def scheduled_jobs() -> dict[str, Any]:
     jobs = [{"id": job.id, "name": job.name, "next_run": str(job.next_run_time) if job.next_run_time else None,
              "trigger": str(job.trigger)} for job in scheduler.scheduler.get_jobs()]
     jobs.sort(key=lambda j: (j["next_run"] is None, j["next_run"] or ""))
-    return {"status": "running", "jobs": jobs, "openstates_cadence": getattr(scheduler, "_openstates_cadence", {})}
+    return {"status": "running", "jobs": jobs, "openstates_cadence": getattr(scheduler, "_openstates_cadence", {}),
+            "scheduled_skipped": dict(getattr(scheduler, "_scheduled_skipped", {}))}  # states held on purpose by timing.<state>.scheduled_skip
 
 
 async def collect() -> dict[str, Any]:

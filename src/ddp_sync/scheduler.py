@@ -138,6 +138,8 @@ class UpdateScheduler:
         # because the floor rule puts the live cadence in Redis and so takes it out of
         # any git diff — leaving no other way to see it without a redis-cli.
         self._openstates_cadence: dict[str, str] = {}
+        # states whose scheduled run a `timing.<state>.scheduled_skip` holds on purpose, as last registered (shown on /schedule)
+        self._scheduled_skipped: dict[str, str] = {}
 
     def _load_sync_config(self) -> dict[str, Any]:
         """Load sync schedule configuration from YAML file."""
@@ -759,6 +761,7 @@ class UpdateScheduler:
         from ddp_sync.pipelines.openstates_scrape import (
             enrolled_scrape_states,
             run_state_pipeline,
+            scheduled_skip_reason,
             scheduled_start_refusal,
             state_timing,
         )
@@ -771,10 +774,16 @@ class UpdateScheduler:
             return
         # SYNC-223: a state at `scraping` with no explicit timing entry is not scheduled (and a job it already had is removed
         # below, as for a state that left the list). One warning each time the jobs are registered says why.
-        held = {j: why for j in states if (why := scheduled_start_refusal(config, j))}
+        # A `scheduled_skip` hold is a person's on-purpose choice, logged by its own name every time the jobs are registered
+        # (start-up, the reload, a cadence change); /schedule and scheduled_state_jobs.py show it too. One that names a state
+        # the manifest does not scrape is ignored with one warning (nothing to skip).
+        skipped = {j: why for j in states if (why := scheduled_skip_reason(config, j))}
+        self._log_scheduled_skips(config, states, skipped)
+        self._scheduled_skipped = skipped
+        held = {j: why for j in states if j not in skipped and (why := scheduled_start_refusal(config, j))}
         for j, why in held.items():
             logger.warning("openstates_scrape: not scheduled, first run not approved", jurisdiction=j, reason=why)
-        states = [j for j in states if j not in held]
+        states = [j for j in states if j not in held and j not in skipped]
         # Every state's timing is read before any job is touched: a malformed entry raises here, with the schedule
         # still whole, rather than half-way through replacing it (pm-review).
         timings = {j: state_timing(config, j) for j in states}
@@ -818,6 +827,18 @@ class UpdateScheduler:
                 day=t["day"] if tempo == "weekly" else "daily",
                 start_utc=f"{t['hour']:02d}:{t['minute']:02d}",
             )
+
+    @staticmethod
+    def _log_scheduled_skips(config: dict, states: list[str], skipped: dict[str, str]) -> None:
+        """One WARNING per state whose scheduled run is held by `timing.<state>.scheduled_skip`, and one per such entry for a
+        state that is not scraped (not in the manifest, paused or probing): ignored, never a crash."""
+        from ddp_sync.pipelines.openstates_scrape import scheduled_skip_reason
+
+        for j, why in skipped.items():
+            logger.warning("scheduled_scrape_skipped_by_config", state=j, reason="scheduled_skip", detail=why)
+        for j in (config.get("timing") or {}):
+            if j not in states and scheduled_skip_reason(config, j):
+                logger.warning("scheduled_skip_ignored_state_not_scraped", state=j, reason="scheduled_skip")
 
     def _register_people_pull_job(self) -> None:
         """Daily fast-forward of the people checkout (SYNC-102). Deliberately NOT inside
@@ -1085,6 +1106,8 @@ class UpdateScheduler:
         # SYNC-156: a state the manifest newly scrapes (or pauses) gets (or loses) its job here, without a restart.
         # Before the Redis reads on purpose, so a Redis outage cannot hold it back.
         jobs_synced = self._sync_state_jobs_with_manifest(config)
+        for j, why in self._scheduled_skipped.items():  # still held at this review (a skip leaves a state out of the job set, so no re-registration logs it)
+            logger.warning("scheduled_scrape_skipped_by_config", state=j, reason="scheduled_skip", detail=why, at="cadence_review")
 
         excluded = sorted(_cadence_excluded(config))
         escalate_window = cadence_cfg.get("escalate_window", 2)

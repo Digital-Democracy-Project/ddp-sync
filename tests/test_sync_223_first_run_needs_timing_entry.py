@@ -125,7 +125,8 @@ def test_every_state_the_real_file_times_is_unchanged_when_it_is_scraping_or_liv
     """The real timing entries are approvals: none of them is held, whichever of the two statuses it is at."""
     for status in ("scraping", "live"):
         _manifest(tmp_path, monkeypatch, **{("us" if j == "usa" else j): status for j in REAL["timing"]})
-        assert _job_ids(_scheduler()) == {f"openstates_scrape_{j}" for j in REAL["timing"]}
+        # except a state a person holds on purpose with `scheduled_skip` (test_sync_172_scheduled_skip.py)
+        assert _job_ids(_scheduler()) == {f"openstates_scrape_{j}" for j in REAL["timing"] if not scrape.scheduled_skip_reason(REAL, j)}
 
 
 def test_the_manual_trigger_and_the_run_funnel_do_not_use_this_gate():
