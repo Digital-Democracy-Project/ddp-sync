@@ -675,7 +675,7 @@ async def _fetch_and_embed(
 
     With a `guard` (SYNC-287) the bill is first sized: when what it would embed would take the run's estimated spend over
     `guard.max_usd`, nothing is written, `guard.stopped_reason` becomes `cap_reached` and None comes back (the caller stops).
-    After the write the spend grows by what was really embedded."""
+    Afterwards (also when the bill failed or raised) the spend grows by what that bill had pending: a failed bill may still have been paid for."""
     bill = await local_openstates_client.fetch_bill_for_embedding(ocd_bill_id, api_base=api_base, api_key=api_key)
     if bill is None:
         raise RuntimeError("bill detail could not be read from api-v3")
@@ -685,8 +685,12 @@ async def _fetch_and_embed(
     if guard.spent_usd + estimate_usd(chars) > guard.max_usd:
         guard.stopped_reason = "cap_reached"
         return None
-    stats = await embedder.embed_bill(ocd_bill_id, jurisdiction, bill, max_orphans=max_orphans)
-    guard.spent_usd += estimate_usd(stats["chars"])
+    try:
+        stats = await embedder.embed_bill(ocd_bill_id, jurisdiction, bill, max_orphans=max_orphans)
+    finally:
+        # Charged whatever happens: a bill that failed or raised after the embedding call has still been paid for, and a
+        # failed upsert reports no characters, so the actual count would under-state it. Same pending set as the size check.
+        guard.spent_usd += estimate_usd(chars)
     if not stats["undone"]:
         guard.documents_new += new
         guard.documents_reembedded += changed
@@ -1049,7 +1053,7 @@ async def run_ledger_embed(
         error = str(e)
     summary = {
         "run_id": run_id, "jurisdiction": jurisdiction, "execute": True, "max_usd": max_usd,
-        "estimated_usd_spent": round(guard.spent_usd, 4), "documents_embedded": totals["documents"],
+        "estimated_usd_spent": round(guard.spent_usd, 6), "documents_embedded": totals["documents"],
         "documents_new": guard.documents_new, "documents_reembedded": guard.documents_reembedded,
         "bills_skipped_unchanged": guard.bills_unchanged, "bills_failed": (outcome or {}).get("failed", 0),
         "orphans_seen": orphans_seen, "orphans_deleted": totals["orphans"], "stopped_reason": stopped,

@@ -13,15 +13,13 @@ from ddp_sync.pipelines import knowledge_base_embedding as kb
 from tests import sync157_manifest
 from tests.test_knowledge_base_embedding import (
     OCD,
-    FakePipeline,
-    FakeRedis,
+    U1,
+    U2,
     _embedder,
     _ledger_bill,
     _ledger_of,
     _settings,
     _vector_store,
-    U1,
-    U2,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -115,6 +113,32 @@ async def test_too_many_failed_bills_stop_the_run():
     summary, _, _ = await _run(redis, emb, bills, max_usd=1.0)
     assert summary["stopped_reason"] == "failed_bills_limit"
     assert summary["bills_failed"] == kb.LEDGER_EMBED_MAX_FAILED_BILLS < 25
+
+
+async def test_a_failed_bill_still_counts_against_the_cap_because_it_may_have_been_paid_for():
+    emb, redis, pipe = _embedder()
+    bills = _bills(3)
+    pipe.fail_keys = {f"bill-text:{IDS[0]}:100"}  # the first bill fails after the embedding call: nothing recorded, money possibly spent
+    summary, _, _ = await _run(redis, emb, bills, max_usd=ONE_BILL_USD * 2.5)
+    assert summary["stopped_reason"] == "cap_reached" and summary["bills_failed"] == 1
+    assert set(redis.versions) == {IDS[1]}  # bill 3 was NOT tried: two bills' worth was already charged
+    assert summary["estimated_usd_spent"] == pytest.approx(ONE_BILL_USD * 2, abs=1e-6)
+
+
+async def test_a_bill_that_raises_inside_embed_bill_still_counts_against_the_cap():
+    emb, redis, pipe = _embedder()
+    real = emb.embed_bill
+    calls = []
+
+    async def flaky(ocd, j, bill, **kw):
+        calls.append(ocd)
+        if len(calls) == 1:
+            raise RuntimeError("redis blip after the upsert")
+        return await real(ocd, j, bill, **kw)
+
+    emb.embed_bill = flaky
+    summary, _, _ = await _run(redis, emb, _bills(3), max_usd=ONE_BILL_USD * 2.5)
+    assert calls == [IDS[0], IDS[1]] and summary["stopped_reason"] == "cap_reached" and summary["bills_failed"] == 1
 
 
 # --- (b) orphans are never deleted ------------------------------------------------------------------------------
@@ -269,8 +293,11 @@ def _post(path, *, plan=None, lock=None, settings=None):
     sched = MagicMock()
     sched._sync_config = {"openstates_archive": {"knowledge_base_embedding": {"delete_orphans": True}}}
     lock = lock if lock is not None else _LockClient()
-    plan_mock = AsyncMock(return_value=plan or {"status": "ok", "unrecorded": 2, "missing_documents": 3, "changed_documents": 1,
-                                                   "estimate": {"usd": 0.5}})
+    if isinstance(plan, Exception):
+        plan_mock = AsyncMock(side_effect=plan)
+    else:
+        plan_mock = AsyncMock(return_value=plan or {"status": "ok", "unrecorded": 2, "missing_documents": 3,
+                                                       "changed_documents": 1, "estimate": {"usd": 0.5}})
     run_mock = AsyncMock()
     store = MagicMock(_client=lock)
     with patch("ddp_sync.scheduler.get_scheduler", return_value=sched), \
@@ -361,3 +388,10 @@ async def test_the_route_needs_the_same_api_key_as_its_siblings():
 
     assert requires_key("/trigger/knowledge-base-ledger-embed/{jurisdiction}")
     assert requires_key("/trigger/knowledge-base-reconcile/{jurisdiction}")
+
+
+async def test_a_planning_failure_on_a_dry_run_is_not_masked_by_a_lock_release():
+    lock = _LockClient()
+    with pytest.raises(RuntimeError, match="boom"):
+        _post(BASE + "?max_usd=5", lock=lock, plan=RuntimeError("boom"))
+    assert lock.keys == {}
