@@ -2,7 +2,9 @@
 
 Nothing real is touched: a fake Redis, a fake git, a scripted status, and a stand-in for the process exit. The checks themselves
 (`check_restartable`, `git_preflight`) are the safe-restart script's own, loaded from this checkout, and pinned by
-tests/test_sync_277_safe_restart.py; here each is pinned again THROUGH the no-sudo path, always with `yes` off."""
+tests/test_sync_277_safe_restart.py; here each is pinned again THROUGH the no-sudo path. `yes` (Ramon, 2026-12-21: "Yes: sessions may use
+--yes") is OFF by default and means what the script's `--yes` means: a run one resume short of its limit, or resuming off, may be marked lost
+(announced); a run AT its limit and every other refusal stay refused."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from fastapi.testclient import TestClient
 from ddp_sync import cli
 from ddp_sync.api.auth import api_key_auth
 from ddp_sync.api.routes import health
+from ddp_sync.pipelines.scraper_triggered_legbot import RESTART_STOPPED_ERROR
 from ddp_sync.services import run_pause
 from ddp_sync.services import safe_restart as sr
 
@@ -357,11 +360,11 @@ async def test_no_redis_means_no_restart(world, monkeypatch):
 
 # ---- after the start: resume, check, never a pause left on silently -------------------------------------------------------
 
-async def after_restart(world, record_state="exiting", pause_by=sr.RESTART_BY, runs_after=None, record=True):
+async def after_restart(world, record_state="exiting", pause_by=sr.RESTART_BY, runs_after=None, record=True, announced=()):
     world.redis.d[sr.LOCK_KEY] = "abcd1234"
     if record:
         world.redis.d[sr.RECORD_KEY] = json.dumps({"restart_id": "abcd1234", "state": record_state, "runs_before": [{"run_id": "legbot-session-nj"}],
-                                                  "head_after": "f" * 40, "message": "x"})
+                                                  "will_be_lost": [{"run_id": i} for i in announced], "head_after": "f" * 40, "message": "x"})
     if pause_by:
         await run_pause.pause(pause_by, "planned restart")
     world.statuses = [lambda: snapshot(runs_after if runs_after is not None else [run_rec(count=1)])]
@@ -423,6 +426,165 @@ async def test_start_up_never_raises_when_redis_fails(world, monkeypatch):
 
     monkeypatch.setattr(run_pause, "_client", lambda: Broken())
     assert await sr.finish_after_start() is None
+
+
+# ---- `yes`: exactly what the script's --yes covers (Ramon, 2026-12-21) ----------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_run_one_resume_short_is_restarted_over_only_with_yes_and_is_announced(world):
+    clean(world, count=1)
+    assert (await sr.request_restart("t"))["result"] == "refused"  # (d) the default still refuses a run that would be marked lost
+    assert not world.exited
+    answer = await sr.request_restart("t", yes=True)
+    await world.settle()
+    assert answer["result"] == "started" and world.exited
+    lost = answer["will_be_lost"]
+    assert lost == [{"run_id": "legbot-session-nj", "jurisdiction_iso2": "NJ", "session_code": "222", "resume_count": 1, "limit": 2}]
+    assert "MARKED LOST by this restart" in answer["warning"] and "legbot-session-nj (NJ 222, resumed 1 of 2)" in answer["warning"]
+    assert world.record()["will_be_lost"] == lost and world.record()["yes"] is True
+
+
+@pytest.mark.asyncio
+async def test_resuming_turned_off_with_runs_in_flight_is_accepted_with_yes_and_announces_every_run(world):
+    world.statuses = [lambda: snapshot([run_rec("a"), run_rec("b")], session_resume_max=0)]
+    assert (await sr.request_restart("t"))["result"] == "refused"
+    answer = await sr.request_restart("t", yes=True)
+    await world.settle()
+    assert answer["result"] == "started" and [r["run_id"] for r in answer["will_be_lost"]] == ["a", "b"]
+
+
+@pytest.mark.parametrize("runs,cap", [([run_rec(count=2)], 2), ([run_rec(count=3)], 2), ([run_rec(count=1), run_rec("b", count=2)], 2),
+                                      ([run_rec(count=None)], 2), ([run_rec(count=0)], None)])
+@pytest.mark.asyncio
+async def test_a_run_at_its_limit_or_not_reported_is_still_refused_with_yes(world, runs, cap):
+    world.statuses = [snapshot(runs, session_resume_max=cap)]
+    await assert_nothing_changed(world, await sr.request_restart("t", yes=True))
+    answer = await sr.dry_run(True)
+    assert answer["result"] == "refused" and "will_be_lost" not in answer
+
+
+@pytest.mark.parametrize("status,words", [
+    (snapshot([run_rec(count=1)], fargate_jobs=[{"run_id": "mi-1"}]), "cloud load/scrape"),
+    (snapshot([run_rec(count=1)], running=[{"kind": "single-bill LegBot run", "run_id": "x"}]), "would stop and not resume"),
+    (snapshot([run_rec(count=1)], sync_tasks=[{"task_id": "t"}]), "sync task"),
+    (snapshot([run_rec(count=1)], unreadable=["redis"]), "could not read"),
+])
+@pytest.mark.asyncio
+async def test_every_other_check_still_refuses_with_yes(world, status, words):
+    world.statuses = [status]
+    await assert_nothing_changed(world, await sr.request_restart("t", yes=True), words)
+
+
+@pytest.mark.asyncio
+async def test_someone_elses_pause_and_the_git_checks_still_refuse_with_yes(world):
+    await run_pause.pause("api-v3 rebuild", "")
+    world.statuses = [lambda: snapshot([run_rec(count=1)])]
+    answer = await sr.request_restart("t", yes=True)
+    assert answer["result"] == "refused" and "someone else's pause" in answer["why"][0] and run_pause.pause_state()["paused_by"] == "api-v3 rebuild"
+    await run_pause.resume()
+    for key, bad in (("rev-parse --abbrev-ref HEAD", "feature"), ("status --porcelain", " M a.py"), ("fetch origin main", (1, "no network"))):
+        world.git_answers[key] = bad
+        world.statuses = [snapshot([run_rec(count=1)])]
+        answer = await sr.request_restart("t", yes=True)
+        assert answer["result"] == "refused", key
+        world.git_answers[key] = {"rev-parse --abbrev-ref HEAD": "main", "status --porcelain": "", "fetch origin main": ""}[key]
+    assert not world.exited and not world.pulled
+
+
+@pytest.mark.asyncio
+async def test_a_load_that_starts_while_pausing_still_stops_a_yes_restart(world):
+    ok = lambda: snapshot([run_rec(count=1)])
+    world.statuses = [ok, lambda: snapshot([run_rec(count=1)], fargate_jobs=[{"run_id": "mi-2"}])]
+    await sr.request_restart("t", yes=True)
+    await world.settle()
+    assert not world.exited and not world.pulled and not run_pause.is_paused() and world.record()["state"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_count_moved_to_one_short_while_pausing_is_announced_too_with_yes_and_stops_without(world):
+    first = lambda: snapshot([run_rec(count=0)])
+    moved = lambda: snapshot([run_rec(count=1)])
+    world.statuses = [first, moved]
+    await sr.request_restart("t", yes=True)
+    await world.settle()
+    assert world.exited and [r["run_id"] for r in world.record()["will_be_lost"]] == ["legbot-session-nj"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_becomes_one_short_only_at_the_last_look_is_announced_too(world):
+    quiet = lambda: snapshot([run_rec(count=0)])
+    world.statuses = [quiet, quiet, lambda: snapshot([run_rec(count=1)])]  # request, paused, the look after the pull
+    await sr.request_restart("t", yes=True)
+    await world.settle()
+    assert world.exited and [r["run_id"] for r in world.record()["will_be_lost"]] == ["legbot-session-nj"]
+
+
+@pytest.mark.asyncio
+async def test_the_dry_run_with_yes_pauses_nothing_and_says_what_it_would_mark_lost(world):
+    clean(world, count=1)
+    assert (await sr.dry_run())["result"] == "refused"
+    answer = await sr.dry_run(True)
+    assert answer["result"] == "ok" and answer["will_be_lost"][0]["run_id"] == "legbot-session-nj" and "MARKED LOST" in answer["warning"]
+    assert not run_pause.is_paused() and not world.exited and not world.pulled and not world.redis.d
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_with_nothing_to_lose_has_no_announcement(world):
+    clean(world, count=0)
+    assert await sr.dry_run(True) == {"result": "ok", "dry_run": True, "why": []}
+
+
+@pytest.mark.asyncio
+async def test_an_announced_lost_run_is_reported_as_announced_not_alarmed(world):
+    await after_restart(world, runs_after=[run_rec(status="lost", error=RESTART_STOPPED_ERROR)], announced=["legbot-session-nj"])
+    record = world.record()
+    assert record["state"] == "done" and record["lost_as_announced"] == ["legbot-session-nj"]
+    assert "MARKED LOST AS ANNOUNCED, re-send: legbot-session-nj" in record["message"] and "none lost" not in record["message"]
+    assert world.alerts == []
+
+
+@pytest.mark.asyncio
+async def test_an_unannounced_lost_run_is_still_a_problem_and_an_alert(world):
+    await after_restart(world, runs_after=[run_rec(status="lost", error=RESTART_STOPPED_ERROR)], announced=["some-other-run"])
+    assert world.record()["state"] == "problem" and len(world.alerts) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_announced_run_that_is_lost_for_another_reason_is_still_a_problem(world):
+    await after_restart(world, runs_after=[run_rec(status="lost", error="cancelled by hand: something else")], announced=["legbot-session-nj"])
+    assert world.record()["state"] == "problem" and len(world.alerts) == 1 and world.record()["lost_as_announced"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_record_from_before_the_yes_change_still_verifies(world):
+    world.redis.d[sr.LOCK_KEY] = "abcd1234"
+    world.redis.d[sr.RECORD_KEY] = json.dumps({"restart_id": "abcd1234", "state": "exiting", "runs_before": [{"run_id": "legbot-session-nj"}], "message": "x"})
+    await run_pause.pause(sr.RESTART_BY, "planned restart")
+    world.statuses = [lambda: snapshot([run_rec(count=1)])]
+    await sr.finish_after_start()
+    await world.settle()
+    assert world.record()["state"] == "done" and world.record()["lost_as_announced"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_announced_run_that_failed_or_vanished_is_still_a_problem(world):
+    await after_restart(world, runs_after=[run_rec(status="failed", error="boom")], announced=["legbot-session-nj"])
+    assert world.record()["state"] == "problem" and len(world.alerts) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_announced_run_that_survived_is_just_running(world):
+    await after_restart(world, runs_after=[run_rec(count=2)], announced=["legbot-session-nj"])
+    record = world.record()
+    assert record["state"] == "done" and record["lost_as_announced"] == [] and "none lost" in record["message"]
+
+
+@pytest.mark.parametrize("cap", [None, 0, 1, 2, 3])
+@pytest.mark.parametrize("count", [None, 0, 1, 2, 3])
+def test_would_be_lost_is_exactly_what_the_scripts_yes_accepts(cap, count):
+    status = snapshot([run_rec(count=count)], session_resume_max=cap)
+    accepted_only_by_yes = set(SCRIPT.check_restartable(status, False)) - set(SCRIPT.check_restartable(status, True))
+    assert bool(sr.would_be_lost(status)) == bool(accepted_only_by_yes)
 
 
 # ---- no sudo, no launchctl, one process exit ---------------------------------------------------------------------------------
@@ -505,11 +667,15 @@ def test_route_dry_run_started_busy_and_refused(world, client):
     assert client.get("/restart").json()["state"] in sr.ACTIVE
 
 
-def test_a_yes_in_the_body_changes_nothing_fail_closed(world, client):
+def test_route_yes_is_off_by_default_and_accepted_when_sent(world, client):
     world.statuses = [snapshot([run_rec(count=1)])]
-    answer = client.post("/restart", json={"yes": True, "override": True, "dry_run": False})
-    assert answer.json()["result"] == "refused" and "marks it lost" in answer.json()["why"][0]
-    assert not run_pause.is_paused()
+    refused = client.post("/restart", json={"dry_run": True}).json()
+    assert refused["result"] == "refused" and "marks it lost" in refused["why"][0]
+    ok = client.post("/restart", json={"dry_run": True, "yes": True}).json()
+    assert ok["result"] == "ok" and ok["will_be_lost"][0]["run_id"] == "legbot-session-nj" and "MARKED LOST" in ok["warning"]
+    started = client.post("/restart", json={"yes": True})
+    assert started.status_code == 202 and started.json()["will_be_lost"][0]["resume_count"] == 1
+    assert "legbot-session-nj" in started.json()["warning"]
 
 
 def test_the_record_is_empty_when_there_was_no_restart(world, client):
@@ -549,11 +715,21 @@ def run_cli(monkeypatch, argv, api):
     return cli.main(argv)
 
 
-@pytest.mark.parametrize("argv", [["restart", "--yes"], ["restart", "--dry-run", "--yes"], ["restart", "now"], ["restart", "--dry-run", "--dry-run"]])
-def test_the_command_never_accepts_yes_or_other_words_and_calls_nothing(monkeypatch, capsys, argv):
+@pytest.mark.parametrize("argv", [["restart", "now"], ["restart", "--yes", "--yes"], ["restart", "--dry-run", "--dry-run"], ["restart", "--force"]])
+def test_the_command_refuses_other_words_and_repeats_and_calls_nothing(monkeypatch, capsys, argv):
     api = FakeApi((200, {}), [{}])
     assert run_cli(monkeypatch, argv, api) == 2 and api.calls == []
-    assert "never accepts --yes" in capsys.readouterr().err
+    assert "usage: ddp-sync restart [--dry-run] [--yes]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv,payload", [(["restart"], {"dry_run": False, "yes": False}), (["restart", "--yes"], {"dry_run": False, "yes": True}),
+                                          (["restart", "--dry-run"], {"dry_run": True, "yes": False}),
+                                          (["restart", "--dry-run", "--yes"], {"dry_run": True, "yes": True}),
+                                          (["restart", "--yes", "--dry-run"], {"dry_run": True, "yes": True})])
+def test_the_command_sends_yes_only_when_typed(monkeypatch, argv, payload):
+    api = FakeApi((200, {"result": "ok"}), [{}])
+    run_cli(monkeypatch, argv, api)
+    assert api.calls[0] == ("POST", "restart", payload)
 
 
 def test_the_command_runs_no_sudo_and_no_subprocess(monkeypatch):
@@ -565,15 +741,32 @@ def test_the_command_runs_no_sudo_and_no_subprocess(monkeypatch):
     monkeypatch.setattr(subprocess, "run", boom)
     api = FakeApi((200, {"result": "ok", "why": []}), [{}])
     assert run_cli(monkeypatch, ["restart", "--dry-run"], api) == 0
-    assert api.calls == [("POST", "restart", {"dry_run": True})]
+    assert api.calls == [("POST", "restart", {"dry_run": True, "yes": False})]
 
 
-def test_a_refusal_exits_1_and_names_the_only_override(monkeypatch, capsys):
+def test_a_refusal_exits_1_and_says_what_yes_would_cover(monkeypatch, capsys):
     api = FakeApi((200, {"result": "refused", "why": ["run x one more restart marks it lost"]}), [{}])
     assert run_cli(monkeypatch, ["restart"], api) == 1
     err = capsys.readouterr().err
-    assert "marks it lost" in err and "Nothing was changed" in err and "sudo /usr/local/libexec/ddp-sync-safe-restart --yes" in err
-    assert api.calls == [("POST", "restart", {"dry_run": False})]
+    assert "marks it lost" in err and "Nothing was changed" in err and "Add --yes" in err and "resuming turned off" in err and "already at its limit is refused even with --yes" in err
+    api = FakeApi((200, {"result": "refused", "why": ["run x has already been resumed 2 time(s) of 2"]}), [{}])
+    assert run_cli(monkeypatch, ["restart", "--yes"], api) == 1
+    assert "Add --yes" not in capsys.readouterr().err  # already given: no hint to give it again
+
+
+def test_the_announcement_is_printed_loudly_before_and_the_runs_are_named_after(monkeypatch, capsys):
+    warning = "MARKED LOST by this restart (re-send them afterwards): legbot-session-nj (NJ 222, resumed 1 of 2)"
+    api = FakeApi((202, {"result": "started", "restart_id": "r1", "warning": warning, "will_be_lost": [{"run_id": "legbot-session-nj"}]}),
+                  [{"restart_id": "r1", "state": "done", "message": "m", "lost_as_announced": ["legbot-session-nj"]}])
+    assert run_cli(monkeypatch, ["restart", "--yes"], api) == 0
+    err = capsys.readouterr().err
+    assert "!!! MARKED LOST by this restart" in err and "legbot-session-nj" in err and "RE-SEND NOW: legbot-session-nj" in err
+
+
+def test_a_dry_run_with_yes_prints_what_it_would_mark_lost(monkeypatch, capsys):
+    api = FakeApi((200, {"result": "ok", "warning": "MARKED LOST by this restart (re-send them afterwards): legbot-session-nj (NJ 222, resumed 1 of 2)"}), [{}])
+    assert run_cli(monkeypatch, ["restart", "--dry-run", "--yes"], api) == 0
+    assert "legbot-session-nj" in capsys.readouterr().err
 
 
 def test_the_command_follows_the_restart_across_the_stop_and_exits_0_when_done(monkeypatch, capsys):

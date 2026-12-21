@@ -8,10 +8,15 @@ The next process takes the pause off and checks that no run turned `lost` (`fini
 
 NOTHING of the checks is copied: `check_restartable`, `git_preflight`, the timeouts and the good/bad run states are LOADED from
 the script file in this checkout (`_script()`), so the two paths cannot drift. The sudo script, its sudoers rule and its tests are
-untouched and stay the fallback and the only way to use `--yes` (an override is Ramon's: real user + terminal).
+untouched and stay the fallback (and Ramon's own `--yes` with his real-user + terminal check).
 
-FAIL CLOSED: this path never passes `yes`. A restart that would mark a run `lost` (a run one resume short of its limit, resuming
-turned off with a run in flight) is refused here, and so is everything the script refuses even with `--yes`.
+`yes` (Ramon, 2026-12-21: "Yes: sessions may use --yes"), OFF by default, means EXACTLY what it means in the script's
+`check_restartable` (scripts/ddp-sync-safe-restart:138-142 and 151-153): it accepts a restart that marks a run `lost` when that run is
+ONE resume short of its limit (`count == limit - 1`), and when resuming is turned off (limit 0) with runs in flight (every running run is
+lost). It does NOT accept a run already AT its limit (:148-150, "refused even with --yes"), a run whose count or the limit is not
+reported (:146-147), or anything else the script refuses. `would_be_lost` names those runs; the answer and the record announce them
+("MARKED LOST by this restart: re-send"), and after the restart `_verify` treats exactly those as expected (reported, not alarmed);
+a run that turned lost and was NOT announced is still a problem and an alert.
 
 State is ONE Redis record (`RECORD_KEY`, TTL 1 h) and ONE lock (`LOCK_KEY`, TTL 25 min, SET NX): two restarts cannot overlap, and a
 second request is `busy`. The record survives the exit, so the next process knows the restart was requested (it resumes ONLY then,
@@ -127,14 +132,33 @@ async def _unlock() -> None:
 
 # ---- the checks (the script's own) ---------------------------------------------------------------------------------------
 
-async def refusals(status: dict[str, Any]) -> list[str]:
-    """Why a restart now is not safe (empty = safe). Same rules as the script, `yes` always False."""
+def would_be_lost(status: dict[str, Any]) -> list[dict[str, Any]]:
+    """The runs a restart now would mark `lost` that the script's `yes` accepts (see the module docstring): resuming off (limit 0) = every
+    running run; otherwise a run with `count == limit - 1`. A parity test pins this to `check_restartable(status, True)` against
+    `check_restartable(status, False)`, so it cannot drift from the script."""
+    cap = status.get("session_resume_max")
+    out = []
+    for run in _script().session_runs(status):
+        count = run.get("resume_count")
+        if (isinstance(cap, int) and cap <= 0) or (isinstance(cap, int) and isinstance(count, int) and count == cap - 1):
+            out.append({"run_id": run.get("run_id"), "jurisdiction_iso2": run.get("jurisdiction_iso2"), "session_code": run.get("session_code"),
+                        "resume_count": count, "limit": cap})
+    return out
+
+
+def announcement(lost: list[dict[str, Any]]) -> str:
+    return ("MARKED LOST by this restart (re-send them afterwards): "
+            + "; ".join(f"{r['run_id']} ({r['jurisdiction_iso2']} {r['session_code']}, resumed {r['resume_count']} of {r['limit']})" for r in lost))
+
+
+async def refusals(status: dict[str, Any], yes: bool = False) -> list[str]:
+    """Why a restart now is not safe (empty = safe). Same rules as the script, with the script's own meaning of `yes`."""
     sr = _script()
     why: list[str] = []
     state = (status.get("pause") or {}).get("state")
     if state in ("pausing", "paused"):
         why.append(f"LegBot is already {state}: someone else's pause (an api-v3 or broker rebuild?); a restart resumes only a pause it made")
-    why += sr.check_restartable(status, False)
+    why += sr.check_restartable(status, yes)
     if not why:
         try:
             await asyncio.to_thread(sr.git_preflight, _GitIO())
@@ -163,18 +187,23 @@ async def _wait_for(ready, timeout_s: float) -> dict[str, Any] | None:
 
 # ---- the request -------------------------------------------------------------------------------------------------------
 
-async def dry_run() -> dict[str, Any]:
-    """The checks only: no lock, no pause, no pull, no exit."""
+async def dry_run(yes: bool = False) -> dict[str, Any]:
+    """The checks only: no lock, no pause, no pull, no exit. With `yes` it also says which runs the restart WOULD mark lost."""
     client = run_pause._client()
     if client is None:
         return {"result": "refused", "dry_run": True, "why": ["Redis is not reachable, so a restart could not be followed or resumed"]}
-    why = await refusals(await _status())
+    status = await _status()
+    why = await refusals(status, yes)
     if await client.get(LOCK_KEY):
         why.insert(0, "another restart is running")
-    return {"result": "refused" if why else "ok", "dry_run": True, "why": why}
+    answer = {"result": "refused" if why else "ok", "dry_run": True, "why": why}
+    lost = would_be_lost(status) if yes and not why else []
+    if lost:
+        answer.update(will_be_lost=lost, warning="A real restart with --yes would mark these runs lost. " + announcement(lost))
+    return answer
 
 
-async def request_restart(by: str = "operator") -> dict[str, Any]:
+async def request_restart(by: str = "operator", yes: bool = False) -> dict[str, Any]:
     client = run_pause._client()
     if client is None:
         return {"result": "refused", "why": ["Redis is not reachable, so a restart could not be followed or resumed"]}
@@ -183,7 +212,7 @@ async def request_restart(by: str = "operator") -> dict[str, Any]:
         return {"result": "busy", "why": ["another restart is running"], "record": await read_record()}
     try:
         status = await _status()
-        why = await refusals(status)
+        why = await refusals(status, yes)
     except BaseException:
         await _unlock()
         raise
@@ -191,12 +220,16 @@ async def request_restart(by: str = "operator") -> dict[str, Any]:
         await _unlock()
         return {"result": "refused", "why": why}
     before = [{"run_id": r["run_id"]} for r in _script().session_runs(status)]
-    record = await _write({"restart_id": restart_id, "by": by, "started_at": _now(), "runs_before": before},
-                          state="pausing", message="checks passed; pausing LegBot")
+    lost = would_be_lost(status)  # non-empty only with `yes` (without it the checks above refused)
+    record = await _write({"restart_id": restart_id, "by": by, "started_at": _now(), "runs_before": before, "yes": yes, "will_be_lost": lost},
+                          state="pausing", message="checks passed; pausing LegBot" + (f". {announcement(lost)}" if lost else ""))
     task = asyncio.create_task(_run(record))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
-    return {"result": "started", "restart_id": restart_id, "record": record}
+    answer = {"result": "started", "restart_id": restart_id, "record": record}
+    if lost:
+        answer.update(will_be_lost=lost, warning=announcement(lost))
+    return answer
 
 
 _tasks: set[asyncio.Task] = set()
@@ -223,11 +256,15 @@ async def _run(record: dict[str, Any]) -> None:
         paused = await _wait_for(lambda s: (s.get("pause") or {}).get("state") == "paused", sr.PAUSE_TIMEOUT_S)
         if paused is None:
             return await _stop(record, f"ddp-sync was not fully paused after {sr.PAUSE_TIMEOUT_S}s")
-        why = sr.check_restartable(paused, False)
+        yes = bool(record.get("yes"))
+        why = sr.check_restartable(paused, yes)
         if why:
             return await _stop(record, "; ".join(why))
         seen = {r["run_id"] for r in record.get("runs_before") or []}  # a run that appeared while pausing is verified too
+        lost_now = would_be_lost(paused)  # counts can move while pausing: announce what the check above just accepted
+        known = {r["run_id"] for r in record.get("will_be_lost") or []}
         await _write(record, state="pulling", message="git pull --ff-only origin main",
+                     will_be_lost=(record.get("will_be_lost") or []) + [r for r in lost_now if r["run_id"] not in known],
                      runs_before=(record.get("runs_before") or []) + [{"run_id": r["run_id"]} for r in sr.session_runs(paused)
                                                                       if r["run_id"] not in seen])
         _, head_before = await _git("rev-parse", "HEAD")
@@ -239,9 +276,12 @@ async def _run(record: dict[str, Any]) -> None:
         if rc != 0 or rc2 != 0 or head_now != remote:
             return await _stop(record, "the checkout is not at origin/main after the pull (local commits ahead of it?)")
         _, pulled = await _git("log", "--oneline", f"{head_before}..{head_now}")
-        why = sr.check_restartable(await _status(), False)  # the pull took time: the last look is right before the stop
+        last = await _status()
+        why = sr.check_restartable(last, yes)  # the pull took time: the last look is right before the stop
         if why:
             return await _stop(record, "; ".join(why))
+        known = {r["run_id"] for r in record.get("will_be_lost") or []}
+        record["will_be_lost"] = (record.get("will_be_lost") or []) + [r for r in would_be_lost(last) if r["run_id"] not in known]
         await _write(record, state="exiting", head_before=head_before, head_after=head_now,
                      message="commits pulled: " + (pulled.replace("\n", "; ") if pulled else "none (already up to date)")
                      + "; ddp-sync is stopping and launchd starts it again")
@@ -278,7 +318,10 @@ async def finish_after_start() -> asyncio.Task | None:
 
 
 async def _verify(record: dict[str, Any]) -> None:
-    """Every run that was running before must be running, queued or finished, never lost, failed or cancelled."""
+    """Every run that was running before must be running, queued or finished, never lost, failed or cancelled. A run that turned `lost`
+    and was announced before the restart (`will_be_lost`, `yes`) is reported ("marked lost as announced: re-send"), not alarmed."""
+    from ddp_sync.pipelines.scraper_triggered_legbot import RESTART_STOPPED_ERROR
+
     sr = _script()
     ids = [r["run_id"] for r in record.get("runs_before") or []]
     try:
@@ -289,24 +332,32 @@ async def _verify(record: dict[str, Any]) -> None:
 
         final = await _wait_for(settled, sr.SETTLE_TIMEOUT_S) or await _status()  # not settled in time: judge what is there now
         after = {r.get("run_id"): r for r in final.get("background_session_runs") or []}
-        problems = []
+        problems, as_announced = [], []
+        announced = {r["run_id"] for r in record.get("will_be_lost") or []}
         if (final.get("pause") or {}).get("state") != "running":
             problems.append("LegBot is still paused: run `ddp-sync resume`")
         for run_id in ids:
             r = after.get(run_id) or {}
-            if r.get("status") not in sr.GOOD_AFTER:
+            if r.get("status") == "lost" and run_id in announced and r.get("error") == RESTART_STOPPED_ERROR:
+                # announced before the restart (`yes`) AND marked lost by a restart's start-up (that error is written only there): expected,
+                # to be re-sent. A lost run with any other reason is a real failure even when its id was announced.
+                as_announced.append(run_id)
+            elif r.get("status") not in sr.GOOD_AFTER:
                 problems.append(f"{run_id} is {r.get('status')}: {r.get('error') or r.get('resume_refused') or 'no reason given'}")
+        gone = f"MARKED LOST AS ANNOUNCED, re-send: {', '.join(as_announced)}" if as_announced else ""
         if problems:
-            text = "PROBLEM after the restart: " + "; ".join(problems)
-            await _write(record, state="problem", message=text)
+            text = "PROBLEM after the restart: " + "; ".join(problems) + (f". Also {gone}" if gone else "")
+            await _write(record, state="problem", lost_as_announced=as_announced, message=text)
             from ddp_sync.slack_alerts import post_alert
 
             await asyncio.to_thread(post_alert, f":warning: ddp-sync restart {record.get('restart_id')}: {text}",
                                     source="safe-restart", dedupe_key=f"safe_restart_problem:{record.get('restart_id')}")
             return
         head = record.get("head_after")
-        await _write(record, state="done", message=(record.get("message") or "") + f"; {len(ids)} LegBot run(s) running again, none lost"
-                     + (f"; now at {head[:8]}" if head else ""))
+        running = len(ids) - len(as_announced)
+        await _write(record, state="done", lost_as_announced=as_announced,
+                     message=(record.get("message") or "") + f"; {running} LegBot run(s) running again"
+                     + (f"; {gone}" if gone else ", none lost") + (f"; now at {head[:8]}" if head else ""))
     except Exception as exc:  # noqa: BLE001
         await _write(record, state="problem", message=f"the check after the restart failed: {type(exc).__name__}: {exc}")
     finally:

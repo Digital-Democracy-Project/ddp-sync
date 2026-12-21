@@ -15,9 +15,10 @@
     ddp-sync no-resume        SYNC-211/274: before a restart meant to STOP what is running: the LegBot session runs AND the in-flight
                                      scrape, load and archive jobs are not resumed (their Fargate tasks are stopped)
     ddp-sync no-resume --clear   withdraw it
-    ddp-sync restart --dry-run   SYNC-286: the safe restart's checks only, no sudo (POST /ddp-sync/v1/restart {"dry_run": true})
-    ddp-sync restart             SYNC-286: pause, wait, pull main, the service stops and launchd starts it, resume, check; no sudo, never `--yes`
-                                 (a restart that would mark a run lost is refused; Ramon's override stays `sudo .../ddp-sync-safe-restart --yes`)
+    ddp-sync restart --dry-run [--yes]   SYNC-286: the safe restart's checks only, no sudo (POST /ddp-sync/v1/restart {"dry_run": true})
+    ddp-sync restart [--yes]     SYNC-286: pause, wait, pull main, the service stops and launchd starts it, resume, check; no sudo.
+                                 A restart that would mark a run lost is refused unless --yes (a run one resume short of its limit, or
+                                 resuming off); the runs marked lost are named, re-send them. A run AT its limit is refused even with --yes.
 
 It asks the running service (DDP_SYNC_URL, default http://localhost:8001) with the service's own API key, read through
 ddp-sync's settings (Secrets Manager, else .env) and never printed. Read only.
@@ -37,10 +38,6 @@ import urllib.request
 DEFAULT_URL = "http://localhost:8001"
 TIMEOUT_S = 20
 
-# SYNC-277: the root-owned safe-restart script and the sudo that runs it are Ramon's override path (`--yes`); the CLI does not run it
-# (SYNC-286). The name is kept for the message that tells Ramon the command.
-SUDO = "/usr/bin/sudo"
-SAFE_RESTART_SCRIPT = "/usr/local/libexec/ddp-sync-safe-restart"
 RESTART_WAIT_S = 1200  # pause wait (600) + stop and start (180) + settle (120), with room
 RESTART_POLL_S = 5
 
@@ -206,17 +203,18 @@ def _call(method: str, path: str, payload: dict | None, base: str, api_key: str)
 
 def restart(extra: list[str], url: str | None = None, api_key: str | None = None) -> int:
     """SYNC-286: the safe restart, with no sudo. POST /restart (the service runs the safe-restart checks itself), then follow GET /restart
-    across the stop and start until it says done. `--dry-run` is the checks only. No other argument is accepted: `--yes` in particular
-    is refused here and is Ramon's alone, through the sudo script (SYNC-277). Exit 0 only when done with no run lost."""
-    if extra not in ([], ["--dry-run"]):
-        print("ddp-sync restart: the only option is --dry-run. This path never accepts --yes: a restart that would mark a run lost is "
-              f"Ramon's to run, with `sudo {SAFE_RESTART_SCRIPT} --yes`. Nothing was run.", file=sys.stderr)
+    across the stop and start until it says done. `--dry-run` is the checks only. The only options are `--dry-run` and `--yes`, each once.
+    `--yes` means what the sudo script's `--yes` means (Ramon, 2026-12-21: "Yes: sessions may use --yes"): a run one resume short of its
+    limit (or resuming turned off) is marked lost, and the answer names it LOUDLY so the caller re-sends it; a run AT its limit is still
+    refused. Exit 0 only when done, with no run lost that was not announced."""
+    if len(set(extra)) != len(extra) or not set(extra) <= {"--dry-run", "--yes"}:
+        print("usage: ddp-sync restart [--dry-run] [--yes]. Nothing was run.", file=sys.stderr)
         return 2
-    dry = extra == ["--dry-run"]
+    dry, yes = "--dry-run" in extra, "--yes" in extra
     base = (url or os.environ.get("DDP_SYNC_URL") or DEFAULT_URL).rstrip("/")
     key = api_key if api_key is not None else _api_key()
     try:
-        code, answer = _call("POST", "restart", {"dry_run": dry}, base, key)
+        code, answer = _call("POST", "restart", {"dry_run": dry, "yes": yes}, base, key)
     except (urllib.error.URLError, TimeoutError) as exc:
         print(f"ddp-sync is not answering at {base} ({getattr(exc, 'reason', exc)}). Is the service running?", file=sys.stderr)
         return 1
@@ -225,9 +223,12 @@ def restart(extra: list[str], url: str | None = None, api_key: str | None = None
         return 1
     result = answer.get("result")
     if result in ("refused", "busy") or code not in (200, 202):
-        print(f"REFUSED: {'; '.join(answer.get('why') or [f'ddp-sync answered {code}'])}\nNothing was changed. "
-              f"This command never uses --yes (Ramon's override: `sudo {SAFE_RESTART_SCRIPT} --yes`).", file=sys.stderr)
+        hint = ("" if yes else " Add --yes to accept a run one resume short of its limit (or resuming turned off) being marked lost: it is "
+                               "announced and you re-send it. A run already at its limit is refused even with --yes.")
+        print(f"REFUSED: {'; '.join(answer.get('why') or [f'ddp-sync answered {code}'])}\nNothing was changed.{hint}", file=sys.stderr)
         return 1
+    if answer.get("warning"):
+        print("!!! " + answer["warning"], file=sys.stderr)
     if dry:
         print("dry run: all checks pass. A real run would pause LegBot, wait until paused, check again, pull main (fast-forward only), "
               "stop ddp-sync so launchd starts it again, resume, and check that no run was lost. Nothing was changed.")
@@ -253,7 +254,11 @@ def restart(extra: list[str], url: str | None = None, api_key: str | None = None
                 print(f"  {state}: {record.get('message') or ''}")
                 last = state
             if state == "done":
-                print("done: ddp-sync restarted and resumed; no run was lost.")
+                gone = record.get("lost_as_announced") or []
+                if gone:
+                    print(f"done: ddp-sync restarted and resumed. !!! MARKED LOST AS ANNOUNCED, RE-SEND NOW: {', '.join(gone)}", file=sys.stderr)
+                else:
+                    print("done: ddp-sync restarted and resumed; no run was lost.")
                 return 0
             if state in ("stopped", "problem"):
                 print(f"{state.upper()}: {record.get('message')}", file=sys.stderr)
