@@ -756,7 +756,7 @@ openstates_scrape:
     # After 2027-01-01 these can move off Sunday in a follow-up. Written out so each approval is explicit (dc was at `scraping` when SYNC-223 asked for an entry; all 52 states are `live` on the ddp-open-states manifest as of 2026-12-20).
     # nj: DECIDED (Ramon, /ask-me 2026-12-15: "A weekday, like Monday 12:00 UTC"), so it is NOT kept on Sunday. Its LegBot walk is a legitimate active-session run
     # (11,736 bills, ~$10, ~95-110 h; session 222 ends 2027-12-31; Ramon: "New Jersey is not a problem ... we'll be processing bills in legbot for an active
-    # session"), so no pause cover is needed. Monday 12:00 is MA's slot (15.4 h measured, ends ~03:30 Tuesday): nj takes the next free Monday start, 13:00.
+    # session"), so it needs no special handling. Monday 12:00 is MA's slot (15.4 h measured, ends ~03:30 Tuesday): nj takes the next free Monday start, 13:00.
     nj: {floor: weekly, day: monday, start_utc: "13:00"}
     ny: {floor: weekly, day: sunday, start_utc: "02:00"}
     oh: {floor: weekly, day: sunday, start_utc: "02:00"}
