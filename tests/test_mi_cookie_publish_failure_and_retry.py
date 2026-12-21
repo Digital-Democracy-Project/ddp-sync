@@ -354,3 +354,23 @@ async def test_a_second_state_failure_alerts_once_and_names_that_state():
     assert "`zz`" in zz_text and "`mi`" not in zz_text and "`mi`" in mi_text
     today = datetime.now(UTC).date().isoformat()
     assert alert.call_args_list[0].kwargs["dedupe_key"] == f"mi_cookie_publish_failed:zz:{today}"
+
+
+@pytest.mark.asyncio
+async def test_a_state_whose_publish_raises_does_not_stop_the_next_state(published_set):
+    """monthly_catch_up never raises (it logs and returns False), so one state's failure cannot end the daily run for the rest."""
+    published = []
+
+    async def fake_publish(state, config=None, prefix=None):
+        published.append(state)
+        if state == "mi":
+            raise RuntimeError("boom")
+        return {"success": True}
+
+    async def fake_last(now, state=None):
+        return OLD
+
+    with patch("ddp_sync.pipelines.monthly_catch_up.datetime", _FakeDT), patch("ddp_sync.scheduler._cookie_last_run", fake_last), \
+            patch("ddp_sync.pipelines.mi_cookie_publish.run_cookie_publish_job", fake_publish):
+        await _daily_retry_func()()
+    assert published == ["mi", "zz"]
