@@ -1840,7 +1840,7 @@ _STATES_THAT_NEED_A_TIMING_ENTRY = ("scraping",)
 
 def scheduled_skip_reason(config: dict | None, jurisdiction: str) -> str | None:
     """A person's on-purpose hold on one state's SCHEDULED run (`openstates_scrape.timing.<state>.scheduled_skip`: a non-empty
-    reason string, or true), else None. The key sits in the one per-state map that may exist (`timing`), the code names no
+    reason string, or true; false, 0, empty or absent = no hold; any other value still holds, and says so), else None. The key sits in the one per-state map that may exist (`timing`), the code names no
     state, and it never touches the manifest: the state stays enrolled everywhere (broker hourly check, polls, the "new data"
     signal, the website's coverage list), only the scheduler registers no `openstates_scrape_<state>` job for it. A manual
     trigger never reads it. Remove the key to release: the SYNC-232 reload re-registers the job within a minute."""
@@ -1848,7 +1848,9 @@ def scheduled_skip_reason(config: dict | None, jurisdiction: str) -> str | None:
     flag = entry.get("scheduled_skip") if isinstance(entry, dict) else None
     if not flag:
         return None
-    why = flag if isinstance(flag, str) else "no reason given"
+    # fail closed: any other truthy value still holds the state (a safety hold must not lapse on a typo), but says so plainly
+    why = (flag.strip() or "no reason given") if isinstance(flag, str) else (
+        "no reason given" if flag is True else f"unsupported value {flag!r}, treated as a hold")
     return f"{jurisdiction}: scheduled run skipped on purpose (openstates_scrape.timing.{jurisdiction}.scheduled_skip): {why}"
 
 

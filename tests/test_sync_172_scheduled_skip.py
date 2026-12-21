@@ -100,6 +100,16 @@ def test_true_with_no_reason_also_skips_and_says_no_reason_given(env):
     assert _ids(sched) == {"openstates_scrape_aa", "openstates_scrape_bb"} and "no reason given" in sched._scheduled_skipped["mm"]
 
 
+@pytest.mark.parametrize("value, said", [("   ", "no reason given"), (1, "unsupported value 1"), (["x"], "unsupported value ['x']"),
+                                         ("false", "false")])
+def test_an_unusual_value_fails_closed_and_the_reason_says_what_it_was(env, value, said):
+    """A safety hold must not lapse on a typo: any truthy value holds the state (a string is always a reason, even "false";
+    to release, delete the key or write false), and the reason line shows what was read."""
+    _write(env, {"aa": dict(ENTRY), "mm": {**ENTRY, "scheduled_skip": value}})
+    sched = _sched(env)
+    assert "openstates_scrape_mm" not in _ids(sched) and said in sched._scheduled_skipped["mm"]
+
+
 def test_registration_logs_one_loud_warning_per_skipped_state(env):
     with structlog.testing.capture_logs() as logs:
         _sched(env)
@@ -132,6 +142,7 @@ async def test_a_job_a_state_already_had_is_removed_when_the_key_is_added_and_co
     _write(env, {"aa": dict(ENTRY), "bb": dict(ENTRY), "mm": {**ENTRY, "scheduled_skip": SKIP}})
     changed = await sched._reload_sync_schedule()  # SYNC-232: the running service re-reads the file, no restart
     assert "openstates_scrape_mm" not in _ids(sched) and "openstates_scrape_mm" in changed
+    assert sched._scheduled_skipped.keys() == {"mm"}  # what /schedule reports follows the file
     _write(env, {"aa": dict(ENTRY), "bb": dict(ENTRY), "mm": dict(ENTRY)})  # the way back: delete the key
     changed = await sched._reload_sync_schedule()
     assert "openstates_scrape_mm" in _ids(sched) and "openstates_scrape_mm" in changed
