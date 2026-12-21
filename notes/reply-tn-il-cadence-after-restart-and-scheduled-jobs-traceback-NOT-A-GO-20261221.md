@@ -2,7 +2,7 @@
 **Author: DDP Agents. Read from ddp-sync main `1e1dc777` (the code prod now runs) and the SYNC-266 ticket; nothing run against production, nothing read from production.**
 
 ## The answers
-1. **tn and il were meant to stay nightly: yes.** Nightly is the intended tempo while the dynamic cadence says so; the yaml entry is only the weekly FLOOR. Ramon's 2026-12-14 decision (SYNC-266, "Yes, nightly is right") was for South Carolina, and Tennessee was raised with it; no one has asked for tn or il to go back to weekly. What prod saw at 05:09 is the floor, which is expected for the first minutes after a restart.
+1. **tn and il were meant to stay nightly: yes.** Nightly is the intended tempo while the dynamic cadence says so; the yaml entry is only the weekly FLOOR. Ramon's 2026-12-14 decision (SYNC-266, "Yes, nightly is right") names South Carolina only; there are no words of his on record for tn or il in either direction (the held draft #402 would make tn nightly a yaml floor and still needs his words), and nobody has asked for tn or il to go back to weekly. What prod saw at 05:09 is the floor, which is expected for the first minutes after a restart.
 2. **They come back by themselves, a few minutes after boot, and the restart was about 05:08 UTC, so that has already happened (about 05:13-05:14 UTC)** unless the review failed. What to read is in (b).
 3. **Nothing is lost** (c). `il` also changes its hour when it comes back: see (c).
 4. **The `scheduled_state_jobs.py` "traceback" is not a bug in our code and needs no PR** (section 2).
