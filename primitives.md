@@ -794,7 +794,7 @@ PLAN-push-button-onboarding.md, "2026-11-10: One pipeline per state". There is n
   built-in weekly Sunday 02:00 UTC. Fields `floor` (nightly/weekly, a floor dynamic_cadence may raise), `day`, `start_utc`,
   `sessions` (run in turn; empty = one run with no session argument). Timing for a state that is not scraped is drift
   (`config_disagreements` feature `scrape_timing`). **SYNC-172:** every weekly state has its own `day` (one or two
-  states a day, 12:00 UTC, MA alone on Monday); the SYNC-172 follow-up (2026-12-15) gave the former Sunday-default states one start per hour from 13:00 UTC on Tue-Sat and kept only ny, oh, dc and nj on Sunday 02:00 (LegBot session ending 2026-12-31 or later; the test pins that list); the default only catches a newly scraped state.
+  states a day, 12:00 UTC, MA alone on Monday); the SYNC-172 follow-up (2026-12-15) gave the former Sunday-default states one start per hour from 13:00 UTC on Tue-Sat and kept only ny, oh and dc on Sunday 02:00 (LegBot session ending 2026-12-31; the test pins that list) and put nj on Monday 13:00; the default only catches a newly scraped state.
   A `day` that is not a weekday name would silently fall back to Sunday in the scheduler, so
   `tests/test_sync_172_staggered_weekly_scrapes.py` checks every `day` in the real file.
 - **`run_state_pipeline(state, config, archive_config, *, skip_people_check, people_checked, sessions, full)`** — the one path for the
