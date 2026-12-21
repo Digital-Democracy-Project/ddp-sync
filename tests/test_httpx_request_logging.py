@@ -66,7 +66,7 @@ def test_the_lifespan_uses_the_configured_logging():
     import inspect
 
     source = inspect.getsource(app_module.lifespan)
-    assert "_configure_logging(settings.log_level)" in source and "basicConfig" not in source
+    assert "_configure_logging(settings.log_level, settings.log_file, settings.log_backup_days)" in source and "basicConfig" not in source
 
 
 def test_an_unknown_level_name_still_falls_back_to_info(_reset_http_loggers):

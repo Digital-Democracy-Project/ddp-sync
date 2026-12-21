@@ -44,6 +44,11 @@ for var in CODEBOT_SLACK_USERNAME CODEBOT_SLACK_ICON_EMOJI; do
 done
 # --- end persona vars
 
+# SYNC-283: the service's own rotating log (midnight, LOG_BACKUP_DAYS old files, default 14), so the file is never one
+# endless launchd redirect. The pipelines' lines go here; ddp-sync.log keeps only uvicorn's own output and start-up lines.
+# A value in .env wins; LOG_FILE= (empty) turns it off. Takes effect at the next service start.
+export LOG_FILE="${LOG_FILE-$PROJECT_DIR/logs/ddp-sync-app.log}"
+
 # Scheduler must be enabled explicitly so accidental restarts on EC2
 # don't result in two schedulers fighting over the same Redis jobs.
 export SCHEDULER_ENABLED=true

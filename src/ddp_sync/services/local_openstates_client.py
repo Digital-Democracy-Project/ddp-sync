@@ -787,6 +787,7 @@ async def list_current_session_bill_candidates(
     *,
     session_code: str | None = None,
     limit: int | None,
+    listing_stats: dict | None = None,
 ) -> list[dict]:
     """List bill identities for a jurisdiction's session, read from the
     local api-v3 instance's paginated bill list -- the bill-enumeration half
@@ -824,6 +825,10 @@ async def list_current_session_bill_candidates(
             real pagination bug fixed below). None (SYNC-103) means no limit:
             page until api-v3 reports the last page. It is still a required
             argument, so a caller has to choose "no limit" on purpose.
+        listing_stats (SYNC-283): an optional dict the caller passes in; it is filled with what the listing saw
+            (`pages_fetched`, `duplicates_dropped`, `unique_candidates`, `api_reported_total_items`), so the run's
+            end line can say what was listed without a second read. Never changes the returned list. Filled for a call that
+            names its session (the session runner's); a call that resolves several current sessions itself leaves it empty.
 
     Returns:
         A list of dicts, each {"gov_id", "bill_openstates_id", "session_code",
@@ -1012,6 +1017,10 @@ async def list_current_session_bill_candidates(
             break
         page += 1
 
+    if listing_stats is not None:
+        listing_stats.update(
+            pages_fetched=page, duplicates_dropped=duplicates_dropped, unique_candidates=len(candidates),
+            api_reported_total_items=pagination.get("total_items"))
     if duplicates_dropped:
         # Surfaces the residual api-v3 sort-tie case (no secondary
         # tiebreaker key on its default sort) even after the per_page fix

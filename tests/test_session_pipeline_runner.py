@@ -306,7 +306,7 @@ async def test_lister_called_with_limit_plus_one():
     with _patch_lister([]) as mock_lister:
         await run_legbot_pipeline("fl", "2026F", ["bill_summary"], False, limit=5, include_concept_statements=False, retry_failed=False)
 
-    mock_lister.assert_awaited_once_with("fl", session_code="2026F", limit=6)
+    mock_lister.assert_awaited_once_with("fl", session_code="2026F", limit=6, listing_stats={})  # SYNC-283: the out-dict is passed
 
 
 # --- bill_candidates (SYNC-63): explicit caller-supplied list, as an -------
