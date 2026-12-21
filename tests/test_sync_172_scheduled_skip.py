@@ -225,14 +225,15 @@ def test_a_manual_trigger_of_a_skipped_state_still_runs_it(env):
     pipeline.assert_awaited_once()
 
 
-def test_the_real_file_skips_minnesota_with_its_reason_and_schedules_every_other_timed_state(tmp_path, monkeypatch):
+def test_the_real_file_skips_minnesota_and_massachusetts_with_their_reasons_and_schedules_every_other_timed_state(tmp_path, monkeypatch):
     skipped = {j for j, e in REAL["timing"].items() if isinstance(e, dict) and e.get("scheduled_skip")}
-    assert skipped == {"mn"}  # remove this entry to release Minnesota (see the YAML comment)
+    assert skipped == {"mn", "ma"}  # remove an entry to release that state (see the YAML comments)
+    assert "OPEN-1753" in REAL["timing"]["ma"]["scheduled_skip"] and "8743560e" in REAL["timing"]["ma"]["scheduled_skip"]
     assert "OPEN-1784" in REAL["timing"]["mn"]["scheduled_skip"] and "66c6a0b1" in REAL["timing"]["mn"]["scheduled_skip"]
     _manifest(tmp_path, monkeypatch, **{("us" if j == "usa" else j): "live" for j in REAL["timing"]})
     settings = MagicMock()
     settings.sync_interval_minutes = 30
     sched = UpdateScheduler(settings=settings, config_path=DEFAULT_CONFIG_PATH)
     sched._register_openstates_scrape_jobs(None)
-    assert _ids(sched) == {f"openstates_scrape_{j}" for j in REAL["timing"] if j != "mn"}
-    assert sched._scheduled_skipped.keys() == {"mn"}
+    assert _ids(sched) == {f"openstates_scrape_{j}" for j in REAL["timing"] if j not in {"mn", "ma"}}
+    assert sched._scheduled_skipped.keys() == {"mn", "ma"}
