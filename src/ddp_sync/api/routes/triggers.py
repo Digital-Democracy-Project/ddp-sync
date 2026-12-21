@@ -370,6 +370,14 @@ async def trigger_bill_artifact_generation(
             detail=f"limit must be >= 1, got {body.limit}.",
         )
 
+    # SYNC-283: the one line that says this host RECEIVED a hand-off (the EC2 archiver's relayed trigger, or a manual call), whatever
+    # happens to it next; the archiver's own `archiver_triggered_legbot_*` lines are written on the sending host.
+    logger.info(
+        "archiver_triggered_legbot_received jurisdiction=%s session_codes=%s automated=%s dry_run=%s background=%s "
+        "limit=%s explicit_candidates=%s full_sweep=%s",
+        body.jurisdiction_iso2, [body.session_code], x_ddp_automated_trigger, body.dry_run, body.background, body.limit,
+        len(body.bill_candidates) if body.bill_candidates is not None else None, body.full_sweep)
+
     broker_api_base, broker_api_token = _resolve_batch_broker_target(x_ddp_environment)
 
     from ddp_sync.pipelines.scraper_triggered_legbot import trigger_scraper_session_pipeline
@@ -417,9 +425,15 @@ async def trigger_bill_artifact_generation(
             run_session_pipeline_in_background, run_id, body.jurisdiction_iso2, body.session_code, record=record,
             **run_kwargs)
         response.status_code = 202
+        logger.info("archiver_triggered_legbot_received_result jurisdiction=%s session_codes=%s outcome=accepted run_id=%s",
+                    body.jurisdiction_iso2, [body.session_code], run_id)
         return {"status": "accepted", "run_id": run_id}
 
     result = await trigger_scraper_session_pipeline(body.jurisdiction_iso2, body.session_code, **run_kwargs)
+    # SYNC-283: accepted (a run started) or dropped (and why: trigger_disabled, legbot_replica_off, already_running, ...)
+    logger.info("archiver_triggered_legbot_received_result jurisdiction=%s session_codes=%s outcome=%s error=%s run_id=%s",
+                body.jurisdiction_iso2, [body.session_code], "accepted" if result.get("success") else "dropped",
+                result.get("error"), result.get("run_id") or result.get("current_run_id"))
 
     if result.get("success"):
         return result

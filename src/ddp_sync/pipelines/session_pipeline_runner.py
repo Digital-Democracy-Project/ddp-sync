@@ -824,6 +824,7 @@ async def _process_bill_inner(
             jurisdiction_iso2=jurisdiction_iso2.upper(),
             gov_id=gov_id,
         )
+        _log_bill_skipped(run_id, gov_id, "jurisdiction_not_on_allowlist")
         result["error"] = (
             f"jurisdiction_not_on_rds_replica_allowlist: {jurisdiction_iso2.upper()}"
         )
@@ -839,6 +840,7 @@ async def _process_bill_inner(
         if settings.replica_freshness_content_check_enabled:
             freshness = await check_bill_version_freshness(bill_openstates_id)
             if not freshness.is_fresh:
+                _log_bill_skipped(run_id, gov_id, "replica_not_fresh", detail=freshness.reason)
                 result["error"] = f"replica_not_fresh: {freshness.reason}"
                 result["duration_seconds"] = time.monotonic() - bill_started
                 return result
@@ -865,6 +867,7 @@ async def _process_bill_inner(
     if empty_reason is not None:
         logger.info("skipped_empty_bill", run_id=run_id, gov_id=gov_id, bill_openstates_id=bill_openstates_id,
                     reason=empty_reason)
+        _log_bill_skipped(run_id, gov_id, f"empty_bill:{empty_reason}")
         result["skipped_empty_bill"] = empty_reason
         result["duration_seconds"] = time.monotonic() - bill_started
         return result
@@ -880,6 +883,7 @@ async def _process_bill_inner(
     except BrokerClientError as exc:
         # A coverage-check failure for one bill shouldn't abort the batch --
         # isolated to this bill's own result entry.
+        _log_bill_skipped(run_id, gov_id, "coverage_check_failed")
         result["error"] = f"coverage_check_failed: {exc}"
         result["dependency_failure"] = "broker"
         result["duration_seconds"] = time.monotonic() - bill_started
@@ -963,6 +967,8 @@ async def _process_bill_inner(
     version = None
     if needs_dispatch or include_org_research:
         version = await get_current_version_identity(bill_openstates_id)
+        if version is None:
+            _log_bill_skipped(run_id, gov_id, "no_version_identity")  # the per-piece warning below stays, once per type
 
     # SYNC-21 (PLAN-local-openstates-migration.md §3.6): make sure a Bill row
     # exists in ddp-broker-py before dispatching any real LegBot analysis for
@@ -1013,6 +1019,7 @@ async def _process_bill_inner(
                     "session_pipeline_ensure_bill_failed",
                     run_id=run_id, gov_id=gov_id, error=str(exc),
                 )
+                _log_bill_skipped(run_id, gov_id, "ensure_failed")
                 result["error"] = f"ensure_failed: {exc}"
                 result["dependency_failure"] = "broker"
                 result["duration_seconds"] = round(time.monotonic() - bill_started, 3)
@@ -1630,6 +1637,7 @@ async def run_legbot_pipeline(
         run_id=run_id,
         jurisdiction_iso2=jurisdiction_iso2,
         session_code=session_code,
+        candidate_mode=("explicit_list" if bill_candidates is not None else candidate_mode),  # SYNC-283: the mode asked for
         artifact_types=list(artifact_types),
         include_org_research=include_org_research,
         include_concept_statements=include_concept_statements,
@@ -1806,6 +1814,13 @@ async def run_legbot_pipeline(
         bills_processed=len(results) - not_started - ensure_failed,
         bills_ensure_failed=ensure_failed,
         truncated=truncated,
+        # SYNC-283: what the listing saw, in the one line an operator reads to tell whether a bill could have been offered
+        candidate_mode=candidate_mode_used,
+        candidates_listed=bills_considered,
+        unique_candidates=candidate_stats.get("unique_candidates"),
+        duplicates_dropped=candidate_stats.get("duplicates_dropped"),
+        pages_fetched=candidate_stats.get("pages_fetched"),
+        api_reported_total_items=candidate_stats.get("api_reported_total_items"),
         duration_seconds=summary["duration_seconds"],
         peak_memory_mb=summary["peak_memory_mb"],
         bills_skipped_empty=summary["bills_skipped_empty"],
@@ -1814,10 +1829,33 @@ async def run_legbot_pipeline(
         artifacts_failed=summary["artifacts_failed"],
         **{k: v for k, v in summary.items() if k.startswith("claude_fallback")},
     )
+    _warn_if_listing_short(run_id, jurisdiction_iso2, session_code, candidate_stats, limit)
     if include_policy_statement:
         logger.info("session_pipeline_policy_statement_run_status", run_id=run_id, status=status, bills_failed=failed_bills,
                     bills_not_started=not_started, stopped_early=breaker.reason, first_failure=breaker.first_failure)
     return summary
+
+
+def _warn_if_listing_short(run_id: str, jurisdiction_iso2: str, session_code: str, candidate_stats: dict,
+                           limit: int | None) -> None:
+    """SYNC-283: a whole-session listing (no limit) that holds fewer bills than api-v3 says the session has is a loud WARNING
+    with both numbers. It cannot name the missing bills: they were never listed, and finding them would take a second full
+    read; the per-bill lines (`session_pipeline_bill_skipped`) carry the gov_ids of the bills that were listed."""
+    total = candidate_stats.get("api_reported_total_items")
+    unique = candidate_stats.get("unique_candidates")
+    if limit is not None or not isinstance(total, int) or isinstance(total, bool) or not isinstance(unique, int):
+        return
+    if unique < total:
+        logger.warning("session_pipeline_candidates_short_of_api_total", run_id=run_id, jurisdiction_iso2=jurisdiction_iso2,
+                       session_code=session_code, unique_candidates=unique, api_reported_total_items=total,
+                       missing=total - unique, duplicates_dropped=candidate_stats.get("duplicates_dropped"))
+
+
+def _log_bill_skipped(run_id: str | None, gov_id: str, reason: str, **extra) -> None:
+    """SYNC-283: ONE line for a bill that was dropped before the per-bill ensure call, with its gov_id and the reason. Added
+    beside the older, differently named events (`skipped_empty_bill`, `session_pipeline_ensure_bill_failed`, ...), which are
+    unchanged. A bill that was never listed cannot be logged here: it never reached this code."""
+    logger.info("session_pipeline_bill_skipped", run_id=run_id, gov_id=gov_id, reason=reason, **extra)
 
 
 async def _list_session_candidates(
@@ -1836,6 +1874,7 @@ async def _list_session_candidates(
     kinds = bulk_kinds_for(artifact_types)
     applicable = bool(kinds) and not include_policy_statement
     stats: dict | None = None
+    listing: dict = {}  # SYNC-283: what the whole-session listing saw (pages, duplicates, api-v3's own total)
 
     async def full_walk() -> list[dict]:
         # Request limit + 1 so truncated is actually computable: if more than `limit` candidates come back, we know more
@@ -1843,7 +1882,8 @@ async def _list_session_candidates(
         # candidate is considered and nothing is truncated.
         # SYNC-212: not while paused (api-v3 or the broker may be rebuilding); counted as held while it runs
         return await run_pause.light_read(list_current_session_bill_candidates(
-            jurisdiction_iso2, session_code=session_code, limit=None if limit is None else limit + 1))
+            jurisdiction_iso2, session_code=session_code, limit=None if limit is None else limit + 1,
+            listing_stats=listing))
 
     if candidate_mode == "bulk" and applicable:
         try:
@@ -1854,10 +1894,12 @@ async def _list_session_candidates(
         except Exception as exc:  # noqa: BLE001 - never an empty or partial list: the whole session is walked instead
             logger.warning("bulk_candidates_failed_full_walk_fallback", jurisdiction_iso2=jurisdiction_iso2,
                            session_code=session_code, error=str(exc), error_type=type(exc).__name__)
-            return await full_walk(), "full_walk_fallback", {"fallback_reason": str(exc)}
+            walked = await full_walk()
+            return walked, "full_walk_fallback", {"fallback_reason": str(exc), **listing}
     if candidate_mode == "bulk":
         logger.info("bulk_candidates_not_applicable_full_walk", jurisdiction_iso2=jurisdiction_iso2, session_code=session_code)
-        return await full_walk(), "full_walk_fallback", {"fallback_reason": "bulk_not_applicable"}
+        walked = await full_walk()
+        return walked, "full_walk_fallback", {"fallback_reason": "bulk_not_applicable", **listing}
     candidates = await full_walk()
     if dry_run and applicable:
         try:
@@ -1867,7 +1909,7 @@ async def _list_session_candidates(
             stats = built.stats
         except Exception as exc:  # noqa: BLE001 - the numbers are a measurement, never a reason to fail the dry run
             stats = {"bulk_error": str(exc)}
-    return candidates, "full_sweep", stats
+    return candidates, "full_sweep", {**(stats or {}), **listing} or None
 
 
 async def _polled_bill_ids(jurisdiction_iso2: str, broker_api_base: str | None, broker_api_token: str | None) -> set[str]:

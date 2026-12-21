@@ -138,6 +138,11 @@ class SyncSettings:
     environment: str = "production"
     debug: bool = False
     log_level: str = "INFO"
+    # SYNC-283: the service's own rotating log file. Empty (the default) = off: lines go to stdout/stderr as before, which on
+    # the Mac is one launchd-redirected file that never rotates. Set, every line (stdlib and structlog) goes to this file,
+    # rotated at midnight, keeping `log_backup_days` old files.
+    log_file: str = ""
+    log_backup_days: int = 14
 
     # SYNC-51 (found building OPEN-193): scheduler.py's start() registers every job it knows
     # about unconditionally the moment a process starts, with zero coordination against any
@@ -880,6 +885,8 @@ def _load_from_env() -> dict:
         "environment": os.getenv("ENVIRONMENT", "production"),
         "debug": os.getenv("DEBUG", "false").lower() == "true",
         "log_level": os.getenv("LOG_LEVEL", "INFO"),
+        "log_file": os.getenv("LOG_FILE", ""),
+        "log_backup_days": int(os.getenv("LOG_BACKUP_DAYS", "14")),
         **{
             field: os.getenv(
                 env_var, "false" if field in _TASK_FLAGS_DEFAULT_OFF else "true"
