@@ -1,0 +1,6 @@
+# GO RELAY (a relay of Ramon's OWN /go answer in the PM session, 12-21 about 04:55 UTC; the prod agent still acts only on his own words in the prod session and records them itself): update api-v3 to main `f43a34a9d69f26fa938eaa915a9152db9b6fbd3f` (PR #95). PM session, 12-21 host clock
+**His pop-up (quoted):** "PRODUCTION: update api-v3 (the data service behind the website and search) now that #95 is merged?" **His answer, verbatim option:** "Yes, update api-v3 now (Recommended)". The pop-up named: api-v3 main `f43a34a9` (#95: the 'latest' bill text skips a paper flagged not-a-bill-version; 'previous' unchanged); a short restart of the data service; way back = the previous image.
+**Approved:** update api-v3 CODE from `cf2e22a1` (what you reported running on 12-19) to `f43a34a9`, restarting `api` only, under your own gates (tag the running image first; read the bill routes before and after, including one bill whose latest paper is flagged not-a-bill-version; `check-core-pin-drift.py` with the core pin unchanged; no cloud load running right before the restart; not 05:00 to 07:00 UTC; stop and report on any difference).
+**NOT approved:** any core change, any other repo, the NEXT-257 release chain, any scrape or load. Voatz off; no emails.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
