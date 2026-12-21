@@ -8,6 +8,7 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ddp_sync.api.auth import api_key_auth
@@ -2097,6 +2098,116 @@ async def trigger_knowledge_base_reconcile_plan(
                               use_ledger=ledger, delete_orphans=_delete_orphans(config),
                               allowed_sessions=session_scope(jurisdiction.lower(), _get_root(config)))
     return {"status": "started", "run_id": run_id, "jurisdiction": jurisdiction, "dry_run": True, "ledger": ledger}
+
+
+async def _run_ledger_embed_in_background(jurisdiction: str, config: dict, lock_token: str, **kwargs) -> None:
+    """SYNC-287: the capped ledger run's background task. It runs holding the state's pipeline lock (taken before the 202,
+    handed over like the manual archive's); a lost lock means another run may hold the state, so nothing is embedded."""
+    from ddp_sync.pipelines.knowledge_base_embedding import run_ledger_embed
+    from ddp_sync.pipelines.openstates_scrape import pipeline_lock_ttl_s
+    from ddp_sync.services.redis_store import release_state_lock, state_lock
+
+    try:
+        async with state_lock(jurisdiction, pipeline_lock_ttl_s(jurisdiction, None, config), token=lock_token) as held:
+            if not held:
+                logger.warning("knowledge_base_ledger_embed_skipped_state_busy", jurisdiction=jurisdiction,
+                               run_id=kwargs.get("run_id"))
+                return
+            await run_ledger_embed(jurisdiction, **kwargs)
+    except Exception:  # a background task has no caller left to raise to
+        logger.exception("knowledge_base_ledger_embed for %s raised", jurisdiction)
+        await release_state_lock(jurisdiction, lock_token)
+
+
+@router.post("/trigger/knowledge-base-ledger-embed/{jurisdiction}", status_code=202)
+async def trigger_knowledge_base_ledger_embed(
+    jurisdiction: str,
+    background_tasks: BackgroundTasks,
+    max_usd: float = Query(...),
+    execute: bool = False,
+    token: str = Depends(api_key_auth),
+):
+    """SYNC-287: re-embed one state's missing and changed knowledge-base documents NOW, without a re-archive, with a dollar
+    cap. It runs `_reconcile_from_ledger`, the same code as the post-archive hook, with orphan deletion forced OFF and only
+    the sessions the manifest's `enrollment.embedding_sessions` allows (none listed = every stored session).
+
+    `max_usd` is required and positive (422 otherwise). It is checked twice against the ESTIMATE formula (tokens x $0.13 per
+    million, 4 characters per token, as the dry run), never a billed amount: the plan's `estimate.usd` above it refuses the
+    run (422, nothing taken), and the running estimated spend stops the run cleanly BEFORE the next bill that would pass it.
+
+    Dry run by default: without `execute=true` it answers 200 with the plan (`plan_reconcile`'s output for the ledger pass) and
+    `would_embed`, and writes nothing. With `execute=true` it takes the state's pipeline lock (409 while a scrape, an archive
+    or another run of this route holds it), plans, refuses if the plan says so, and answers 202; the run's outcome is the log
+    line `knowledge_base_ledger_embed_done` (stopped_reason `done` | `cap_reached` | `failed_bills_limit` | `error`). A stopped
+    or crashed run is continued by calling again: the documents already embedded are in the version records and are skipped.
+
+    404 for a jurisdiction not enrolled in the manifest's `enrollment.embedding`; 503 when `KNOWLEDGE_BASE_INDEX_NAME` or the
+    read api is not configured on this host, or the plan could not be made."""
+    import math
+
+    from ddp_sync.config import get_settings, knowledge_base_settings
+    from ddp_sync.pipelines.knowledge_base_embedding import (
+        ledger_embed_refusal,
+        plan_reconcile,
+        read_target,
+        session_scope,
+    )
+    from ddp_sync.pipelines.openstates_archive import _mac_capable
+    from ddp_sync.pipelines.openstates_scrape import _get_root
+    from ddp_sync.scheduler import get_scheduler
+    from ddp_sync.services.jurisdiction_enrollment import enrolled as _enrolled
+    from ddp_sync.services.redis_store import release_state_lock
+
+    if not math.isfinite(max_usd) or max_usd <= 0:
+        raise HTTPException(status_code=422, detail="max_usd must be a positive number (the most this run may spend, estimated)")
+    scheduler = get_scheduler()
+    config = scheduler._sync_config.get("openstates_archive", {}) if scheduler else {}
+    enrolled = {str(j).lower() for j in (_enrolled("embedding", None, _get_root(config)) or [])}
+    if jurisdiction.lower() not in enrolled:
+        raise HTTPException(
+            status_code=404,
+            detail=f"'{jurisdiction}' is not enrolled in the manifest's enrollment.embedding: {sorted(enrolled)}",
+        )
+    settings = get_settings()
+    if not settings.knowledge_base_index_name:
+        raise HTTPException(status_code=503, detail="KNOWLEDGE_BASE_INDEX_NAME is not set on this host")
+    try:
+        knowledge_base_settings(settings)  # refuses the legacy index here, not silently in the background
+    except ValueError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    api_base, api_key = read_target(settings, mac_capable=_mac_capable())
+    if not api_base:
+        raise HTTPException(status_code=503, detail="no api-v3 read path is configured on this host")
+
+    import uuid
+
+    j = jurisdiction.lower()
+    sessions = session_scope(j, _get_root(config))
+    run_id = f"{j}-kb-ledger-embed-{'run' if execute else 'dry'}-{uuid.uuid4().hex[:12]}"
+    lock = await _take_state_lock(j) if execute else None  # 409; the plan is then of a quiet state
+    try:
+        plan = await plan_reconcile(j, api_base=api_base, api_key=api_key, run_id=run_id, use_ledger=True,
+                                    delete_orphans=False, allowed_sessions=sessions)
+        refusal = ledger_embed_refusal(plan, max_usd) if execute else None
+    except BaseException:
+        await release_state_lock(j, lock)
+        raise
+    answer = {"run_id": run_id, "jurisdiction": j, "execute": execute, "max_usd": max_usd, "plan": plan,
+              "would_embed": {"bills": plan.get("unrecorded"), "new_documents": plan.get("missing_documents"),
+                              "changed_documents": plan.get("changed_documents"),
+                              "estimated_usd": (plan.get("estimate") or {}).get("usd")}}
+    if not execute:
+        return JSONResponse(status_code=200, content={**answer, "status": "dry_run"})
+    if refusal:
+        await release_state_lock(j, lock)
+        status = 503 if refusal.startswith("plan_error") else 422
+        return JSONResponse(status_code=status, content={**answer, "status": "refused", "reason": refusal})
+    background_tasks.add_task(
+        _run_ledger_embed_in_background, j, config, lock,
+        settings=settings, api_base=api_base, api_key=api_key, allowed_sessions=sessions, max_usd=max_usd,
+        run_id=run_id, plan=plan,
+    )
+    return {**answer, "status": "started"}
 
 
 @router.post("/trigger/knowledge-base-draft-cleanup/{jurisdiction}", status_code=202)

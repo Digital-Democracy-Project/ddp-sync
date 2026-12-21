@@ -36,6 +36,7 @@ import hashlib
 import json
 import random
 import re
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from typing import Any
@@ -618,16 +619,80 @@ async def plan_reconcile(
     return plan
 
 
+def estimate_usd(chars: float) -> float:
+    """The dry run's own cost formula for `chars` characters (4 characters per token, $0.13 per million tokens): an
+    ESTIMATE, never a billed amount. One formula for the plan, the start check and the running spend of a capped run."""
+    return chars / _CHARS_PER_TOKEN / 1_000_000 * _USD_PER_MILLION_TOKENS
+
+
+# SYNC-287: a capped ledger run gives up after this many failed bills (Pinecone or api-v3 down), not one per remaining bill.
+LEDGER_EMBED_MAX_FAILED_BILLS = 20
+
+
+@dataclass
+class LedgerEmbedGuard:
+    """SYNC-287: what a capped ledger run (`run_ledger_embed`) hands to `_reconcile_from_ledger`: the dollar cap, the failed-bill
+    limit and the run's own counters. `stopped_reason` is `done` until the loop stops early: `cap_reached` or `failed_bills_limit`."""
+
+    max_usd: float
+    max_failed_bills: int = LEDGER_EMBED_MAX_FAILED_BILLS
+    spent_usd: float = 0.0
+    documents_new: int = 0
+    documents_reembedded: int = 0
+    bills_unchanged: int = 0  # read, every document already matched its hash: at most a new stamp was written
+    stopped_reason: str = "done"
+
+
+async def _pending_documents(redis, ocd_bill_id: str, bill: dict) -> tuple[int, int, int]:
+    """`(new, changed, chars)` of what `embed_bill` is about to write for `bill`: the documents the version record does not
+    have, the ones whose recorded text hash differs from the text now, and their characters. The same test `embed_bill` makes
+    (`entry.get("text_hash") != content_hash(text)`), read from the record before the write."""
+    record = await redis.get_bill_version(ocd_bill_id)
+    recorded = (record.get("documents") or {}) if record and record.get("schema") == CACHE_SCHEMA else {}
+    new = changed = chars = 0
+    for version in bill.get("versions") or []:
+        text = version_text(version)
+        archive_id = version.get("archived_document_id")
+        if not text or archive_id is None:
+            continue
+        entry = recorded.get(str(archive_id))
+        if entry is None:
+            new += 1
+        elif entry.get("text_hash") != content_hash(text):
+            changed += 1
+        else:
+            continue
+        chars += len(text)
+    return new, changed, chars
+
+
 async def _fetch_and_embed(
     embedder: KnowledgeBaseEmbedder, jurisdiction: str, ocd_bill_id: str, *, api_base: str, api_key: str,
-    max_orphans: int | None = None,
-) -> dict:
+    max_orphans: int | None = None, guard: LedgerEmbedGuard | None = None,
+) -> dict | None:
     """Read one bill from api-v3 and embed whatever of it is not yet embedded. Raises on a read
-    failure; the caller records that bill as failed and carries on."""
+    failure; the caller records that bill as failed and carries on.
+
+    With a `guard` (SYNC-287) the bill is first sized: when what it would embed would take the run's estimated spend over
+    `guard.max_usd`, nothing is written, `guard.stopped_reason` becomes `cap_reached` and None comes back (the caller stops).
+    After the write the spend grows by what was really embedded."""
     bill = await local_openstates_client.fetch_bill_for_embedding(ocd_bill_id, api_base=api_base, api_key=api_key)
     if bill is None:
         raise RuntimeError("bill detail could not be read from api-v3")
-    return await embedder.embed_bill(ocd_bill_id, jurisdiction, bill, max_orphans=max_orphans)
+    if guard is None:
+        return await embedder.embed_bill(ocd_bill_id, jurisdiction, bill, max_orphans=max_orphans)
+    new, changed, chars = await _pending_documents(embedder.redis, ocd_bill_id, bill)
+    if guard.spent_usd + estimate_usd(chars) > guard.max_usd:
+        guard.stopped_reason = "cap_reached"
+        return None
+    stats = await embedder.embed_bill(ocd_bill_id, jurisdiction, bill, max_orphans=max_orphans)
+    guard.spent_usd += estimate_usd(stats["chars"])
+    if not stats["undone"]:
+        guard.documents_new += new
+        guard.documents_reembedded += changed
+        if stats["documents"] == 0:
+            guard.bills_unchanged += 1
+    return stats
 
 
 async def _reconcile_unembedded(
@@ -741,6 +806,7 @@ async def _ledger_work(jurisdiction: str, redis, *, api_base: str, api_key: str,
 async def _reconcile_from_ledger(
     jurisdiction: str, redis, embedder: KnowledgeBaseEmbedder, totals: dict, *, max_bills: int,
     delete_orphans: bool, api_base: str, api_key: str, allowed: set[str] | None = None,
+    guard: LedgerEmbedGuard | None = None,
 ) -> dict | None:
     """SYNC-95: one loop over what api-v3 says should be embedded versus what this path recorded, in place
     of the watermark's touched list and the unrecorded-bill pass: it finds a document that is missing, one
@@ -772,16 +838,23 @@ async def _reconcile_from_ledger(
         totals["bills"] += 1
         try:
             stats = await _fetch_and_embed(embedder, jurisdiction, ocd_bill_id, api_base=api_base,
-                                           api_key=api_key, max_orphans=budget)
+                                           api_key=api_key, max_orphans=budget, guard=guard)
         except Exception as e:  # noqa: BLE001 -- one bad bill must not stop the pass
             result["failed"] += 1
             logger.warning("knowledge_base_reconcile_bill_failed", jurisdiction=jurisdiction,
                            ocd_bill_id=ocd_bill_id, error=str(e))
-            continue
-        for k in ("documents", "diffs", "chunks", "orphans", "orphans_over_budget"):
-            totals[k] += stats[k]
-        if stats["undone"]:
-            result["failed"] += 1
+            stats = None
+        else:
+            if stats is None:  # SYNC-287: the next bill would take a capped run over its dollar cap
+                totals["bills"] -= 1
+                break
+            for k in ("documents", "diffs", "chunks", "orphans", "orphans_over_budget"):
+                totals[k] += stats[k]
+            if stats["undone"]:
+                result["failed"] += 1
+        if guard and result["failed"] >= guard.max_failed_bills:
+            guard.stopped_reason = "failed_bills_limit"
+            break
     return result
 
 
@@ -917,3 +990,71 @@ async def embed_archived_bills(
     log = logger.info if totals["complete"] else logger.warning
     log("knowledge_base_embedding_run", since=since.isoformat(), **totals)
     return totals
+
+
+def ledger_embed_refusal(plan: dict, max_usd: float) -> str | None:
+    """SYNC-287: why a capped ledger run must not start, or None. A plan that could not be made (`status` error: Redis,
+    the ledger, the session scope or the sample unreadable) never starts a run, and neither does one whose estimate is
+    ABOVE the cap. An `incomplete` plan (a partial listing) may start: its numbers are lower bounds, and the running
+    spend check stops the run at the cap whatever the estimate said."""
+    if plan.get("status") == "error":
+        return f"plan_error:{plan.get('error')}"
+    usd = (plan.get("estimate") or {}).get("usd", 0.0)
+    if usd > max_usd:
+        return "estimate_over_cap"
+    return None
+
+
+async def run_ledger_embed(
+    jurisdiction: str, *, settings: SyncSettings, api_base: str, api_key: str = "",
+    allowed_sessions: list[str] | None, max_usd: float, run_id: str, plan: dict | None = None,
+    embedder: KnowledgeBaseEmbedder | None = None,
+) -> dict:
+    """SYNC-287: the ledger pass (`_reconcile_from_ledger`, the code the post-archive hook runs) for ONE state, on request,
+    capped in dollars. Differences from the hook, and nothing else: orphans are NEVER deleted (`delete_orphans=False`, not
+    read from any config), the run stops before the next bill that would take the running ESTIMATED spend (the plan's formula,
+    `estimate_usd`) over `max_usd`, and it stops after `LEDGER_EMBED_MAX_FAILED_BILLS` failed bills. No watermark and no
+    checkpoint of its own: the version records are the cursor, so a stopped or crashed run is continued by calling again.
+    The caller holds the state's pipeline lock. Never raises; the outcome is the `knowledge_base_ledger_embed_done` line.
+    `allowed_sessions` is `session_scope(...)`: None = every stored session, a list = only those sessions' bills."""
+    logger.info("knowledge_base_ledger_embed_start", run_id=run_id, jurisdiction=jurisdiction, execute=True,
+                max_usd=max_usd, sessions=allowed_sessions, plan=plan)
+    guard = LedgerEmbedGuard(max_usd=max_usd)
+    totals: dict[str, Any] = {"bills": 0, "documents": 0, "diffs": 0, "orphans": 0, "orphans_over_budget": 0, "chunks": 0}
+    outcome: dict | None = None
+    orphans_seen: int | None = None
+    stopped = "error"
+    error: str | None = None
+    try:
+        redis = get_redis_store()
+        if not redis.is_available:
+            raise RuntimeError("redis_unavailable")
+        allowed: set[str] | None = None
+        if allowed_sessions is not None:
+            allowed = await bills_in_sessions(jurisdiction, allowed_sessions, api_base=api_base, api_key=api_key)
+            if allowed is None:
+                raise RuntimeError("session_scope_unreadable")
+        seen = await _ledger_work(jurisdiction, redis, api_base=api_base, api_key=api_key, delete_orphans=True,
+                                  persist_expiring=False, allowed=allowed)
+        orphans_seen = sum(f["orphaned"] for f in seen[0].values()) if seen else None  # only counted, never removed
+        embedder = embedder or KnowledgeBaseEmbedder(settings)
+        outcome = await _reconcile_from_ledger(
+            jurisdiction, redis, embedder, totals, max_bills=sys.maxsize, delete_orphans=False,
+            api_base=api_base, api_key=api_key, allowed=allowed, guard=guard,
+        )
+        if outcome is None:
+            raise RuntimeError("ledger_unavailable")
+        stopped = guard.stopped_reason
+    except Exception as e:  # noqa: BLE001 -- the outcome is the log line, never an exception into the web server
+        error = str(e)
+    summary = {
+        "run_id": run_id, "jurisdiction": jurisdiction, "execute": True, "max_usd": max_usd,
+        "estimated_usd_spent": round(guard.spent_usd, 4), "documents_embedded": totals["documents"],
+        "documents_new": guard.documents_new, "documents_reembedded": guard.documents_reembedded,
+        "bills_skipped_unchanged": guard.bills_unchanged, "bills_failed": (outcome or {}).get("failed", 0),
+        "orphans_seen": orphans_seen, "orphans_deleted": totals["orphans"], "stopped_reason": stopped,
+        "bills_not_reached": (outcome["bills_to_check"] - totals["bills"]) if outcome else None,
+        **({"error": error} if error else {}),
+    }
+    (logger.info if stopped == "done" else logger.warning)("knowledge_base_ledger_embed_done", **summary)
+    return summary
