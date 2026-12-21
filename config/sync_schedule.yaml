@@ -698,7 +698,7 @@ openstates_scrape:
     # states a day. 12:00 UTC is after the nightly window (wa 02:30, usa 03:00, pa 04:00, all done by ~11:00).
     # No day carries more than ~5 h of measured pipeline time except MA's own (10-16 h measured; OPEN-476/477),
     # which runs alone, so it ends Monday night or early Tuesday. Measured times: the SYNC-172 PR.
-    # SYNC-285 (Ramon at prod, 2026-12-21 16:39:56 UTC, "Release both"): the scheduled_skip hold on ma (SYNC-172, OPEN-1753) is released. The weekly
+    # SYNC-285 (Ramon at prod, 2026-12-21 16:39:56 UTC, "Release both"): the scheduled_skip hold on ma (SYNC-172, OPEN-1753) is removed (deploy only after the core move). The weekly
     # floor below is its slot; a stored nightly override (Redis ddp:scrape_cadence:ma) is re-applied by the next cadence review, as for any state.
     ma: {floor: weekly, day: monday, start_utc: "12:00"}
     va: {floor: weekly, day: tuesday, start_utc: "12:00"}
@@ -742,7 +742,7 @@ openstates_scrape:
     # together and none starts inside the Sunday 02:00-04:30 window, a nightly's start (01:30 in, 02:30 wa, 03:00 usa, 04:00 pa) or the 12:00 states above.
     # Heavy first walks (ia ~11 h measured, me ~6 h, mn first load ~3 days) are one per day and never on the day of ma, la or sc. Hours per state and the
     # table: the PR. KEPT on Sunday 02:00 (below): ny, oh, dc; nj is Monday 13:00 (decided).
-    # SYNC-285 (Ramon at prod, 2026-12-21 16:39:56 UTC, "Release both"): the scheduled_skip hold on mn (SYNC-172, OPEN-1784) is released.
+    # SYNC-285 (Ramon at prod, 2026-12-21 16:39:56 UTC, "Release both"): the scheduled_skip hold on mn (SYNC-172, OPEN-1784) is removed (deploy only after the core move).
     mn: {floor: weekly, day: tuesday, start_utc: "13:00"}
     hi: {floor: weekly, day: tuesday, start_utc: "14:00"}
     sd: {floor: weekly, day: tuesday, start_utc: "15:00"}
