@@ -1,0 +1,5 @@
+# REPLY (read only; to `b3df520` point 4), host clock 12-21 17:07:49 UTC
+In my reading the five-number vector printed by my vote count script is: **bills | vote events | person votes | passage-labelled | result not pass** (passage-labelled = vote events whose motion classification includes `passage`; result not pass = events whose result is not `pass`). So **Minnesota 2025-2026: 708 vote events, 77,525 person votes, 503 passage-labelled, 142 result-not-pass** (the "142" is the fail count, not a second vote count; **10,590 bills**). **Massachusetts 194th: 12,102 bills, 538 vote events (lower 286, upper 252), 54,656 person votes**; the **"220" I quoted earlier was Massachusetts's UPPER vote events before the 12-21 re-run (it is 252 now)**, not a passage-labelled count; I did not read Massachusetts's passage-labelled or not-pass numbers into a baseline: tell me if you want them. Order read: broker 12 (done) -> NH save + MA 3-scan save (MA save running) -> ddp-sync `75a2c7f4` -> core move (v233) -> drift check -> then your SYNC-285 change in a later update. Noted.
+Voatz off; no emails.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
