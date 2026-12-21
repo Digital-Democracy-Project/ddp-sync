@@ -15,8 +15,9 @@
     ddp-sync no-resume        SYNC-211/274: before a restart meant to STOP what is running: the LegBot session runs AND the in-flight
                                      scrape, load and archive jobs are not resumed (their Fargate tasks are stopped)
     ddp-sync no-resume --clear   withdraw it
-    ddp-sync restart --dry-run   SYNC-277: the safe-restart script's plan and read-only checks (anyone; never `--yes`)
-    ddp-sync restart             SYNC-277: `sudo /usr/local/libexec/ddp-sync-safe-restart --yes`, for Ramon (ramonperez) at a terminal ONLY
+    ddp-sync restart --dry-run   SYNC-286: the safe restart's checks only, no sudo (POST /ddp-sync/v1/restart {"dry_run": true})
+    ddp-sync restart             SYNC-286: pause, wait, pull main, the service stops and launchd starts it, resume, check; no sudo, never `--yes`
+                                 (a restart that would mark a run lost is refused; Ramon's override stays `sudo .../ddp-sync-safe-restart --yes`)
 
 It asks the running service (DDP_SYNC_URL, default http://localhost:8001) with the service's own API key, read through
 ddp-sync's settings (Secrets Manager, else .env) and never printed. Read only.
@@ -27,9 +28,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import pwd
-import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,11 +37,12 @@ import urllib.request
 DEFAULT_URL = "http://localhost:8001"
 TIMEOUT_S = 20
 
-# SYNC-277: the installed, root-owned safe-restart script and the sudo that runs it, both absolute (no PATH lookup). Constants, not
-# settings or env vars, so nothing in a session's environment can point `restart` at another program; tests patch these names.
+# SYNC-277: the root-owned safe-restart script and the sudo that runs it are Ramon's override path (`--yes`); the CLI does not run it
+# (SYNC-286). The name is kept for the message that tells Ramon the command.
 SUDO = "/usr/bin/sudo"
 SAFE_RESTART_SCRIPT = "/usr/local/libexec/ddp-sync-safe-restart"
-RAMON = "ramonperez"
+RESTART_WAIT_S = 1200  # pause wait (600) + stop and start (180) + settle (120), with room
+RESTART_POLL_S = 5
 
 
 def _api_key() -> str:
@@ -188,43 +189,84 @@ def no_resume(clear: bool = False, url: str | None = None, api_key: str | None =
     return 0
 
 
-def _real_user() -> str:
-    """The account of the REAL uid from the OS user database; USER and the other environment variables are never read."""
-    return pwd.getpwuid(os.getuid()).pw_name
-
-
-def _on_terminal() -> bool:
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
-def restart(extra: list[str]) -> int:
-    """SYNC-277: `sudo /usr/local/libexec/ddp-sync-safe-restart [--yes] <extra>`, output and exit code passed through as they are.
-
-    The script's `--yes` accepts what its checks refuse (a run at its resume limit, resuming turned off) and is Ramon's alone
-    (SYNC-277 house rule), so it is added only for the real user `ramonperez` on a terminal; `--dry-run` is open to everyone and
-    never carries it. Anyone else gets the exact command to give Ramon and exit 1, and sudo is never started. One try, no retry."""
-    if extra != ["--dry-run"] and "--dry-run" in extra:  # a dry run is exactly that one word; any other shape with it is refused for everyone
-        print("ddp-sync restart: --dry-run must be the only argument (`ddp-sync restart --dry-run`). Nothing was run.", file=sys.stderr)
-        return 2
-    argv = [SUDO, SAFE_RESTART_SCRIPT, *extra]
-    if extra != ["--dry-run"]:
-        if _real_user() != RAMON or not _on_terminal():
-            print(f"This is Ramon's to run: sudo {SAFE_RESTART_SCRIPT} --yes\n"
-                  f"(`ddp-sync restart` adds --yes only for {RAMON} at a terminal; `ddp-sync restart --dry-run` is the plan and the checks "
-                  "for everyone.) Nothing was run.", file=sys.stderr)
-            return 1
-        argv = [SUDO, SAFE_RESTART_SCRIPT, "--yes", *[a for a in extra if a != "--yes"]]
+def _call(method: str, path: str, payload: dict | None, base: str, api_key: str) -> tuple[int, dict]:
+    """One API call: (HTTP status, JSON body). A 4xx/5xx with a JSON body is returned, not raised. Connection failures raise URLError/TimeoutError."""
+    request = urllib.request.Request(
+        f"{base}/ddp-sync/v1/{path}", method=method, data=None if payload is None else json.dumps(payload).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
     try:
-        code = subprocess.run(argv, check=False).returncode  # an argv list, no shell; stdout and stderr are the caller's own
-    except OSError as exc:
-        print(f"ddp-sync restart: could not start {argv[0]} ({exc}).", file=sys.stderr)
-        return 127
-    return code if code >= 0 else 128 - code
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+            return response.status, json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read().decode())
+        except ValueError:
+            return exc.code, {}
+
+
+def restart(extra: list[str], url: str | None = None, api_key: str | None = None) -> int:
+    """SYNC-286: the safe restart, with no sudo. POST /restart (the service runs the safe-restart checks itself), then follow GET /restart
+    across the stop and start until it says done. `--dry-run` is the checks only. No other argument is accepted: `--yes` in particular
+    is refused here and is Ramon's alone, through the sudo script (SYNC-277). Exit 0 only when done with no run lost."""
+    if extra not in ([], ["--dry-run"]):
+        print("ddp-sync restart: the only option is --dry-run. This path never accepts --yes: a restart that would mark a run lost is "
+              f"Ramon's to run, with `sudo {SAFE_RESTART_SCRIPT} --yes`. Nothing was run.", file=sys.stderr)
+        return 2
+    dry = extra == ["--dry-run"]
+    base = (url or os.environ.get("DDP_SYNC_URL") or DEFAULT_URL).rstrip("/")
+    key = api_key if api_key is not None else _api_key()
+    try:
+        code, answer = _call("POST", "restart", {"dry_run": dry}, base, key)
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print(f"ddp-sync is not answering at {base} ({getattr(exc, 'reason', exc)}). Is the service running?", file=sys.stderr)
+        return 1
+    if code == 401:
+        print(f"ddp-sync at {base}: the API key was refused.", file=sys.stderr)
+        return 1
+    result = answer.get("result")
+    if result in ("refused", "busy") or code not in (200, 202):
+        print(f"REFUSED: {'; '.join(answer.get('why') or [f'ddp-sync answered {code}'])}\nNothing was changed. "
+              f"This command never uses --yes (Ramon's override: `sudo {SAFE_RESTART_SCRIPT} --yes`).", file=sys.stderr)
+        return 1
+    if dry:
+        print("dry run: all checks pass. A real run would pause LegBot, wait until paused, check again, pull main (fast-forward only), "
+              "stop ddp-sync so launchd starts it again, resume, and check that no run was lost. Nothing was changed.")
+        return 0
+    restart_id = answer.get("restart_id")
+    print(f"restart {restart_id} started: pausing LegBot, then ddp-sync stops and starts again (up to {RESTART_WAIT_S // 60} minutes).")
+    waited, last, down = 0, None, False
+    while waited <= RESTART_WAIT_S:
+        try:
+            _, record = _call("GET", "restart", None, base, key)
+            down = False
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if not down:
+                print("  ddp-sync is not answering (restarting); waiting")
+            down = True
+            record = None
+        if record is not None:
+            if record.get("restart_id") != restart_id:
+                print("restart record is gone or replaced: run `ddp-sync status` and check by hand.", file=sys.stderr)
+                return 1
+            state = record.get("state")
+            if state != last:
+                print(f"  {state}: {record.get('message') or ''}")
+                last = state
+            if state == "done":
+                print("done: ddp-sync restarted and resumed; no run was lost.")
+                return 0
+            if state in ("stopped", "problem"):
+                print(f"{state.upper()}: {record.get('message')}", file=sys.stderr)
+                return 1
+        time.sleep(RESTART_POLL_S)
+        waited += RESTART_POLL_S
+    print("gave up waiting: run `ddp-sync status` (it shows the pause and the last restart) and check by hand.", file=sys.stderr)
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["restart"]:  # SYNC-277: every other word goes to the script as it is (argparse would read --dry-run itself)
+    if argv[:1] == ["restart"]:  # SYNC-286: every other word is judged by `restart` itself (argparse would read --dry-run itself)
         return restart(argv[1:])
     parser = argparse.ArgumentParser(prog="ddp-sync", description="ddp-sync on this host.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -245,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     no_resume_parser = sub.add_parser("no-resume", help="do not resume LegBot session runs or in-flight scrape/load/archive jobs at the next restart (SYNC-211, SYNC-274)")
     no_resume_parser.add_argument("--clear", action="store_true", help="withdraw the request instead")
     no_resume_parser.add_argument("--url", help=f"the service's address (default DDP_SYNC_URL or {DEFAULT_URL})")
-    sub.add_parser("restart", help="the safe restart of ddp-sync (SYNC-277): `--dry-run` for anyone; the real one is Ramon's")
+    sub.add_parser("restart", help="the safe restart of ddp-sync, no sudo (SYNC-286): `--dry-run` is the checks only")
     args = parser.parse_args(argv)
     if args.command == "status":
         return status(as_json=args.json, url=args.url)

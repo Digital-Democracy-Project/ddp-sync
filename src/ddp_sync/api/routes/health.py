@@ -2,7 +2,7 @@
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -144,6 +144,37 @@ async def resume_legbot_runs(token: str = Depends(api_key_auth)):
     from ddp_sync.services import run_pause
 
     return await run_pause.resume()
+
+
+class RestartRequest(BaseModel):
+    dry_run: bool = Field(False, description="only the checks: no pause, no pull, no exit")
+
+
+@router.post("/restart", status_code=200)
+async def restart_ddp_sync(response: Response, body: RestartRequest | None = None, token: str = Depends(api_key_auth)):
+    """SYNC-286 (`ddp-sync restart`): the safe restart of this service, run by the service itself (no sudo). It runs the same checks
+    as `scripts/ddp-sync-safe-restart`, never with `--yes`: `result` is `refused` (with `why`; nothing was changed), `busy` (another
+    restart is running), `ok` (a dry run that passed) or `started` (202: LegBot is being paused, then the process pulls main and
+    stops, and launchd starts it again). Follow it with GET /restart. Same API key as pause and resume; no body field can ask for an
+    override."""
+    from ddp_sync.services import safe_restart
+
+    if body is not None and body.dry_run:
+        return await safe_restart.dry_run()
+    answer = await safe_restart.request_restart()
+    if answer["result"] == "started":
+        response.status_code = 202
+    elif answer["result"] == "busy":
+        response.status_code = 409
+    return answer
+
+
+@router.get("/restart")
+async def restart_progress(token: str = Depends(api_key_auth)):
+    """SYNC-286: the record of the latest restart (state, message, run ids, heads), kept 1 h; `{}` when there is none."""
+    from ddp_sync.services import safe_restart
+
+    return await safe_restart.read_record() or {}
 
 
 @router.post("/session-runs/{run_id}/kill")

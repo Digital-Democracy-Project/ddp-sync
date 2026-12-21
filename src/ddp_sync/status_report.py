@@ -80,6 +80,13 @@ async def _locks(client, keys: dict[str, list[str]]) -> list[dict[str, Any]]:
     return out
 
 
+async def _safe_restart_record() -> dict[str, Any] | None:
+    """SYNC-286: the latest `ddp-sync restart` record (kept 1 h in Redis), or None."""
+    from ddp_sync.services import safe_restart
+
+    return await safe_restart.read_record()
+
+
 async def _no_resume(client) -> dict[str, Any]:
     """SYNC-271: is the do-not-resume marker (SYNC-211) set, since when, and when does it expire. Read only: a GET and a TTL, never
     a write or a clear. The key and its value come from the pipeline that writes it; the expiry is read the way `_locks` reads one
@@ -198,6 +205,10 @@ async def collect() -> dict[str, Any]:
             data["no_resume"] = await _no_resume(client)  # SYNC-271
         except Exception:  # noqa: BLE001
             unreadable.append("no_resume marker")
+        try:
+            data["safe_restart"] = await _safe_restart_record()  # SYNC-286; a failed read is not "unreadable" (it must not refuse a restart)
+        except Exception:  # noqa: BLE001
+            data["safe_restart"] = None
     try:
         data["fargate_jobs"] = _fargate_jobs()
     except Exception:  # noqa: BLE001
@@ -321,6 +332,10 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
     now = now or datetime.now(UTC)
     pause_lines = _pause_lines(data.get("pause") or {"state": "running"}, now)
     lines: list[str] = pause_lines[:-1] + _no_resume_line(data.get("no_resume") or {}) + pause_lines[-1:]  # SYNC-271
+    record = data.get("safe_restart")
+    if record:  # SYNC-286: the latest `ddp-sync restart`, so a stopped or interrupted one is never silent
+        lines.insert(len(pause_lines) - 1, f"Last `ddp-sync restart` ({record.get('restart_id')}, {_clock(record.get('updated_at'))}): "
+                                           f"{(record.get('state') or '?').upper()}: {record.get('message') or ''}")
     restart = data.get("restart") or restart_safety(data)
     if restart["safe"] is True:
         lines.append("Safe to restart: yes (nothing running would be interrupted, as of this moment)")
