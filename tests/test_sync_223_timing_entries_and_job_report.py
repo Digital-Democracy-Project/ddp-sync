@@ -39,7 +39,8 @@ def test_the_new_entries_are_explicit_weekly_approvals():
     off Sunday; each is still an explicit weekly entry (the approval the gate asks for). Which day is test_sync_172's."""
     for state in NEWLY_APPROVED:
         assert REAL["timing"][state]["floor"] == "weekly", state
-        assert scrape.scheduled_start_refusal(REAL, state) is None, state
+        if not scrape.scheduled_skip_reason(REAL, state):  # an on-purpose hold is not a missing approval
+            assert scrape.scheduled_start_refusal(REAL, state) is None, state
     assert REAL["timing"]["dc"] == {"floor": "weekly", "day": "sunday", "start_utc": "02:00"}  # kept on Sunday: LegBot, ends 2026-12-31
 
 

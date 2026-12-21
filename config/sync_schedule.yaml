@@ -657,6 +657,11 @@ openstates_scrape:
   #   floor      nightly | weekly. A FLOOR: dynamic_cadence may raise weekly to nightly, never lower it.
   #   day        used only while the effective tempo is weekly
   #   start_utc  "HH:MM"
+  #   scheduled_skip  optional: a non-empty reason string (or true) keeps the scheduler from registering this state's job at all, on
+  #              purpose (SYNC-172 follow-up). Logged loudly at start-up, at every re-registration and at the cadence review, and listed
+  #              under `scheduled_skipped` on GET /schedule and as `held` by scripts/scheduled_state_jobs.py. Nothing else changes: the
+  #              manifest, the drift check and a manual POST /trigger/openstates-scrape/<state> are untouched. Remove the key to release
+  #              (the SYNC-232 reload re-registers the job within a minute, no restart).
   #   sessions   run in turn, one archive after the last; absent = one run, every session the
   #              scraper marks active (OPEN-24: VA and UT can have two active at once)
   defaults:
@@ -723,7 +728,13 @@ openstates_scrape:
     # together and none starts inside the Sunday 02:00-04:30 window, a nightly's start (01:30 in, 02:30 wa, 03:00 usa, 04:00 pa) or the 12:00 states above.
     # Heavy first walks (ia ~11 h measured, me ~6 h, mn first load ~3 days) are one per day and never on the day of ma, la or sc. Hours per state and the
     # table: the PR. KEPT on Sunday 02:00 (below): ny, oh, dc; nj is Monday 13:00 (decided).
-    mn: {floor: weekly, day: tuesday, start_utc: "13:00"}
+    # HELD ON PURPOSE (2026-12-21): `scheduled_skip` keeps the scheduler from registering this state's job at all (nothing else about mn
+    # changes: still enrolled in the manifest, broker hourly check, polls, "new data" signal, coverage list; a manual
+    # POST /trigger/openstates-scrape/mn still works). Why: prod report 66c6a0b1 (a re-import deleted 199 Senate vote events) and
+    # OPEN-1784. Remove the key (one line) when the OPEN-1784 core fix AND the Minnesota votes-scraper fix are live, or a
+    # Minnesota-specific image is; the running service re-reads this file (SYNC-232), so releasing needs no restart.
+    # The key works on any `timing` entry; the value is the reason (a non-empty string) or true.
+    mn: {floor: weekly, day: tuesday, start_utc: "13:00", scheduled_skip: "OPEN-1784: re-import deleted 199 Senate vote events (prod 66c6a0b1)"}
     hi: {floor: weekly, day: tuesday, start_utc: "14:00"}
     sd: {floor: weekly, day: tuesday, start_utc: "15:00"}
     vt: {floor: weekly, day: tuesday, start_utc: "16:00"}

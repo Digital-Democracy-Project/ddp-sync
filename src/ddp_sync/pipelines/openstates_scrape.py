@@ -1838,11 +1838,28 @@ def state_timing(config: dict | None, jurisdiction: str) -> dict[str, Any]:
 _STATES_THAT_NEED_A_TIMING_ENTRY = ("scraping",)
 
 
+def scheduled_skip_reason(config: dict | None, jurisdiction: str) -> str | None:
+    """A person's on-purpose hold on one state's SCHEDULED run (`openstates_scrape.timing.<state>.scheduled_skip`: a non-empty
+    reason string, or true), else None. The key sits in the one per-state map that may exist (`timing`), the code names no
+    state, and it never touches the manifest: the state stays enrolled everywhere (broker hourly check, polls, the "new data"
+    signal, the website's coverage list), only the scheduler registers no `openstates_scrape_<state>` job for it. A manual
+    trigger never reads it. Remove the key to release: the SYNC-232 reload re-registers the job within a minute."""
+    entry = ((config or {}).get("timing") or {}).get(jurisdiction)
+    flag = entry.get("scheduled_skip") if isinstance(entry, dict) else None
+    if not flag:
+        return None
+    why = flag if isinstance(flag, str) else "no reason given"
+    return f"{jurisdiction}: scheduled run skipped on purpose (openstates_scrape.timing.{jurisdiction}.scheduled_skip): {why}"
+
+
 def scheduled_start_refusal(config: dict | None, jurisdiction: str) -> str | None:
-    """Why the scheduler must not register this state's job yet, in plain words, else None. Only a manifest status of
+    """Why the scheduler must not register this state's job yet, in plain words, else None. First, an on-purpose
+    `scheduled_skip` (any status; `scheduled_skip_reason`). Then only a manifest status of
     `scraping` with no (or an empty) `timing` entry is held back. A manifest that cannot be read, an unknown state, and every other
     status (live, validating, archived, probing, paused) are not judged here: SYNC-152's enrollment already decides who is
     scraped at all, and this must never remove a state that runs today."""
+    if skip := scheduled_skip_reason(config, jurisdiction):
+        return skip
     status = enrollment.manifest_value(jurisdiction, ("status",), _get_root(config), optional=True)
     if status not in _STATES_THAT_NEED_A_TIMING_ENTRY:
         return None
