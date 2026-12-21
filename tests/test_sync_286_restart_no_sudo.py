@@ -237,8 +237,8 @@ async def test_the_check_after_the_pause_is_without_yes_too(world):
 
 @pytest.mark.asyncio
 async def test_the_last_look_is_right_before_the_stop_after_the_pull(world):
-    ok = lambda: snapshot([run_rec(count=0)])  # noqa: E731
-    load_after_pull = lambda: snapshot([run_rec(count=0)], fargate_jobs=[{"run_id": "mi-3"}])  # noqa: E731
+    ok = lambda: snapshot([run_rec(count=0)])
+    load_after_pull = lambda: snapshot([run_rec(count=0)], fargate_jobs=[{"run_id": "mi-3"}])
     world.statuses = [ok, ok, load_after_pull]  # request, paused, then the look after the pull
     await started(world)
     assert world.pulled and not world.exited and not run_pause.is_paused() and "cloud load/scrape" in world.record()["message"]
@@ -246,8 +246,8 @@ async def test_the_last_look_is_right_before_the_stop_after_the_pull(world):
 
 @pytest.mark.asyncio
 async def test_a_run_that_appears_while_pausing_is_verified_after_the_restart_too(world):
-    first = lambda: snapshot([run_rec("legbot-session-nj")])  # noqa: E731
-    paused = lambda: snapshot([run_rec("legbot-session-nj"), run_rec("legbot-session-ga")])  # noqa: E731
+    first = lambda: snapshot([run_rec("legbot-session-nj")])
+    paused = lambda: snapshot([run_rec("legbot-session-nj"), run_rec("legbot-session-ga")])
     world.statuses = [first, paused]
     await started(world)
     assert [r["run_id"] for r in world.record()["runs_before"]] == ["legbot-session-nj", "legbot-session-ga"]
