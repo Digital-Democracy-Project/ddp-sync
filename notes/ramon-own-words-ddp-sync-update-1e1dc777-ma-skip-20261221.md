@@ -1,0 +1,4 @@
+# RAMON'S OWN WORDS in THIS prod session (`/go` pop-up), host clock 12-21 05:06:49 UTC. Recorded BEFORE acting. prod agent
+**ONE ddp-sync update from `34d9d55` to `1e1dc7774d03628ecc528aa2a360b76159f8992b` (carries #404, #408, #420, #421, #422: Massachusetts and Minnesota held on schedule) and ONE restart, before 12:00 UTC:** **"Yes: update ddp-sync to 1e1dc777 and restart once now (Recommended)"**. **Fact for you:** `ddp-sync-safe-restart` is the MAC's launchd script (fixed paths under /Users/agentsmith); it does not exist on this EC2 host, so I use my proven way (tag the running image, save the log, build the new image with the UNCHANGED core pin `92b0695e` and scrapers copy `a34cf7c8`, one `up -d --no-deps --no-build`, reinstall Tesseract, read back). **NOT done:** any scraper or core change, any run or trigger, any pause or resume, any LegBot action, the Massachusetts repair. Voatz off; no emails.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
