@@ -1434,6 +1434,28 @@ class UpdateScheduler:
             misfire_grace_time=3600,
         )
 
+        # OPEN-188: the same check once a day, so a failed or missed publish on the 1st is retried the next day and every day after
+        # until the file is newer than that fire. Bounded by the same CATCH_UP_WINDOW_DAYS (7): after that the age alert is what
+        # tells people. Optional yaml `daily_retry_utc`; absent = no daily retry (start-up catch-up only, as before).
+        retry_at = self._sync_config.get("openstates_scrape", {}).get("mi_cookie_publish", {}).get("daily_retry_utc")
+        if retry_at:
+            retry_hour, retry_minute = map(int, str(retry_at).split(":"))
+
+            async def _daily_retry():
+                async with lock:
+                    return await monthly_catch_up(job_id, day_of_month, hour, minute, _cookie_last_run, lambda: run_job(config))
+
+            self._add_job_replacing(
+                _daily_retry,
+                trigger=CronTrigger(hour=retry_hour, minute=retry_minute, timezone=_UTC),
+                id=f"{job_id}_daily_retry",
+                name="OpenStates: daily retry of a failed or missed WAF cookie publish (bounded by the catch-up window)",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=3600,
+            )
+
     def _register_cookie_age_alert_job(self) -> None:
         """SYNC-261: daily read-only check that every published WAF cookie is recent (cookie_age_alert.py). Registered next to the
         publish job but on its own flag: default-off env flag ANDed with the shared yaml gate. Only the host that runs the publish
@@ -1443,7 +1465,16 @@ class UpdateScheduler:
         config = self._sync_config.get("openstates_scrape", {})
         age_cfg = config.get("cookie_age_alert", {})
         if not (self.settings.cookie_age_alert_enabled and age_cfg.get("enabled", False)):
-            logger.info("cookie_age_alert: disabled — skipping")
+            publishes_here = self.settings.mi_cookie_publish_enabled and config.get("mi_cookie_publish", {}).get("enabled", False)
+            if age_cfg.get("enabled", False) and publishes_here:
+                # OPEN-188: this host publishes the cookie but the host gate is unset, which is how a 105-day-old cookie raised
+                # nothing. Loud, once per start-up. (A publish FAILURE still alerts: that is independent of this gate.)
+                logger.warning(
+                    "cookie_age_alert: OFF on this host although mi_cookie_publish is on (COOKIE_AGE_ALERT_ENABLED is not true): "
+                    "a stale published cookie will NOT alert. Set it on the one host that publishes; never on a second host."
+                )
+            else:
+                logger.info("cookie_age_alert: disabled — skipping")
             return
         hour, minute = map(int, age_cfg.get("sync_time_utc", "09:00").split(":"))
 
