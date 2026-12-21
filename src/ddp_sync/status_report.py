@@ -166,7 +166,8 @@ def scheduled_jobs() -> dict[str, Any]:
              "trigger": str(job.trigger)} for job in scheduler.scheduler.get_jobs()]
     jobs.sort(key=lambda j: (j["next_run"] is None, j["next_run"] or ""))
     return {"status": "running", "jobs": jobs, "openstates_cadence": getattr(scheduler, "_openstates_cadence", {}),
-            "scheduled_skipped": dict(getattr(scheduler, "_scheduled_skipped", {}))}  # states held on purpose by timing.<state>.scheduled_skip
+            "scheduled_skipped": dict(getattr(scheduler, "_scheduled_skipped", {})),  # states held on purpose by timing.<state>.scheduled_skip
+            "scrape_retries": getattr(scheduler, "pending_scrape_retries", list)()}  # OPEN-1789: one-shot retries waiting (state, due_at, attempt)
 
 
 async def collect() -> dict[str, Any]:
@@ -393,6 +394,9 @@ def format_text(data: dict[str, Any], now: datetime | None = None) -> str:
         lines.append(f"  {_clock(job['next_run']) if job.get('next_run') else 'paused':<16} {job['id']}")
     if len(scheduled.get("jobs") or []) > 12:
         lines.append(f"  ... and {len(scheduled['jobs']) - 12} more (GET /ddp-sync/v1/schedule)")
+    for r in scheduled.get("scrape_retries") or []:  # OPEN-1789: always shown, however many jobs are listed
+        lines.append(f"  {_clock(r['due_at']):<16} retry of {r['state']}'s scrape after a connection failure "
+                     f"(attempt {r['attempt']} of {r['max_attempts']}, for {r['day']})")
 
     lines += ["", "Recently finished:"]
     recent = data.get("recent", [])

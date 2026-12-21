@@ -419,6 +419,18 @@ openstates_scrape:
     max_attempts: 3
     backoff_secs: [900, 1800]         # PLACEHOLDER pending the OPEN-87 backoff decision
 
+  # OPEN-1789 (Ramon, 2026-12-21: "Add a second attempt later in the day"): a SCHEDULED state run whose collection never reached its
+  # source (the Fargate collection exited 1 and its log tail says ConnectTimeout / NewConnectionError: nothing collected, nothing loaded)
+  # is tried ONCE more `delay_minutes` later. One generic rule for every scraped state, no state named. Not `scrape_retry` above (the
+  # Mac's run-scrape.sh loop). Never for a run that finished, loaded anything, hit a WAF block, failed on data or a load, or was a manual
+  # trigger; never a second retry (a Redis record per state and scheduled day, kept 48 h); skipped, with a logged reason, when the state
+  # lock is held, the state is held by `scheduled_skip`, or its next scheduled run comes before the retry is due. Waits at the pause
+  # gate like any run. `enabled: false` turns it off; absent block = on with 720 min (a 02:00 UTC failure is tried again about 14:06 UTC).
+  # Read when a run fails and re-read by the SYNC-232 reload; no restart to change it.
+  retry_after_connection_failure:
+    enabled: true
+    delay_minutes: 720
+
   # OPEN-208: exactly one path owns a jurisdiction (PLAN-scraper-execution-migration.md §3).
   #
   # `run-scrape.sh`'s all-in-one collect-and-load keeps working the whole migration -- but

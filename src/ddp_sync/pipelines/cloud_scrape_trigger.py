@@ -547,6 +547,31 @@ def _newest_log_line_s(task_arn: str, fargate_cfg: dict, logs_client) -> float |
     return max(e.get("timestamp", 0) for e in events) / 1000.0
 
 
+def _collection_ended_on_connection_failure(
+    exit_code: int | None, error: str, task_arn: str, fargate_cfg: dict, logs_client
+) -> bool:
+    """OPEN-1789: did this failed collection end because the source never answered the connect? True only for the collector's
+    ordinary failure exit (1; 90 is the do-not-retry WAF exit) whose log tail names a connection failure
+    (`scrape_retry.CONNECTION_FAILURE_MARKERS`) and no WAF marker (`classify_failure_reason`). One read of the log's end; a log
+    that cannot be read means False, never a guess, and nothing here raises."""
+    from ddp_sync.pipelines import scrape_retry
+    from ddp_sync.pipelines.openstates_backfill import task_log_stream
+    from ddp_sync.pipelines.openstates_scrape import classify_failure_reason
+
+    if exit_code != scrape_retry.COLLECTION_FAILED_EXIT:
+        return False
+    try:
+        log_group, stream_name = task_log_stream(task_arn, fargate_cfg)
+        resp = (logs_client or _logs_client()).get_log_events(
+            logGroupName=log_group, logStreamName=stream_name, startFromHead=False, limit=scrape_retry.LOG_TAIL_EVENTS)
+        tail = "\n".join(str(e.get("message", "")) for e in resp.get("events") or [])
+    except Exception as e:  # noqa: BLE001 -- cannot tell: not a connection failure
+        logger.warning("cloud_scrape: could not read the failed collection's log tail", task_arn=task_arn, error=str(e))
+        return False
+    return (scrape_retry.log_shows_connection_failure(tail)
+            and classify_failure_reason(error, tail) == "nonzero_exit_other")
+
+
 class _UnreadableLogs:
     """Stands in for a CloudWatch Logs client that could not be built: every read raises, so the stall check reports
     it cannot read the log (and never stops the run) instead of the run failing over a client constructor."""
@@ -1000,7 +1025,7 @@ def _finish_after_launch(
             detail=detail,
         )
         _alert_scrape_failure(label, f"collection {error}: {detail}", duration)
-        return {
+        failed = {
             "success": False,
             "error": error,
             "failure_reason": classify_failure_reason(error, detail),
@@ -1008,6 +1033,9 @@ def _finish_after_launch(
             "duration_seconds": duration,
             "cloud_run_id": run_id,
         }
+        if _collection_ended_on_connection_failure(exit_code, error, task_arn, fargate_cfg, logs_client):
+            failed["connection_failure"] = True  # OPEN-1789: the scheduler may try the whole run once more later (scrape_retry.py)
+        return failed
 
     logger.info(
         "cloud_scrape: collection done, loading into RDS",
