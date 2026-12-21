@@ -229,6 +229,16 @@ class BillArtifactGenerationRequest(BaseModel):
             "62 incident chain this mode exists to prevent a repeat of."
         ),
     )
+    full_sweep: bool = Field(
+        default=False,
+        description=(
+            "SYNC-281. True: check EVERY bill of the session one by one (the old walk, with the per-bill rules), instead of "
+            "working only on the broker's bulk list of bills that lack an artifact for their latest version. A run is a full "
+            "sweep anyway once every `BILL_ARTIFACT_FULL_SWEEP_DAYS` days per session. The result's `candidate_mode` says "
+            "which it was (bulk | full_sweep | full_walk_fallback | explicit_list) and `candidate_stats` the bulk size beside "
+            "the per-bill count; with `dry_run` the same line is printed for a full sweep too."
+        ),
+    )
     background: bool = Field(
         default=False,
         description=(
@@ -381,6 +391,7 @@ async def trigger_bill_artifact_generation(
         broker_api_token=broker_api_token,
         bill_candidates=bill_candidates,
         require_trigger_enabled=x_ddp_automated_trigger,
+        full_sweep=body.full_sweep,
     )
 
     if body.background:

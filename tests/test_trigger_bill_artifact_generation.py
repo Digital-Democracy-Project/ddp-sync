@@ -146,6 +146,7 @@ def test_limit_above_former_ceiling_now_passes_through_uncapped():
         include_concept_statements=False, include_policy_statement=False, retry_failed=False, dry_run=False,
         broker_api_base=None, broker_api_token=None, bill_candidates=None,
         started_by="manual trigger",  # SYNC-178: a manual trigger is labelled so in `ddp-sync status`
+        candidate_mode="full_sweep",  # SYNC-281: no finished sweep is recorded for this session, so the run is a sweep
     )
 
 
@@ -167,6 +168,7 @@ def test_null_limit_means_no_limit_and_reaches_the_pipeline_as_none():
         include_concept_statements=False, include_policy_statement=False, retry_failed=False, dry_run=False,
         broker_api_base=None, broker_api_token=None, bill_candidates=None,
         started_by="manual trigger",  # SYNC-178: a manual trigger is labelled so in `ddp-sync status`
+        candidate_mode="full_sweep",  # SYNC-281: no finished sweep is recorded for this session, so the run is a sweep
     )
 
 
@@ -219,6 +221,7 @@ def test_valid_payload_returns_200_and_calls_pipeline_with_exact_args():
         include_concept_statements=False, include_policy_statement=False, retry_failed=False, dry_run=False,
         broker_api_base=None, broker_api_token=None, bill_candidates=None,
         started_by="manual trigger",  # SYNC-178: a manual trigger is labelled so in `ddp-sync status`
+        candidate_mode="full_sweep",  # SYNC-281: no finished sweep is recorded for this session, so the run is a sweep
     )
 
 

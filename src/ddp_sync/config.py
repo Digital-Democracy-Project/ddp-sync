@@ -333,6 +333,17 @@ class SyncSettings:
     # `lost` as before and one alert goes out, so a run that keeps taking ddp-sync down is not brought back forever.
     # 0 turns resuming off (every run is marked `lost` at a restart, as under SYNC-179).
     legbot_session_resume_max: int = 2
+    # SYNC-281: a LegBot session run asks the broker ONE bulk question ("which bills of this session lack an artifact for their
+    # latest version") instead of checking every bill; the old per-bill walk of the whole session is kept as a periodic full
+    # sweep, so a bug in the bulk read can never hide a bill for long. Every this many days a run (per jurisdiction+session) is
+    # a full sweep; 0 = every run is (the bulk list is off). One value for every state.
+    bill_artifact_full_sweep_days: int = 7
+    # SYNC-281: each bulk run re-checks this many random bills the bulk list did NOT include, with the per-bill rules, and
+    # logs a WARNING `bulk_candidate_under_inclusion` if any needs work (a finding for the broker route). 0 = off.
+    bill_artifact_bulk_audit_bills: int = 50
+    # SYNC-281: default OFF. When on, a bulk run and a dry run also read api-v3's latest version of every bill of the session
+    # (`GET /ddp/legbot/latest-versions`, OPEN-1788) and add a bill whose latest upstream version differs from the broker's.
+    bill_artifact_upstream_pairing_enabled: bool = False
     # SYNC-199: a draft under the cutoff whose closest Policies score at least the floor goes to LegBot's resolve_policy with
     # the top `shortlist` of them (at most 5). 0 (the default) = the judge is off and the step is exactly as before: it is
     # turned on in the production .env at the SYNC-184 rollout, after AGENTS-272 (LegBot) and BROKER-610 (broker) are
@@ -794,6 +805,22 @@ def _resume_max(raw: str | None) -> int:
     return value
 
 
+def _non_negative_int(raw: str | None, *, default: int, name: str) -> int:
+    """SYNC-281: fails safe like `_resume_max`: unset, blank, not a whole number or negative uses `default` (with a warning);
+    an explicit 0 is a real value (it turns the setting off)."""
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logging.getLogger(__name__).warning("%s=%r is not a whole number; using %s", name, raw, default)
+        return default
+    if value < 0:
+        logging.getLogger(__name__).warning("%s=%r is negative; using %s", name, raw, default)
+        return default
+    return value
+
+
 def _parse_trigger_limit(raw: str | None) -> int | None:
     """LEGBOT_SCRAPE_COMPLETION_TRIGGER_LIMIT (SYNC-103): unset or blank = no limit, a positive
     integer = that cap. Anything else raises, so a typo fails at startup instead of quietly
@@ -889,6 +916,12 @@ def _load_from_env() -> dict:
         ),
         "policy_statement_stop_after_failures": _stop_after_failures(os.getenv("POLICY_STATEMENT_STOP_AFTER_FAILURES")),
         "legbot_session_resume_max": _resume_max(os.getenv("LEGBOT_SESSION_RESUME_MAX")),
+        "bill_artifact_full_sweep_days": _non_negative_int(
+            os.getenv("BILL_ARTIFACT_FULL_SWEEP_DAYS"), default=7, name="BILL_ARTIFACT_FULL_SWEEP_DAYS"),
+        "bill_artifact_bulk_audit_bills": _non_negative_int(
+            os.getenv("BILL_ARTIFACT_BULK_AUDIT_BILLS"), default=50, name="BILL_ARTIFACT_BULK_AUDIT_BILLS"),
+        "bill_artifact_upstream_pairing_enabled": (
+            os.getenv("BILL_ARTIFACT_UPSTREAM_PAIRING_ENABLED", "false").lower() == "true"),
         "policy_statement_judge_shortlist": _judge_shortlist(os.getenv("POLICY_STATEMENT_JUDGE_SHORTLIST")),
         "policy_statement_concept_shortlist": _concept_shortlist(os.getenv("POLICY_STATEMENT_CONCEPT_SHORTLIST")),
         "policy_statement_judge_floor": _unit_interval(
