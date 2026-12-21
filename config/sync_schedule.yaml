@@ -664,10 +664,9 @@ openstates_scrape:
     day: sunday
     start_utc: "02:00"   # a newly scraped state lands here until it is given its own day below (SYNC-172)
   timing:
-    # FL: weekly floor while out of session; OPEN-140's dynamic_cadence raises it to nightly once
+    # FL (now Friday 17:00 UTC, see the SYNC-172 follow-up below): weekly floor while out of session; OPEN-140's dynamic_cadence raises it to nightly once
     # its run history shows new bills. No session list (SYNC-130): one run scrapes every session the
     # scrapers image marks "active", so a new session needs no edit here.
-    fl: {floor: weekly, day: sunday, start_utc: "02:00"}
     wa: {floor: nightly, start_utc: "02:30"}
     usa:
       floor: nightly
@@ -693,10 +692,8 @@ openstates_scrape:
     ga: {floor: weekly, day: friday, start_utc: "12:00"}
     nv: {floor: weekly, day: saturday, start_utc: "12:00"}
     or: {floor: weekly, day: saturday, start_utc: "12:00"}
-    # MI stays Sunday 02:00 (the ticket's layout). Nothing ties it to Sunday: mi_cookie_publish is monthly (day 1,
-    # 08:00) and the cloud run only refuses a missing or expiring cookie; it is kept where it is so its WAF history
-    # (OPEN-22 escalation) is not mixed with a day change.
-    mi: {floor: weekly, day: sunday, start_utc: "02:00"}
+    # MI left Sunday in the SYNC-172 follow-up (Wednesday 18:00 UTC, below). Nothing ties it to Sunday: mi_cookie_publish is monthly (day 1,
+    # 08:00) and the cloud run only refuses a missing or expiring cookie. Its WAF history (OPEN-22 escalation) counts runs, not weekdays.
     ar: {floor: weekly, day: tuesday, start_utc: "12:00"}   # SYNC-231 (HELD: add only after ar's first manual scrape has loaded and Ramon says go; the day is a proposal)
     nh: {floor: weekly, day: wednesday, start_utc: "12:00"}   # SYNC-250 (approved by Ramon 2026-12-15: New Hampshire on, Wednesdays)
     wi: {floor: weekly, day: thursday, start_utc: "12:00"}   # SYNC-252: Wisconsin weekly check Thursday 12:00 UTC (Ramon, 2026-12-10)
@@ -719,14 +716,52 @@ openstates_scrape:
     # the approval; live states need none). These are the states at `scraping` on that date, each kept on Sunday 02:00 UTC, which is exactly
     # what the default gave them, so nothing moves. They can be spread across the week later (SYNC-172). ar, de, oh and tx get theirs when
     # they go to `scraping`: until then they are not scraped at all (probing), and the guard test names any scraping state without one.
-    ak: {floor: weekly, day: sunday, start_utc: "02:00"}
-    ia: {floor: weekly, day: sunday, start_utc: "02:00"}
-    md: {floor: weekly, day: sunday, start_utc: "02:00"}
-    mn: {floor: weekly, day: sunday, start_utc: "02:00"}
-    mt: {floor: weekly, day: sunday, start_utc: "02:00"}
-    ok: {floor: weekly, day: sunday, start_utc: "02:00"}
-    sd: {floor: weekly, day: sunday, start_utc: "02:00"}
-
+    # (ak, ia, md, mn, mt, ok, sd were moved off Sunday by the SYNC-172 follow-up below; their entries are the approval, as before.)
+    # SYNC-172 follow-up (Ramon, /ask-me 2026-12-15: "yes, spread them across the week. let's keep the scrapes on Sunday for Ohio, New York and any of the other
+    # states where you were concerned about a runaway legbot 2026 run"): every state that sat on the Sunday 02:00 default (no entry) or on an explicit Sunday
+    # 02:00 entry (fl mi ak ia md mn mt ok sd) gets its own day below, one start per hour from 13:00 UTC, longest expected run first, so no two of these start
+    # together and none starts inside the Sunday 02:00-04:30 window, a nightly's start (01:30 in, 02:30 wa, 03:00 usa, 04:00 pa) or the 12:00 states above.
+    # Heavy first walks (ia ~11 h measured, me ~6 h, mn first load ~3 days) are one per day and never on the day of ma, la or sc. Hours per state and the
+    # table: the PR. KEPT on Sunday 02:00 (below): ny, oh, dc; nj is Monday 13:00 (decided).
+    mn: {floor: weekly, day: tuesday, start_utc: "13:00"}
+    hi: {floor: weekly, day: tuesday, start_utc: "14:00"}
+    sd: {floor: weekly, day: tuesday, start_utc: "15:00"}
+    vt: {floor: weekly, day: tuesday, start_utc: "16:00"}
+    id: {floor: weekly, day: tuesday, start_utc: "17:00"}
+    ca: {floor: weekly, day: tuesday, start_utc: "18:00"}
+    me: {floor: weekly, day: wednesday, start_utc: "13:00"}
+    mo: {floor: weekly, day: wednesday, start_utc: "14:00"}
+    ks: {floor: weekly, day: wednesday, start_utc: "15:00"}
+    ri: {floor: weekly, day: wednesday, start_utc: "16:00"}
+    ms: {floor: weekly, day: wednesday, start_utc: "17:00"}
+    mi: {floor: weekly, day: wednesday, start_utc: "18:00"}
+    mt: {floor: weekly, day: thursday, start_utc: "13:00"}
+    ok: {floor: weekly, day: thursday, start_utc: "14:00"}
+    il: {floor: weekly, day: thursday, start_utc: "15:00"}
+    ak: {floor: weekly, day: thursday, start_utc: "16:00"}
+    nm: {floor: weekly, day: thursday, start_utc: "17:00"}
+    de: {floor: weekly, day: thursday, start_utc: "18:00"}   # Thursday as Ramon chose 2026-12-15 ("NH Wednesday, DE Thursday", PR #395)
+    md: {floor: weekly, day: friday, start_utc: "13:00"}
+    ky: {floor: weekly, day: friday, start_utc: "14:00"}
+    ct: {floor: weekly, day: friday, start_utc: "15:00"}
+    co: {floor: weekly, day: friday, start_utc: "16:00"}
+    fl: {floor: weekly, day: friday, start_utc: "17:00"}
+    wy: {floor: weekly, day: friday, start_utc: "18:00"}
+    ia: {floor: weekly, day: saturday, start_utc: "13:00"}
+    wv: {floor: weekly, day: saturday, start_utc: "14:00"}
+    tx: {floor: weekly, day: saturday, start_utc: "16:00"}
+    nd: {floor: weekly, day: saturday, start_utc: "17:00"}
+    # Kept on Sunday 02:00 UTC on purpose (SYNC-172 follow-up, CAMS and LegBot upgrades 12-15; Ramon: "keep the scrapes on Sunday for Ohio, New York" and D.C.): each is a LegBot-on state whose current session ENDS
+    # 2026-12-31 or later and has no LegBot rows yet, so SYNC-243's finished-session filter does not protect it until 2027-01-01 00:00 UTC and a hand-off
+    # could run away (all paid): ny 2025-2026 (25,557 bills, ~158-217 h, ~$250), oh 136 (2,711, ~24 h, ~$93-110), dc 26 (2,058, ~12-17 h, ~$4-20).
+    # After 2027-01-01 these can move off Sunday in a follow-up. Written out so each approval is explicit (dc was at `scraping` when SYNC-223 asked for an entry; all 52 states are `live` on the ddp-open-states manifest as of 2026-12-20).
+    # nj: DECIDED (Ramon, /ask-me 2026-12-15: "A weekday, like Monday 12:00 UTC"), so it is NOT kept on Sunday. Its LegBot walk is a legitimate active-session run
+    # (11,736 bills, ~$10, ~95-110 h; session 222 ends 2027-12-31; Ramon: "New Jersey is not a problem ... we'll be processing bills in legbot for an active
+    # session"), so it needs no special handling. Monday 12:00 is MA's slot (15.4 h measured, ends ~03:30 Tuesday): nj takes the next free Monday start, 13:00.
+    nj: {floor: weekly, day: monday, start_utc: "13:00"}
+    ny: {floor: weekly, day: sunday, start_utc: "02:00"}
+    oh: {floor: weekly, day: sunday, start_utc: "02:00"}
+    dc: {floor: weekly, day: sunday, start_utc: "02:00"}
   # Sustained-blocking escalation (OPEN-22). Nothing before this distinguished a first-time
   # WAF block from MI having been blocked for a month straight -- every weekly failure got
   # the same per-run alert either way. Checks each jurisdiction's own rolling history of the

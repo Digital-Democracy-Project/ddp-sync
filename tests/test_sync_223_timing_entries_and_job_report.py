@@ -34,11 +34,13 @@ def test_every_state_at_scraping_on_2026_12_03_has_an_explicit_entry():
     assert [s for s in SCRAPING_ON_2026_12_03 if not REAL["timing"].get(s)] == []
 
 
-def test_the_new_entries_keep_exactly_what_the_default_gave_them():
-    """Same floor, day and time as DEFAULT_TIMING: approving them moves no run."""
+def test_the_new_entries_are_explicit_weekly_approvals():
+    """SYNC-223 kept them on Sunday 02:00. The SYNC-172 follow-up (2026-12-15) moved all but the ending-2026 LegBot states
+    off Sunday; each is still an explicit weekly entry (the approval the gate asks for). Which day is test_sync_172's."""
     for state in NEWLY_APPROVED:
-        assert scrape.state_timing(REAL, state) == scrape.state_timing({}, state) | {"sessions": []}, state
-        assert REAL["timing"][state] == {"floor": "weekly", "day": "sunday", "start_utc": "02:00"}
+        assert REAL["timing"][state]["floor"] == "weekly", state
+        assert scrape.scheduled_start_refusal(REAL, state) is None, state
+    assert REAL["timing"]["dc"] == {"floor": "weekly", "day": "sunday", "start_utc": "02:00"}  # kept on Sunday: LegBot, ends 2026-12-31
 
 
 def test_a_state_with_an_entry_that_is_still_probing_is_not_scheduled(tmp_path, monkeypatch):
@@ -71,16 +73,16 @@ def _manifest(tmp_path, monkeypatch, **statuses):
 
 
 def test_the_report_lists_scheduled_states_and_names_a_held_one(tmp_path, monkeypatch):
-    _manifest(tmp_path, monkeypatch, ak="scraping", zz="scraping", wa="live")
+    _manifest(tmp_path, monkeypatch, dc="scraping", zz="scraping", wa="live")
     lines, unexpected = job_report.report()
-    assert "scheduled ak sun 02:00" in lines and "scheduled wa * 02:30" in lines
+    assert "scheduled dc sun 02:00" in lines and "scheduled wa * 02:30" in lines
     assert any(x.startswith("held zz ") and "SYNC-223" in x for x in lines)
     assert unexpected == ["zz"]
     assert not any(x.startswith("scheduled zz") for x in lines)
 
 
 def test_the_report_exits_non_zero_for_an_unexpected_held_state_and_zero_when_it_is_allowed(tmp_path, monkeypatch, capsys):
-    _manifest(tmp_path, monkeypatch, ak="scraping", zz="scraping")
+    _manifest(tmp_path, monkeypatch, dc="scraping", zz="scraping")
     assert job_report.main([]) == 1
     assert job_report.main(["--allow-held", "zz"]) == 0
     assert "held zz" in capsys.readouterr().out
