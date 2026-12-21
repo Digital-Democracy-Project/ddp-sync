@@ -152,9 +152,20 @@ LABEL description="ddp-sync"
 # run of this job failed instantly, `exit_code_127`, `git: command not found` -- same class of
 # gap as libgdal32/poppler-utils above, a build-stage-only dependency assumption that turned out
 # to also be needed here, for a different runtime reason each time.
+#
+# tesseract-ocr + tesseract-ocr-eng: the OCR program and its English data, run as a subprocess by openstates-core's text
+# step (openstates/fulltext/ocr.py, `tesseract <page> stdout -l eng --psm ...`, LANGUAGE = "eng") to read scanned,
+# image-only PDFs (SYNC-284). The same toolchain (os-update, above) runs inside this container, and prod's read of 2026-12-21 is that OCR of scans needs it here. Found missing 2026-12-21:
+# the EC2 container had it only because prod had installed it BY HAND after a restart, so every recreate lost it and a
+# scan stayed an empty row until someone repeated the step. Same two packages as ddp-open-states' scrapers image
+# (its OPEN-1642). Debian's tesseract-ocr also pulls tesseract-ocr-osd (orientation data, ~10 MB, unused: no --psm 0
+# call), not a third language; no other tessdata package is installed, so do not add one. `pdftoppm`, also needed,
+# comes with poppler-utils above. The line after the apt layer fails the build if the binary or the data is missing.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libgdal32 poppler-utils git \
-    && rm -rf /var/lib/apt/lists/*
+        libgdal32 poppler-utils git tesseract-ocr tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/* \
+    && tesseract --version \
+    && tesseract --list-langs | grep -qx eng
 
 ENV PYTHONUNBUFFERED=1
 

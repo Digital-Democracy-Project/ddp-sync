@@ -544,6 +544,14 @@ import check) on the installed pair, so a scrapers commit that needs a newer cor
 instead of every load (found 2026-11-23: scrapers main at `a121b5dd` needed `openstates.utils.tls`, core `58205e01`+,
 while the pin was `9157b6b5`; 52 of 56 states failed to import). Guard: `tests/test_sync_188_scrapers_at_commit.py`.
 
+**OCR program in the image (SYNC-284).** openstates-core's text step runs `tesseract` as a subprocess to read scanned,
+image-only PDFs (`openstates/fulltext/ocr.py`, `-l eng`), so the final stage's apt layer installs `tesseract-ocr` and
+`tesseract-ocr-eng` (Debian also pulls `tesseract-ocr-osd`, orientation data it does not use) and the same `RUN` fails the
+build unless `tesseract --version` runs and `eng` is listed. A container recreate therefore keeps it: no by-hand
+`apt-get install` after a restart or recreate. **Do not** add another language package unless core's `LANGUAGE` changes,
+and do not install it by hand in a running container. Guard: `tests/test_sync284_tesseract_in_image.py` (it reads the real
+Dockerfile's final stage; the real `docker build` is run by hand on the test VM).
+
 ## A state's own collection task family (SYNC-217; `cloud_scrape_trigger.state_task_family`)
 
 **The one named exception to the BINDING RULE (Ramon, 2026-11-30, /ask-me on SYNC-217: "In the state list").** The manifest's `scrape.task_family` (optional; one generic value for any state) is the ECS task-definition family (or `family:revision`) that state's **collection** task runs on. `_fargate_config(config, jurisdiction)` reads it through `state_task_family(jurisdiction, root)` and puts it in the per-launch copy of `fargate_cfg` as `task_definition` (the in-flight record stores that copy, so a resume replays it); no value (the default for every state) leaves the shared `cloud_path.fargate.task_definition` exactly as it was. ddp-sync names no state and no family. Why it exists: California runs only on a California-only image (MariaDB inside the task, OPEN-1131/OPEN-1017), which needs its own family; the manifest names it and the image build registers it.
