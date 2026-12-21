@@ -232,3 +232,11 @@ async def test_the_session_walk_is_exactly_as_before_for_a_bill_with_no_version(
     assert "artifacts_unresolved" not in bill and not bill.get("error")
     assert summary["artifacts_failed"] == 2
     lookup.assert_awaited_once_with(UUID)  # the walk never asks for the reason
+
+
+def test_a_bare_prefix_with_nothing_after_it_is_a_400_not_a_lookup():
+    """pm-review: stripping must not turn `ocd-bill/` into an empty id that is looked up; the run refuses it (400) before any read."""
+    with patch("ddp_sync.api.routes.triggers.get_settings", return_value=_configured_settings()):
+        response = _make_authed_client().post("/trigger/legbot-analyze-bill-full", json={**_VALID_PAYLOAD, "bill_openstates_id": "ocd-bill/"},
+                                              headers={"X-DDP-Environment": "dev"})
+    assert response.status_code == 400 and "bill_openstates_id" in response.json()["detail"]
