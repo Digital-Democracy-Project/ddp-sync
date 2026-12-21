@@ -156,6 +156,7 @@ Gate column); the backfill and organizations are manual. See `CLAUDE.md` for the
 | Search refresh (SYNC-87) | After a jurisdiction's archive: `POST /ddp/search/refresh` on the RDS-backed api-v3 until drained | `openstates_archive.bill_search_refresh.enabled` (on in the checked-in file since 2026-10-05), plus `RDS_OPENSTATES_API_BASE`/`_KEY` (the real per-host gate) |
 | Backfill (SYNC-90) | `POST /trigger/knowledge-base-backfill/{jurisdiction}`: three default stages (current, prior-sessions, history; a `diffs` stage exists but is not run), checkpoint per jurisdiction and stage, blackout window 04:45-07:00 UTC | manual; `dry_run=true` default |
 | Reconcile plan (SYNC-95) | `POST /trigger/knowledge-base-reconcile/{jurisdiction}`: the dry run of the reconcile pass. Counts the archived bills the Redis version cache has no record of and estimates their documents, chunks, tokens and dollars from a sample of 20; writes nothing; the result is the log line `knowledge_base_reconcile_plan` | manual; always a dry run |
+| Ledger embed (SYNC-287) | `POST /trigger/knowledge-base-ledger-embed/{jurisdiction}?max_usd=N[&execute=true]`: the ledger pass (`_reconcile_from_ledger`, the hook's own code) for ONE state, on request, with a dollar cap, orphan deletion forced off. Dry run by default; answers 202 at once with a `run_id`, the plan and the run happen afterwards and are read with `GET /trigger/knowledge-base-ledger-embed/{run_id}`; `execute=true` takes the state's pipeline lock and embeds; the outcome is the log line `knowledge_base_ledger_embed_done` | manual; `max_usd` required; no new setting |
 | Organizations (SYNC-91) | `POST /trigger/knowledge-base-entities/organizations`; read from ddp-broker-py `/api/organizations/` (BROKER-144). Legislators are not embedded (SYNC-94) | manual; `dry_run=true` default |
 
 **Reconcile (SYNC-95, off by default).** The embedding hook only lists bills archived or changed since a
@@ -172,6 +173,35 @@ its knowledge-base entries no longer expire.
 own list of the documents each bill should have: a missing document, a source row that changed, and (with
 `delete_orphans`) a document no longer listed are all found on every run, with no watermark. Up to N bills
 are attempted per run. Dry-run it with `POST /trigger/knowledge-base-reconcile/{jurisdiction}?ledger=true`.
+
+**Ledger embed (SYNC-287): re-embed one state now, without a re-archive, with a dollar cap.** The archive hook above is the only
+thing that embeds on its own, and `?ledger=true` on the reconcile route only plans. `POST /trigger/knowledge-base-ledger-embed/{jurisdiction}?max_usd=N`
+runs the same ledger pass the hook runs for one state when you ask for it:
+
+| | reconcile route (`?ledger=true`) | backfill route | archive hook (ledger) | **ledger-embed route** |
+|---|---|---|---|---|
+| writes | never | yes, staged | yes | yes, only with `execute=true` |
+| what it embeds | nothing (plans) | whole stages, ignores `embedding_sessions` | missing and changed documents | missing and changed documents (the hook's code) |
+| cost limit | none needed | none | none (`max_bills_per_run` counts bills; 1,000,000 = no cap) | **`max_usd` required; refuses and stops at the cap** |
+| orphan deletion | counted if configured | no | only if `delete_orphans: true` | **never** |
+| when | on request | on request | after each archive | on request |
+
+- `max_usd` is required and positive (422 otherwise). It is an ESTIMATE, not a billed amount: the same formula as the dry run (4 characters per token,
+  $0.13 per million tokens). The plan's `estimate.usd` is a 20-bill sample extrapolated, an order of magnitude, and it counts a changed bill at its full
+  size. If it is above `max_usd` the run does not start (422). While running, each bill is sized first (the characters of the documents the version
+  record does not have or whose text hash differs); a bill that would take the running estimated spend over `max_usd` is not embedded and the run stops
+  cleanly (`stopped_reason=cap_reached`). The spend that counts is what was really embedded. Real billing can differ by the estimate's error.
+- Always 202 with a `run_id` (the plan of a big state reads every ledger page and a sample of bill details with no overall time limit, so no request waits for it). The record is SYNC-280's mechanism (the same Redis store methods, record shape and heartbeat, its own key prefix; `lost` after 10 minutes without a heartbeat): `GET /trigger/knowledge-base-ledger-embed/{run_id}` returns `status` (queued, running, completed, partial, failed, lost), `error` (`estimate_over_cap`, `plan_error:<why>`, `state_busy`, `pipeline_error`, or the stop reason of a partial run) and `result` (`plan`, `would_embed`, and `run` when it embedded). A restart ends the run (marked `lost`); call again.
+- Dry run by default: no `execute=true`, no write, no lock; the record's `result` is the plan and `would_embed`. Run it, read it, then repeat with `execute=true`.
+- `execute=true` takes the state's pipeline lock (the one scrape and archive hold): 409 while any of them, or another run of this route, holds it. The
+  lock is held until the run ends. The sessions are the manifest's `enrollment.embedding_sessions` (none listed = every stored session), as in the hook.
+- Resume: no checkpoint of its own. A document the run embedded is recorded in the version records and drops out of the next ledger comparison, so after a
+  `cap_reached`, `failed_bills_limit` (20 failed bills) or a crash, call again (with a higher `max_usd` if the cap stopped it) and it continues. Bills are
+  read in ledger order; a bill that failed stays out of step and is tried again.
+- Result: `knowledge_base_ledger_embed_start` (the plan) and `knowledge_base_ledger_embed_done` (`estimated_usd_spent`, `documents_embedded`,
+  `documents_new`, `documents_reembedded`, `bills_skipped_unchanged`, `bills_failed`, `orphans_seen`, `orphans_deleted` (always 0), `stopped_reason`
+  `done` | `cap_reached` | `failed_bills_limit` | `error`, `bills_not_reached`). `documents_new` and `documents_reembedded` count bills that finished clean.
+- Which host: the one with `KNOWLEDGE_BASE_INDEX_NAME` set (EC2). It needs this code in the image and the embedding settings it already has.
 
 New setting: `KNOWLEDGE_BASE_INDEX_NAME` (env, default unset = disabled; per host, never on the
 votebot/ddp-api instance). Redis keys: `ddp:bill_version:{ocd_bill_id}` (bills),
@@ -237,6 +267,8 @@ The `/sync/unified` endpoint accepts optional `target` and `all_sessions` parame
 | POST | `/trigger/openstates-scrape/{target}` | Trigger an OpenStates scrape job immediately (returns 202, runs in background) |
 | POST | `/trigger/knowledge-base-backfill/{jurisdiction}` | SYNC-90: staged, resumable backfill of the `ddp-knowledge-base` index (`stage=`, `dry_run=true` default, `restart=`); 202, results in the log |
 | POST | `/trigger/knowledge-base-reconcile/{jurisdiction}` | SYNC-95: dry run of the reconcile pass (unrecorded bills and an estimated cost from a sample); 202, result in the log as `knowledge_base_reconcile_plan` |
+| POST | `/trigger/knowledge-base-ledger-embed/{jurisdiction}` | SYNC-287: the ledger pass for one state with a dollar cap (`max_usd` required, `execute=true` to write); 202 with a `run_id` at once, the plan and outcome in the record read by `GET /trigger/knowledge-base-ledger-embed/{run_id}` and in the log as `knowledge_base_ledger_embed_done` |
+| GET | `/trigger/knowledge-base-ledger-embed/{run_id}` | SYNC-287: the record of a ledger embed run (status, error, result) |
 | POST | `/trigger/knowledge-base-entities/organizations` | SYNC-91: embed organizations into `ddp-knowledge-base` (`dry_run=true` default); 202, totals in the log. Any other entity, including `legislators`, is a 404 (SYNC-94) |
 
 `/trigger/docker-cleanup` — SYNC-119: run the nightly Docker cleanup (ddp-agents `deployment/scripts/docker-prune.sh`) once now (202), with the scheduled run's timeout and failure alert. Only on a host with `DOCKER_CLEANUP_ENABLED=true` (default off; 409 otherwise).
