@@ -747,7 +747,12 @@ async def _process_bill_inner(
     include_policy_statement: bool = False,
     force_org_research: bool = False,
     bill_slot: _BillSlot | None = None,
+    report_unresolved_version: bool = False,
 ) -> dict:
+    """`report_unresolved_version` (SYNC-288): set only by the staff one-bill run (`run_single_bill_full`). A bill whose current
+    version identity cannot be read is then reported as unresolved (`artifacts_unresolved`, `error` "no_version_identity: ...") for
+    a real run and a dry run alike, instead of every requested type landing in `artifacts_failed` with no error. The session walk
+    never sets it, so its counts, its log lines and `artifacts_failed` are exactly as before."""
     gov_id = candidate["gov_id"]
     bill_openstates_id = candidate["bill_openstates_id"]
     bill_started = time.monotonic()
@@ -759,6 +764,7 @@ async def _process_bill_inner(
         "artifacts_declined": [],  # SYNC-248: LegBot read the text and declined (decline_kind=model_decline); not a failure
         "artifacts_skipped_failed_previously": [],
         "artifacts_not_applicable": [],
+        **({"artifacts_unresolved": []} if report_unresolved_version else {}),  # SYNC-288: one-bill run only
         "artifact_durations_seconds": {},
         "org_research_dispatched": False,
         "org_research_skipped_reason": None,
@@ -966,9 +972,15 @@ async def _process_bill_inner(
     # this extra lookup.
     version = None
     if needs_dispatch or include_org_research:
-        version = await get_current_version_identity(bill_openstates_id)
+        why: dict = {}
+        version = await (get_current_version_identity(bill_openstates_id, why=why) if report_unresolved_version
+                         else get_current_version_identity(bill_openstates_id))
         if version is None:
             _log_bill_skipped(run_id, gov_id, "no_version_identity")  # the per-piece warning below stays, once per type
+            if report_unresolved_version:
+                # SYNC-288: a bill with no readable version is a problem the caller must see, in a preview as in a real run: an
+                # error (not only a per-type warning) and its own field, never mixed into artifacts_failed (real dispatch failures)
+                result["error"] = f"no_version_identity: {why.get('reason') or 'version identity not resolved'}"
 
     # SYNC-21 (PLAN-local-openstates-migration.md §3.6): make sure a Bill row
     # exists in ddp-broker-py before dispatching any real LegBot analysis for
@@ -1051,7 +1063,9 @@ async def _process_bill_inner(
             await bill_slot.hold()
 
     org_task: asyncio.Task | None = None
-    if include_org_research:
+    if include_org_research and report_unresolved_version and version is None:
+        result["org_research_skipped_reason"] = "no_current_version_resolved"  # SYNC-288: a dry run said "dispatched" here
+    elif include_org_research:
         org_task = asyncio.create_task(_run_org_research(
             bill_openstates_id=bill_openstates_id,
             gov_id=gov_id,
@@ -1077,6 +1091,9 @@ async def _process_bill_inner(
     # next artifact_type', which per-artifact is the same thing.
     async def _dispatch_artifact(artifact_type: str) -> None:
         nonlocal text_seen
+        if report_unresolved_version and version is None:
+            result["artifacts_unresolved"].append(artifact_type)  # SYNC-288: dry run and real run agree; `error` is already set
+            return
         if dry_run:
             result["artifacts_generated"].append(artifact_type)
             return  # next artifact_type
@@ -2078,6 +2095,7 @@ async def run_single_bill_full(
             broker_api_base=broker_api_base,
             broker_api_token=broker_api_token,
             force_org_research=force_org_research,
+            report_unresolved_version=True,  # SYNC-288
             requested_via="staff single-bill run",
             **({"request_id": request_id, "redo": redo} if request_id is not None else {}),
         )
