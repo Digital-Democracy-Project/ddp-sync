@@ -68,6 +68,7 @@ from ddp_sync.pipelines.bill_artifact_generation import (
     generate_and_store_bill_changelog,
     is_model_decline,
 )
+from ddp_sync.pipelines.bulk_candidates import build_bulk_candidates, bulk_kinds_for
 from ddp_sync.pipelines.bill_organization_position_research import (
     generate_and_store_bill_organization_positions,
 )
@@ -1348,8 +1349,16 @@ async def run_legbot_pipeline(
     broker_api_token: str | None = None,
     bill_candidates: list[dict] | None = None,
     started_by: str = "trigger",
+    candidate_mode: str = "full_sweep",
 ) -> dict:
     """Fill in whatever's missing, for every bill in one jurisdiction/session.
+
+    candidate_mode (SYNC-281): "bulk" works only on the bills the broker's needs-work list names (pipelines/bulk_candidates.py);
+    "full_sweep" (the default, what every run did before) lists and checks every bill of the session. A bulk run that cannot
+    get a trustworthy list, or that asks for nothing the list can answer, walks the whole session and reports
+    `candidate_mode` "full_walk_fallback" (loud WARNING when it failed); an explicit `bill_candidates` list reports
+    "explicit_list". The per-bill rules run for every candidate in every mode. The summary carries `candidate_mode` and
+    `candidate_stats`.
 
     bill_candidates (SYNC-63): optional explicit list of bills to process,
     as an alternative to scanning the whole jurisdiction/session for
@@ -1640,18 +1649,11 @@ async def run_legbot_pipeline(
             # already supplied their own complete list.
             candidates = list(bill_candidates)
             truncated = False
+            candidate_mode_used, candidate_stats = "explicit_list", None
         else:
-            # Request limit + 1 so truncated is actually computable: if more than
-            # `limit` candidates come back, we know more exist beyond what's
-            # considered, without misreporting a specific further count (a
-            # limit + 1 probe only proves "more than limit exist"). SYNC-103: with no
-            # limit, every candidate is considered and nothing is truncated.
-            # SYNC-212: not while paused (api-v3 or the broker may be rebuilding); counted as held while it runs
-            candidates = await run_pause.light_read(list_current_session_bill_candidates(
-                jurisdiction_iso2,
-                session_code=session_code,
-                limit=None if limit is None else limit + 1,
-            ))
+            candidates, candidate_mode_used, candidate_stats = await _list_session_candidates(
+                jurisdiction_iso2, session_code, limit, candidate_mode, artifact_types, include_policy_statement,
+                retry_failed, dry_run, broker_api_base, broker_api_token)
             truncated = limit is not None and len(candidates) > limit
             if limit is not None:
                 candidates = candidates[:limit]
@@ -1661,6 +1663,12 @@ async def run_legbot_pipeline(
         raise
     bills_considered = len(candidates)
     activity.set_total(run_id, bills_considered)
+    # SYNC-281: how the candidates were found, and (bulk, or a dry run) the bulk size beside the per-bill count
+    candidate_stats = {"mode": candidate_mode_used, **(candidate_stats or {})}
+    if candidate_mode_used == "full_sweep":
+        candidate_stats.setdefault("per_bill_count", bills_considered if not truncated else None)
+    logger.info("session_pipeline_candidate_stats", run_id=run_id, jurisdiction_iso2=jurisdiction_iso2,
+                session_code=session_code, dry_run=dry_run, **candidate_stats)
 
     # Bounded concurrency (2026-08-18, made process-wide by SYNC-72 on
     # 2026-09-20): several bills' own _process_bill calls run at once
@@ -1759,6 +1767,8 @@ async def run_legbot_pipeline(
         "bills_processed": len(results) - not_started - ensure_failed,
         "bills_ensure_failed": ensure_failed,  # SYNC-245: the broker refused to ensure the bill: no artifact, not processed
         "truncated": truncated,
+        "candidate_mode": candidate_mode_used,  # SYNC-281: bulk | full_sweep | full_walk_fallback | explicit_list
+        "candidate_stats": candidate_stats,
         "duration_seconds": round(time.monotonic() - run_started, 3),
         "peak_memory_mb": round(_peak_memory_mb(), 1),
         "bills_skipped_empty": sum(1 for r in results if r.get("skipped_empty_bill")),  # SYNC-241
@@ -1808,6 +1818,56 @@ async def run_legbot_pipeline(
         logger.info("session_pipeline_policy_statement_run_status", run_id=run_id, status=status, bills_failed=failed_bills,
                     bills_not_started=not_started, stopped_early=breaker.reason, first_failure=breaker.first_failure)
     return summary
+
+
+async def _list_session_candidates(
+    jurisdiction_iso2: str, session_code: str, limit: int | None, candidate_mode: str, artifact_types: list[str],
+    include_policy_statement: bool, retry_failed: bool, dry_run: bool, broker_api_base: str | None,
+    broker_api_token: str | None,
+) -> tuple[list[dict], str, dict | None]:
+    """SYNC-281: the run's candidate bills and how they were found: (candidates, mode used, candidate_stats). Up to limit + 1
+    candidates come back (the caller computes `truncated` from the extra one).
+
+    "bulk" asks the broker's needs-work list (see bulk_candidates.py). It answers only the bulk kinds of a run without a
+    policy_statement step; for any other run it is not applicable, and a list that fails or does not reconcile is not
+    trusted: both walk the whole session, as every run did before (`full_walk_fallback`; the failure is a WARNING). A dry run
+    that walks the whole session also reads the bulk list (without walking the bills the broker lacks) so one dry run prints
+    both numbers (`candidate_stats`)."""
+    kinds = bulk_kinds_for(artifact_types)
+    applicable = bool(kinds) and not include_policy_statement
+    stats: dict | None = None
+
+    async def full_walk() -> list[dict]:
+        # Request limit + 1 so truncated is actually computable: if more than `limit` candidates come back, we know more
+        # exist beyond what's considered, without misreporting a specific further count. SYNC-103: with no limit, every
+        # candidate is considered and nothing is truncated.
+        # SYNC-212: not while paused (api-v3 or the broker may be rebuilding); counted as held while it runs
+        return await run_pause.light_read(list_current_session_bill_candidates(
+            jurisdiction_iso2, session_code=session_code, limit=None if limit is None else limit + 1))
+
+    if candidate_mode == "bulk" and applicable:
+        try:
+            built = await run_pause.light_read(build_bulk_candidates(
+                jurisdiction_iso2, session_code, kinds, retry_failed=retry_failed,
+                broker_api_base=broker_api_base, broker_api_token=broker_api_token))
+            return built.candidates if limit is None else built.candidates[:limit + 1], "bulk", built.stats
+        except Exception as exc:  # noqa: BLE001 - never an empty or partial list: the whole session is walked instead
+            logger.warning("bulk_candidates_failed_full_walk_fallback", jurisdiction_iso2=jurisdiction_iso2,
+                           session_code=session_code, error=str(exc), error_type=type(exc).__name__)
+            return await full_walk(), "full_walk_fallback", {"fallback_reason": str(exc)}
+    if candidate_mode == "bulk":
+        logger.info("bulk_candidates_not_applicable_full_walk", jurisdiction_iso2=jurisdiction_iso2, session_code=session_code)
+        return await full_walk(), "full_walk_fallback", {"fallback_reason": "bulk_not_applicable"}
+    candidates = await full_walk()
+    if dry_run and applicable:
+        try:
+            built = await run_pause.light_read(build_bulk_candidates(
+                jurisdiction_iso2, session_code, kinds, retry_failed=retry_failed, walk_missing=False,
+                broker_api_base=broker_api_base, broker_api_token=broker_api_token))
+            stats = built.stats
+        except Exception as exc:  # noqa: BLE001 - the numbers are a measurement, never a reason to fail the dry run
+            stats = {"bulk_error": str(exc)}
+    return candidates, "full_sweep", stats
 
 
 async def _polled_bill_ids(jurisdiction_iso2: str, broker_api_base: str | None, broker_api_token: str | None) -> set[str]:

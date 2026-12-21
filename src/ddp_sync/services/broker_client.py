@@ -1951,6 +1951,59 @@ async def list_stale_bill_artifacts(
     return resp.json()
 
 
+async def list_bill_artifacts_needs_work(
+    *,
+    jurisdiction: str,
+    session_code: str,
+    kinds: list[str],
+    after: int = 0,
+    limit: int = 1000,
+    include_covered: bool = False,
+    broker_api_base: str | None = None,
+    broker_api_token: str | None = None,
+) -> dict:
+    """SYNC-281: one page of the broker's "needs work" list (BROKER-921): the bills of one session that lack, for their LATEST
+    version, an artifact of one of `kinds`. Calls GET /api/bill-artifacts/needs-work/ (service token), same `after` / `limit`
+    / `next_after` cursor style as `list_stale_bill_artifacts`. Stale model/prompt pins are NOT in this list (`/stale/` keeps
+    them; Ramon, SYNC-205: a redo is state by state, on request).
+
+    Returns {"results": [{"bill_openstates_id", "gov_id", "latest_version_id", "version_note", "version_date",
+    "needs": [{"kind", "reason"}]}], "next_after": int | None, "session_bills_in_broker": int, "bills_up_to_date": int,
+    "bills_listed_total": int}. `reason` is missing / rejected / failed / unknown_version. With `include_covered` the
+    up-to-date bills are returned too, with an empty `needs` (and `version_ordinal`). The three counts are keys of the answer
+    (the page header); ddp-sync checks `bills_up_to_date + bills_listed_total == session_bills_in_broker`.
+
+    Raises:
+        BrokerClientError: ddp-broker-py unreachable or rejected the read. A 404 means a broker that predates BROKER-921.
+    """
+    settings = get_settings()
+    resolved_api_base = broker_api_base if broker_api_base is not None else settings.ddp_broker_api_base
+    resolved_api_token = broker_api_token if broker_api_token is not None else settings.ddp_broker_api_token
+    if not resolved_api_base:
+        raise BrokerClientError("DDP_BROKER_API_BASE is not configured — cannot read the needs-work BillArtifact list.")
+
+    params = {"jurisdiction": jurisdiction, "session": session_code, "kinds": ",".join(kinds), "after": after,
+              "limit": limit}
+    if include_covered:
+        params["include_covered"] = "true"
+    async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
+        try:
+            resp = await client.get(f"{resolved_api_base}/api/bill-artifacts/needs-work/",
+                                    headers={"Authorization": f"Bearer {resolved_api_token}"}, params=params)
+        except httpx.RequestError as exc:
+            raise BrokerClientError(f"ddp-broker-py unreachable: {exc}") from exc
+    if resp.status_code >= 400:
+        raise BrokerClientError(
+            f"ddp-broker-py rejected the needs-work BillArtifact read ({resp.status_code}): {resp.text}")
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        raise BrokerClientError("ddp-broker-py returned a non-JSON needs-work body") from exc
+    if not isinstance(body, dict) or not isinstance(body.get("results"), list):
+        raise BrokerClientError("ddp-broker-py returned an unexpected needs-work body")
+    return body
+
+
 async def get_bill_organization_positions_status(
     *,
     bill_openstates_id: str,

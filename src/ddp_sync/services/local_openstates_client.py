@@ -1037,6 +1037,70 @@ async def list_current_session_bill_candidates(
     return candidates if limit is None else candidates[:limit]
 
 
+async def count_current_session_bills(jurisdiction_iso2: str, *, session_code: str) -> int:
+    """SYNC-281: how many bills api-v3 lists for a session (the bill list's own `total_items`, one request of one row), with
+    the SAME filter `list_current_session_bill_candidates` uses (jurisdiction, session, `bill_types_only`): the number the
+    old per-bill walk would examine. Raises `NoOpenStatesRoute` / `CandidateListError` like the lister (a count that cannot be
+    read must never read as 0)."""
+    api_base, api_key = api_v3(get_settings(), jurisdiction_iso2)
+    params = {"jurisdiction": jurisdiction_iso2.upper(), "session": session_code, "bill_types_only": "true", "per_page": "1"}
+    try:
+        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
+            resp = await client.get(f"{api_base}/bills", params=params, headers=_auth_headers(api_key))
+    except httpx.RequestError as exc:
+        raise CandidateListError(f"api-v3 at {api_base} unreachable for the {jurisdiction_iso2} bill count: {exc}") from exc
+    if resp.status_code >= 400:
+        raise CandidateListError(f"api-v3 at {api_base} answered {resp.status_code} to the {jurisdiction_iso2} bill count")
+    try:
+        total = (resp.json().get("pagination") or {}).get("total_items")
+    except (ValueError, AttributeError) as exc:
+        raise CandidateListError(f"api-v3 at {api_base} sent a non-JSON bill count for {jurisdiction_iso2}") from exc
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        raise CandidateListError(f"api-v3 at {api_base} sent no usable bill count for {jurisdiction_iso2}")
+    return total
+
+
+_LATEST_VERSIONS_PAGE_LIMIT = 500
+
+
+async def list_latest_versions(jurisdiction_iso2: str, session_code: str, *, api_base: str,
+                               api_key: str = "") -> dict[str, dict] | None:
+    """SYNC-281 / OPEN-1788: api-v3's latest version of every bill of one session, no raw text: `{bare ocd_bill_id:
+    {"note", "date"}}` from `GET /ddp/legbot/latest-versions?jurisdiction=&session=&after=&limit=` (keyset-paged, modelled on
+    `/ddp/embedding/ledger`; each result has `ocd_bill_id` and `latest_version {note, date}`, the page has `next_after`).
+    A bill with no usable version has `latest_version` null and is left out. Returns None when it cannot be read completely
+    (no base, a failed page, a malformed entry, an api-v3 without the route: a 404 is a failed read), never a partial map:
+    "not on it" proves nothing from a partial list. Never raises. NOT BUILT in api-v3 yet; used only behind
+    `bill_artifact_upstream_pairing_enabled`."""
+    if not api_base:
+        return None
+    headers = {"x-api-key": api_key} if api_key else {}
+    latest: dict[str, dict] = {}
+    after: str | None = None
+    while True:
+        params = {"jurisdiction": jurisdiction_iso2.upper(), "session": session_code,
+                  "limit": str(_LATEST_VERSIONS_PAGE_LIMIT)}
+        if after:
+            params["after"] = after
+        data = await _get_json_with_retry(f"{api_base}/ddp/legbot/latest-versions", params, headers,
+                                          {"jurisdiction": jurisdiction_iso2, "after": after})
+        results = data.get("results") if data else None
+        if not isinstance(results, list):
+            return None
+        for bill in results:
+            try:
+                version = bill["latest_version"]
+                if version:
+                    latest[str(bill["ocd_bill_id"]).rsplit("/", 1)[-1]] = {
+                        "note": version.get("note"), "date": version.get("date")}
+            except (KeyError, TypeError, AttributeError):
+                logger.warning("api-v3 returned a malformed latest-version entry", jurisdiction=jurisdiction_iso2)
+                return None
+        after = data.get("next_after")
+        if not after:
+            return latest
+
+
 async def resolve_touched_sessions(
     jurisdiction_iso2: str,
     *,

@@ -33,6 +33,10 @@ KB_EMBED_WATERMARK_TTL = 86400 * 30  # 30 days
 # SYNC-90: per-jurisdiction-and-stage checkpoint of the knowledge-base backfill (a JSON object).
 KB_BACKFILL_CHECKPOINT_PREFIX = "ddp:kb_backfill:"
 KB_BACKFILL_CHECKPOINT_TTL = 86400 * 90  # 90 days
+# SYNC-281: per-(jurisdiction, session) time of the last LegBot full sweep that finished (an ISO timestamp). NO expiry on
+# purpose: an expiry shorter than the sweep interval would read as "never swept" and make every run a sweep, and the
+# interval itself is a setting (`bill_artifact_full_sweep_days`); the key is a few bytes per session.
+LEGBOT_FULL_SWEEP_PREFIX = "ddp:legbot_full_sweep:"
 BILL_STATUS_PREFIX = "ddp:bill_status:"
 BILL_STATUS_TTL = 86400 * 90  # 90 days
 FLOW_STATUS_PREFIX = "ddp:flow:"
@@ -520,6 +524,29 @@ class RedisStore:
         except Exception as e:
             logger.error("Redis: failed to get bill version", webflow_id=webflow_id, error=str(e))
         return None
+
+    # -- LegBot full sweep (SYNC-281) --
+
+    async def get_legbot_full_sweep(self, jurisdiction: str, session: str) -> str | None:
+        """ISO timestamp of the last finished full sweep of this session, or None (never, or Redis could not be read)."""
+        if not self._client:
+            return None
+        try:
+            value = await self._client.get(f"{LEGBOT_FULL_SWEEP_PREFIX}{jurisdiction.upper()}:{session.upper()}")
+            return value.decode() if isinstance(value, bytes) else value
+        except Exception as e:
+            logger.error("Redis: failed to get legbot full sweep", jurisdiction=jurisdiction, session=session, error=str(e))
+            return None
+
+    async def set_legbot_full_sweep(self, jurisdiction: str, session: str, iso_timestamp: str) -> bool:
+        if not self._client:
+            return False
+        try:
+            await self._client.set(f"{LEGBOT_FULL_SWEEP_PREFIX}{jurisdiction.upper()}:{session.upper()}", iso_timestamp)
+            return True
+        except Exception as e:
+            logger.error("Redis: failed to set legbot full sweep", jurisdiction=jurisdiction, session=session, error=str(e))
+            return False
 
     # -- Knowledge-base embedding watermark (SYNC-83) --
 

@@ -447,6 +447,7 @@ async def test_bill_candidates_empty_list_is_a_valid_zero_bill_no_op():
     mock_lister.assert_not_awaited()
     assert result == {
         "bills_considered": 0, "bills_processed": 0, "bills_ensure_failed": 0, "truncated": False,
+        "candidate_mode": "explicit_list", "candidate_stats": {"mode": "explicit_list"},  # SYNC-281
         "duration_seconds": result["duration_seconds"],
         "peak_memory_mb": result["peak_memory_mb"],
         "bills_skipped_empty": 0,

@@ -156,6 +156,40 @@ def _lock_key(jurisdiction_iso2: str, session_code: str) -> str:
     return f"{_LOCK_KEY_PREFIX}{jurisdiction_iso2.upper()}:{session_code.upper()}"
 
 
+async def _candidate_mode(redis_store, jurisdiction_iso2: str, session_code: str, *, force: bool, settings) -> str:
+    """SYNC-281: "full_sweep" (check every bill, the old walk) or "bulk" (only the broker's needs-work list). A sweep when the
+    caller forces it, when `bill_artifact_full_sweep_days` is 0, or when this session's last finished sweep (a Redis key that
+    survives restarts and never expires) is missing, unreadable, in the future or `bill_artifact_full_sweep_days` old.
+    Anything unreadable means a sweep: the safe direction. One rule for every state."""
+    if force or settings.bill_artifact_full_sweep_days <= 0:
+        return "full_sweep"
+    try:
+        raw = await redis_store.get_legbot_full_sweep(jurisdiction_iso2, session_code)
+        last = datetime.fromisoformat(raw) if raw else None
+    except Exception:  # noqa: BLE001 - a Redis blip or a bad value: sweep
+        return "full_sweep"
+    if last is None:
+        return "full_sweep"
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    age_days = (datetime.now(timezone.utc) - last).total_seconds() / 86400
+    return "full_sweep" if age_days < 0 or age_days >= settings.bill_artifact_full_sweep_days else "bulk"
+
+
+async def _record_full_sweep(redis_store, jurisdiction_iso2: str, session_code: str, result: dict, *, limit: int | None,
+                             dry_run: bool) -> None:
+    """SYNC-281: remember the time of a full sweep that really covered the session: a real run (not a dry run) of every bill
+    (no limit, nothing cut off) that was not stopped early and did not end partial or failed. Never raises."""
+    if (dry_run or limit is not None or result.get("candidate_mode") != "full_sweep" or result.get("truncated")
+            or result.get("stopped_early") or result.get("status") in ("partial", "failed")):
+        return
+    try:
+        await redis_store.set_legbot_full_sweep(jurisdiction_iso2, session_code, datetime.now(timezone.utc).isoformat())
+    except Exception as e:  # noqa: BLE001 - the next run is then a sweep again, which is safe
+        logger.warning("legbot_full_sweep_not_recorded", jurisdiction_iso2=jurisdiction_iso2, session_code=session_code,
+                       error=str(e))
+
+
 async def trigger_scraper_session_pipeline(
     jurisdiction_iso2: str,
     session_code: str,
@@ -171,6 +205,7 @@ async def trigger_scraper_session_pipeline(
     broker_api_token: str | None = None,
     bill_candidates: list[dict] | None = None,
     require_trigger_enabled: bool = True,
+    full_sweep: bool = False,
 ) -> dict[str, Any]:
     """Overlap-safe entry point for both an automated scraper/archive-
     completion caller AND (OPEN-290) a manual dispatch via
@@ -189,6 +224,10 @@ async def trigger_scraper_session_pipeline(
     flipping it off would silently break the manual endpoint too. Pass
     False for a manual/human-reviewed call; the lock itself (below) still
     always applies regardless of this flag's value.
+
+    full_sweep (SYNC-281): force this run to be a full sweep (every bill of the session checked one by one) instead of
+    working only on the broker's bulk list. Without it a run is a sweep only when the session's last finished sweep is
+    older than `bill_artifact_full_sweep_days` (see `_candidate_mode`); the result's `candidate_mode` says which it was.
 
     Never raises: mirrors run_votebot_eval's own "always return a dict,
     caller decides what to do with success=False" convention, since this is
@@ -290,6 +329,8 @@ async def trigger_scraper_session_pipeline(
     try:
         from ddp_sync.pipelines.session_pipeline_runner import run_legbot_pipeline
 
+        candidate_mode = (await _candidate_mode(redis_store, jurisdiction_iso2, session_code, force=full_sweep, settings=settings)
+                          if bill_candidates is None else "full_sweep")
         result = await run_legbot_pipeline(
             jurisdiction_iso2,
             session_code,
@@ -305,7 +346,9 @@ async def trigger_scraper_session_pipeline(
             bill_candidates=bill_candidates,
             # SYNC-178: require_trigger_enabled is the automated caller's flag (the archive hook, EC2's call)
             started_by="automated, after an archive" if require_trigger_enabled else "manual trigger",
+            candidate_mode=candidate_mode,
         )
+        await _record_full_sweep(redis_store, jurisdiction_iso2, session_code, result, limit=limit, dry_run=dry_run)
         logger.info(
             "scraper_triggered_legbot_complete",
             run_id=run_id,
@@ -387,7 +430,7 @@ RESUME_MAX_BILL_CANDIDATES = 2000  # a caller-supplied bill list is kept in the 
 def session_run_request(*, artifact_types: list[str], include_org_research: bool, limit: int | None,
                         include_concept_statements: bool, include_policy_statement: bool, retry_failed: bool, dry_run: bool,
                         bill_candidates: list[dict] | None, require_trigger_enabled: bool,
-                        environment: str | None) -> dict[str, Any]:
+                        environment: str | None, full_sweep: bool = False) -> dict[str, Any]:
     """What a background run was asked to do, as saved in its record (SYNC-211). `resumable` is False, with the reason, for a
     dry run (it writes nothing, so there is nothing to bring back) and for a bill list over RESUME_MAX_BILL_CANDIDATES."""
     request: dict[str, Any] = {
@@ -396,6 +439,7 @@ def session_run_request(*, artifact_types: list[str], include_org_research: bool
         "include_concept_statements": include_concept_statements, "include_policy_statement": include_policy_statement,
         "retry_failed": retry_failed, "dry_run": dry_run, "bill_candidates": bill_candidates,
         "require_trigger_enabled": require_trigger_enabled, "environment": environment,
+        "full_sweep": full_sweep,  # SYNC-281: the request, never the bulk list: a resumed run works its list out again
         "resumable": True, "not_resumable_because": None,
     }
     if dry_run:
@@ -495,7 +539,7 @@ async def run_session_pipeline_in_background(run_id: str, jurisdiction_iso2: str
                   finished_at=datetime.now(timezone.utc).isoformat(),
                   error=(result.get("stopped_early") or result.get("first_failure")) if ran and status != "completed"
                   else (None if ran else result.get("error")),
-                  result=_summary(result))
+                  result=_summary(result), candidate_mode=result.get("candidate_mode"))  # SYNC-281: the mode, never the list
     await save()
     if run_id in _CANCEL_REQUESTS:  # a kill that arrived during that last save: the kill wins
         write_cancelled()
@@ -687,7 +731,7 @@ def _resume_kwargs(request: dict[str, Any]) -> dict[str, Any]:
         limit=request["limit"], include_concept_statements=request["include_concept_statements"],
         include_policy_statement=request["include_policy_statement"], retry_failed=request["retry_failed"],
         dry_run=False, broker_api_base=base, broker_api_token=token, bill_candidates=request["bill_candidates"],
-        require_trigger_enabled=request["require_trigger_enabled"],
+        require_trigger_enabled=request["require_trigger_enabled"], full_sweep=bool(request.get("full_sweep", False)),
     )
 
 
