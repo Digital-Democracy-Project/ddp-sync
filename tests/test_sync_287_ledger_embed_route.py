@@ -251,7 +251,7 @@ async def test_an_unreadable_ledger_ends_the_run_with_an_error_and_embeds_nothin
     assert summary["stopped_reason"] == "error" and summary["error"] == "ledger_unavailable" and pipe.calls == []
 
 
-# --- the route --------------------------------------------------------------------------------------------------------
+# --- the route (202 at once; the plan and the run happen afterwards, SYNC-280's record) -----------------------------------
 
 
 class _LockClient:
@@ -276,7 +276,56 @@ class _LockClient:
         return 1
 
 
-def _post(path, *, plan=None, lock=None, settings=None):
+class _Store:
+    """The lock client plus the run-record methods the route and the background run use."""
+
+    def __init__(self, lock=None, available=True):
+        self._client = lock if lock is not None else _LockClient()
+        self.is_available = available
+        self.records: dict[str, dict] = {}
+
+    async def create_legbot_session_run(self, run_id, data):
+        if run_id in self.records:
+            return False
+        self.records[run_id] = dict(data)
+        return True
+
+    async def set_legbot_session_run(self, run_id, data):
+        self.records[run_id] = dict(data)
+
+    async def get_legbot_session_run(self, run_id):
+        return self.records.get(run_id)
+
+
+OK_PLAN = {"status": "ok", "unrecorded": 2, "missing_documents": 3, "changed_documents": 1, "estimate": {"usd": 0.5}}
+BASE = "/trigger/knowledge-base-ledger-embed/FL"
+
+
+def _env(*, plan=None, store=None, settings=None):
+    """The patches every route test needs; returns (ExitStack, store, plan_mock, run_mock)."""
+    import contextlib
+
+    settings = settings or SyncSettings(
+        knowledge_base_index_name="ddp-knowledge-base",
+        local_openstates_api_base="http://local", local_openstates_api_key="lk",
+        rds_openstates_api_base="http://rds", rds_openstates_api_key="rk")
+    sched = MagicMock()
+    sched._sync_config = {"openstates_archive": {"knowledge_base_embedding": {"delete_orphans": True}}}
+    store = store or _Store()
+    plan_mock = AsyncMock(side_effect=plan) if isinstance(plan, Exception) else AsyncMock(return_value=plan or OK_PLAN)
+    run_mock = AsyncMock(return_value={"stopped_reason": "done", "documents_embedded": 3})
+    stack = contextlib.ExitStack()
+    for p in (patch("ddp_sync.scheduler.get_scheduler", return_value=sched),
+              patch("ddp_sync.config.get_settings", return_value=settings),
+              patch("ddp_sync.pipelines.openstates_archive._mac_capable", return_value=True),
+              patch("ddp_sync.services.redis_store.get_redis_store", return_value=store),
+              patch(f"{C}.plan_reconcile", new=plan_mock),
+              patch(f"{C}.run_ledger_embed", new=run_mock)):
+        stack.enter_context(p)
+    return stack, store, plan_mock, run_mock
+
+
+def _client():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -286,74 +335,109 @@ def _post(path, *, plan=None, lock=None, settings=None):
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[api_key_auth] = lambda: "test-token"
-    settings = settings or SyncSettings(
-        knowledge_base_index_name="ddp-knowledge-base",
-        local_openstates_api_base="http://local", local_openstates_api_key="lk",
-        rds_openstates_api_base="http://rds", rds_openstates_api_key="rk")
-    sched = MagicMock()
-    sched._sync_config = {"openstates_archive": {"knowledge_base_embedding": {"delete_orphans": True}}}
-    lock = lock if lock is not None else _LockClient()
-    if isinstance(plan, Exception):
-        plan_mock = AsyncMock(side_effect=plan)
-    else:
-        plan_mock = AsyncMock(return_value=plan or {"status": "ok", "unrecorded": 2, "missing_documents": 3,
-                                                       "changed_documents": 1, "estimate": {"usd": 0.5}})
-    run_mock = AsyncMock()
-    store = MagicMock(_client=lock)
-    with patch("ddp_sync.scheduler.get_scheduler", return_value=sched), \
-         patch("ddp_sync.config.get_settings", return_value=settings), \
-         patch("ddp_sync.pipelines.openstates_archive._mac_capable", return_value=True), \
-         patch("ddp_sync.services.redis_store.get_redis_store", return_value=store), \
-         patch(f"{C}.plan_reconcile", new=plan_mock), \
-         patch(f"{C}.run_ledger_embed", new=run_mock):
-        resp = TestClient(app).post(path)
-    return resp, plan_mock, run_mock, lock
+    return TestClient(app)
 
 
-BASE = "/trigger/knowledge-base-ledger-embed/FL"
+def _post(path, *, plan=None, store=None, settings=None):
+    """POST, let the background task finish (TestClient does), and return (response, store, plan mock, run mock)."""
+    stack, store, plan_mock, run_mock = _env(plan=plan, store=store, settings=settings)
+    with stack:
+        resp = _client().post(path)
+    return resp, store, plan_mock, run_mock
+
+
+def _record(store, resp):
+    return store.records[f"kb-ledger-embed-{resp.json()['run_id']}"]
 
 
 async def test_a_missing_or_invalid_max_usd_is_a_422_and_nothing_is_planned_or_run():
     for query in ("", "?execute=true", "?max_usd=0", "?max_usd=-1", "?max_usd=abc", "?max_usd=nan", "?max_usd=inf"):
-        resp, plan, run, lock = _post(BASE + query)
+        resp, store, plan, run = _post(BASE + query)
         assert resp.status_code == 422, query
         plan.assert_not_awaited()
         run.assert_not_awaited()
-        assert lock.keys == {}
+        assert store._client.keys == {} and store.records == {}
 
 
-async def test_the_default_is_a_dry_run_that_answers_with_the_plan_and_embeds_nothing():
-    resp, plan, run, lock = _post(BASE + "?max_usd=5")
-    assert resp.status_code == 200, resp.text
+async def test_the_route_answers_202_before_any_plan_is_made():
+    """The plan of a big state can take many minutes: the request must not wait for it (a direct call, so the task is not run yet)."""
+    from fastapi import BackgroundTasks
+
+    from ddp_sync.api.routes.triggers import trigger_knowledge_base_ledger_embed
+
+    stack, store, plan, run = _env()
+    tasks = BackgroundTasks()
+    with stack:
+        answer = await trigger_knowledge_base_ledger_embed("FL", tasks, max_usd=5.0, execute=False, token="t")
+        assert answer["status"] == "accepted" and answer["run_id"].startswith("fl-kb-ledger-embed-dry-")
+        plan.assert_not_awaited()  # nothing planned while the request is answered
+        assert store.records[f"kb-ledger-embed-{answer['run_id']}"]["status"] == "queued"
+        await tasks()
+    plan.assert_awaited_once()
+    assert store.records[f"kb-ledger-embed-{answer['run_id']}"]["status"] == "completed"
+
+
+async def test_the_default_is_a_dry_run_whose_plan_is_read_from_the_run_record_and_nothing_is_embedded():
+    resp, store, plan, run = _post(BASE + "?max_usd=5")
+    assert resp.status_code == 202, resp.text
     body = resp.json()
-    assert body["status"] == "dry_run" and body["execute"] is False
-    assert body["plan"]["estimate"]["usd"] == 0.5
-    assert body["would_embed"] == {"bills": 2, "new_documents": 3, "changed_documents": 1, "estimated_usd": 0.5}
+    assert body["status"] == "accepted" and body["execute"] is False
+    record = _record(store, resp)
+    assert record["status"] == "completed" and record["result"]["plan"]["estimate"]["usd"] == 0.5
+    assert record["result"]["would_embed"] == {"bills": 2, "new_documents": 3, "changed_documents": 1, "estimated_usd": 0.5}
+    assert "run" not in record["result"]
     run.assert_not_awaited()
-    assert lock.keys == {}  # a dry run takes no lock
+    assert store._client.keys == {}  # a dry run takes no lock
     kwargs = plan.await_args.kwargs
     assert kwargs["use_ledger"] is True and kwargs["delete_orphans"] is False  # not the yaml's delete_orphans: true
+    with patch("ddp_sync.services.redis_store.get_redis_store", return_value=store):
+        got = _client().get(f"{BASE.rsplit('/', 1)[0]}/{body['run_id']}")
+    assert got.status_code == 200 and got.json()["result"]["would_embed"]["bills"] == 2
+    with patch("ddp_sync.services.redis_store.get_redis_store", return_value=store):
+        assert _client().get(f"{BASE.rsplit('/', 1)[0]}/no-such-run").status_code == 404
 
 
 async def test_execute_plans_runs_with_the_cap_and_the_sessions_and_frees_the_lock_afterwards():
-    resp, plan, run, lock = _post(BASE + "?max_usd=5&execute=true")
+    resp, store, plan, run = _post(BASE + "?max_usd=5&execute=true")
     assert resp.status_code == 202, resp.text
-    assert resp.json()["status"] == "started" and resp.json()["run_id"].startswith("fl-kb-ledger-embed-run-")
+    assert resp.json()["run_id"].startswith("fl-kb-ledger-embed-run-")
     args, kwargs = run.await_args
     assert args == ("fl",) and kwargs["max_usd"] == 5.0 and kwargs["api_base"] == "http://local"
     assert kwargs["allowed_sessions"] is None  # the real manifest lists none for fl: every session
-    assert lock.keys == {}  # released when the run ended
+    record = _record(store, resp)
+    assert record["status"] == "completed" and record["result"]["run"]["documents_embedded"] == 3
+    assert store._client.keys == {}  # released when the run ended
 
 
-async def test_a_plan_above_the_cap_is_refused_before_anything_runs_and_the_lock_is_given_back():
-    resp, plan, run, lock = _post(BASE + "?max_usd=0.4&execute=true")
-    assert resp.status_code == 422 and resp.json()["reason"] == "estimate_over_cap"
+async def test_a_run_that_stopped_early_is_partial_with_the_reason():
+    stack, store, plan, run = _env()
+    run.return_value = {"stopped_reason": "cap_reached"}
+    with stack:
+        resp = _client().post(BASE + "?max_usd=5&execute=true")
+    record = _record(store, resp)
+    assert record["status"] == "partial" and record["error"] == "cap_reached"
+
+
+async def test_a_plan_above_the_cap_is_refused_in_the_record_before_anything_runs_and_the_lock_is_given_back():
+    resp, store, plan, run = _post(BASE + "?max_usd=0.4&execute=true")
+    assert resp.status_code == 202
+    record = _record(store, resp)
+    assert record["status"] == "failed" and record["error"] == "estimate_over_cap" and record["result"]["plan"]["status"] == "ok"
     run.assert_not_awaited()
-    assert lock.keys == {}
-    resp, plan, run, lock = _post(BASE + "?max_usd=5&execute=true", plan={"status": "error", "error": "ledger_unavailable"})
-    assert resp.status_code == 503 and "ledger_unavailable" in resp.text
+    assert store._client.keys == {}
+    resp, store, plan, run = _post(BASE + "?max_usd=5&execute=true", plan={"status": "error", "error": "ledger_unavailable"})
+    assert _record(store, resp)["error"] == "plan_error:ledger_unavailable"
     run.assert_not_awaited()
-    assert lock.keys == {}
+    assert store._client.keys == {}
+
+
+async def test_a_planning_failure_is_in_the_record_and_leaves_no_lock():
+    for query in ("?max_usd=5", "?max_usd=5&execute=true"):
+        resp, store, plan, run = _post(BASE + query, plan=RuntimeError("boom"))
+        record = _record(store, resp)
+        assert record["status"] == "failed" and record["error"] == "pipeline_error" and "boom" in record["detail"]
+        run.assert_not_awaited()
+        assert store._client.keys == {}
 
 
 async def test_a_second_call_while_the_state_is_locked_is_a_409_and_a_dry_run_is_not():
@@ -362,13 +446,28 @@ async def test_a_second_call_while_the_state_is_locked_is_a_409_and_a_dry_run_is
     lock = _LockClient()
     with patch("ddp_sync.services.redis_store.get_redis_store", return_value=MagicMock(_client=lock)):
         assert await acquire_state_lock("fl", 100, owner="the-archive-or-the-first-run")
-    resp, plan, run, _ = _post(BASE + "?max_usd=5&execute=true", lock=lock)
+    resp, store, plan, run = _post(BASE + "?max_usd=5&execute=true", store=_Store(lock))
     assert resp.status_code == 409
     plan.assert_not_awaited()
     run.assert_not_awaited()
-    assert lock.keys and next(iter(lock.keys.values())) == "the-archive-or-the-first-run"  # the holder's lock is untouched
-    resp, _, _, _ = _post(BASE + "?max_usd=5", lock=lock)
-    assert resp.status_code == 200
+    assert store.records == {}
+    assert next(iter(lock.keys.values())) == "the-archive-or-the-first-run"  # the holder's lock is untouched
+    resp, *_ = _post(BASE + "?max_usd=5", store=_Store(lock))
+    assert resp.status_code == 202
+
+
+async def test_without_redis_the_route_is_a_503_and_takes_no_lock():
+    resp, store, plan, run = _post(BASE + "?max_usd=5&execute=true", store=_Store(available=False))
+    assert resp.status_code == 503 and store._client.keys == {}
+    plan.assert_not_awaited()
+
+
+async def test_a_record_that_cannot_be_written_gives_the_lock_back():
+    store = _Store()
+    store.create_legbot_session_run = AsyncMock(return_value=False)
+    resp, store, plan, run = _post(BASE + "?max_usd=5&execute=true", store=store)
+    assert resp.status_code == 503 and store._client.keys == {}
+    plan.assert_not_awaited()
 
 
 async def test_the_route_refuses_what_it_cannot_run():
@@ -378,20 +477,81 @@ async def test_the_route_refuses_what_it_cannot_run():
     assert resp.status_code == 503
 
 
-async def test_the_route_needs_the_same_api_key_as_its_siblings():
+async def test_the_routes_need_the_same_api_key_as_their_siblings():
     from ddp_sync.api.auth import api_key_auth
     from ddp_sync.api.routes.triggers import router
 
-    def requires_key(path):
-        route = next(r for r in router.routes if getattr(r, "path", "") == path)
+    def requires_key(method, path):
+        route = next(r for r in router.routes if getattr(r, "path", "") == path and method in r.methods)
         return any(d.call is api_key_auth for d in route.dependant.dependencies)
 
-    assert requires_key("/trigger/knowledge-base-ledger-embed/{jurisdiction}")
-    assert requires_key("/trigger/knowledge-base-reconcile/{jurisdiction}")
+    assert requires_key("POST", "/trigger/knowledge-base-ledger-embed/{jurisdiction}")
+    assert requires_key("GET", "/trigger/knowledge-base-ledger-embed/{run_id}")
+    assert requires_key("POST", "/trigger/knowledge-base-reconcile/{jurisdiction}")
 
 
-async def test_a_planning_failure_on_a_dry_run_is_not_masked_by_a_lock_release():
-    lock = _LockClient()
-    with pytest.raises(RuntimeError, match="boom"):
-        _post(BASE + "?max_usd=5", lock=lock, plan=RuntimeError("boom"))
-    assert lock.keys == {}
+async def test_the_state_lock_is_held_for_the_whole_run_and_not_for_a_dry_run():
+    held_during = {}
+    stack, store, plan, run = _env()
+
+    async def run_seen(*a, **kw):
+        held_during["run"] = dict(store._client.keys)
+        return {"stopped_reason": "done"}
+
+    async def plan_seen(*a, **kw):
+        held_during["plan"] = dict(store._client.keys)
+        return OK_PLAN
+
+    run.side_effect, plan.side_effect = run_seen, plan_seen
+    with stack:
+        _client().post(BASE + "?max_usd=5&execute=true")
+        assert held_during["plan"] and held_during["run"]  # the lock covers the plan and the run
+        held_during.clear()
+        _client().post(BASE + "?max_usd=5")
+    assert held_during["plan"] == {}
+
+
+async def test_a_dry_run_is_told_when_the_plan_failed_but_not_when_it_is_dear():
+    resp, store, plan, run = _post(BASE + "?max_usd=5", plan={"status": "error", "error": "ledger_unavailable"})
+    assert _record(store, resp)["status"] == "failed" and _record(store, resp)["error"] == "plan_error:ledger_unavailable"
+    resp, store, plan, run = _post(BASE + "?max_usd=0.4")  # the estimate (0.5) is above the cap: information, not a failure
+    assert _record(store, resp)["status"] == "completed" and _record(store, resp)["result"]["would_embed"]["estimated_usd"] == 0.5
+
+
+async def test_a_failed_first_record_save_still_ends_in_a_final_record_attempt_and_gives_the_lock_back():
+    stack, store, plan, run = _env()
+    real = store.set_legbot_session_run
+    calls = []
+
+    async def flaky(run_id, data):
+        calls.append(data["status"])
+        if len(calls) == 1:
+            raise RuntimeError("redis blip")
+        await real(run_id, data)
+
+    store.set_legbot_session_run = flaky
+    with stack:
+        resp = _client().post(BASE + "?max_usd=5&execute=true")
+    assert resp.status_code == 202
+    assert store._client.keys == {}  # the hand-off lock was released, not left for its 15-minute TTL
+    plan.assert_not_awaited()
+    assert _record(store, resp)["status"] == "failed" and _record(store, resp)["error"] == "pipeline_error"
+
+
+async def test_a_hand_off_lock_that_expired_before_the_task_started_is_state_busy_and_another_owners_lock_is_kept():
+    stack, store, plan, run = _env()
+    with stack:
+        from fastapi import BackgroundTasks
+
+        from ddp_sync.api.routes.triggers import trigger_knowledge_base_ledger_embed
+
+        tasks = BackgroundTasks()
+        answer = await trigger_knowledge_base_ledger_embed("FL", tasks, max_usd=5.0, execute=True, token="t")
+        assert answer["status"] == "accepted"
+        store._client.keys.clear()  # the 15-minute hand-off TTL ran out ...
+        store._client.keys["ddp:pipeline_lock:fl"] = "someone-else"  # ... and another run took the state
+        await tasks()
+    assert _record(store, MagicMock(json=lambda: answer))["error"] == "state_busy"
+    plan.assert_not_awaited()
+    run.assert_not_awaited()
+    assert list(store._client.keys.values()) == ["someone-else"]
