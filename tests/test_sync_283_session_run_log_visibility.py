@@ -77,6 +77,18 @@ def test_the_file_holds_the_pipelines_structlog_lines_and_the_standard_library_l
     assert "a stdlib line" in text
 
 
+def test_the_file_is_installed_even_when_the_root_logger_already_has_a_handler(tmp_path, restore_logging):
+    root = logging.getLogger()
+    root.handlers[:] = [logging.StreamHandler()]  # a host that configured logging first makes basicConfig a no-op
+    log_file = tmp_path / "app.log"
+    app_module._configure_logging("INFO", str(log_file), 14)
+    structlog.get_logger().info("session_pipeline_run_start", run_id="r2")
+    for handler in root.handlers:
+        handler.flush()
+    assert any(isinstance(h, TimedRotatingFileHandler) for h in root.handlers)
+    assert "session_pipeline_run_start" in log_file.read_text()
+
+
 def test_no_log_file_changes_nothing(restore_logging):
     logging.getLogger().handlers.clear()
     before = structlog.get_config()["logger_factory"]
@@ -135,8 +147,9 @@ async def test_run_end_carries_what_the_listing_saw():
 
     _summary, logs = await _run(lister=lister)
     [end] = _events(logs, "session_pipeline_run_end")
+    # listed = what api-v3 returned (2 unique + 2 repeats), not what the run went on to process
     assert (end["candidates_listed"], end["unique_candidates"], end["duplicates_dropped"], end["pages_fetched"],
-            end["api_reported_total_items"], end["candidate_mode"]) == (2, 2, 2, 3, 2, "full_sweep")
+            end["api_reported_total_items"], end["candidate_mode"]) == (4, 2, 2, 3, 2, "full_sweep")
     assert not _events(logs, "session_pipeline_candidates_short_of_api_total")
 
 

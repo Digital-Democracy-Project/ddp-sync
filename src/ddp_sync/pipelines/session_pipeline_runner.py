@@ -1816,7 +1816,7 @@ async def run_legbot_pipeline(
         truncated=truncated,
         # SYNC-283: what the listing saw, in the one line an operator reads to tell whether a bill could have been offered
         candidate_mode=candidate_mode_used,
-        candidates_listed=bills_considered,
+        candidates_listed=_raw_listed(candidate_stats, bills_considered),
         unique_candidates=candidate_stats.get("unique_candidates"),
         duplicates_dropped=candidate_stats.get("duplicates_dropped"),
         pages_fetched=candidate_stats.get("pages_fetched"),
@@ -1849,6 +1849,13 @@ def _warn_if_listing_short(run_id: str, jurisdiction_iso2: str, session_code: st
         logger.warning("session_pipeline_candidates_short_of_api_total", run_id=run_id, jurisdiction_iso2=jurisdiction_iso2,
                        session_code=session_code, unique_candidates=unique, api_reported_total_items=total,
                        missing=total - unique, duplicates_dropped=candidate_stats.get("duplicates_dropped"))
+
+
+def _raw_listed(candidate_stats: dict, bills_considered: int) -> int:
+    """SYNC-283: bills api-v3's listing returned (before duplicates were dropped) when the listing says so; otherwise (a bulk or
+    explicit-list run, which has no listing stats) the bills the run took on."""
+    unique, dropped = candidate_stats.get("unique_candidates"), candidate_stats.get("duplicates_dropped")
+    return unique + dropped if isinstance(unique, int) and isinstance(dropped, int) else bills_considered
 
 
 def _log_bill_skipped(run_id: str | None, gov_id: str, reason: str, **extra) -> None:

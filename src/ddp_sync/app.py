@@ -39,6 +39,7 @@ def _configure_logging(level_name: str, log_file: str = "", backup_days: int = 1
         level=getattr(logging, level_name.upper(), logging.INFO),
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
         handlers=handlers,
+        force=bool(log_file),  # basicConfig does nothing when the root logger already has a handler; the file must be installed
     )
     if log_file:
         structlog.configure(
