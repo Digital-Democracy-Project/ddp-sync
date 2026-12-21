@@ -50,6 +50,10 @@ _OLD_SCRAPE_JOB_PREFIXES = (
     "openstates_usa_scrape",
 )
 SCRAPE_JOB_PREFIX = "openstates_scrape_"
+# OPEN-1789: NOT under SCRAPE_JOB_PREFIX: the cadence review and the SYNC-232 reload remove every `openstates_scrape_*` job that is
+# not a wanted state job, so a retry named that way would be deleted by the next reload.
+SCRAPE_RETRY_JOB_PREFIX = "scrape_retry_"
+SCRAPE_RETRY_RESTORE_DELAY_S = 120
 
 _DAY_ABBR = {
     "monday": "mon", "tuesday": "tue", "wednesday": "wed",
@@ -703,6 +707,8 @@ class UpdateScheduler:
 
         # --- one pipeline job per scraped state (SYNC-152) ---
         self._register_state_pipeline_jobs(config, cadences, effective)
+        if is_startup:
+            self._register_scrape_retry_restore()  # OPEN-1789
 
         # --- people refresh (weekly) ---
         people_cfg = config.get("people_refresh", {})
@@ -807,7 +813,14 @@ class UpdateScheduler:
                 trigger_kwargs["day_of_week"] = _DAY_ABBR.get(t["day"], "sun")
 
             async def _pipeline_wrapper(_j: str = j):
-                return await run_state_pipeline(_j, config, archive_config)
+                from ddp_sync.pipelines.openstates_scrape import PipelineFailed
+
+                day = datetime.now(_UTC).date().isoformat()  # OPEN-1789: the scheduled day this run belongs to
+                try:
+                    return await run_state_pipeline(_j, config, archive_config)
+                except PipelineFailed as failed:
+                    await self._maybe_schedule_scrape_retry(_j, day, failed, config)
+                    raise
 
             self._add_job_replacing(
                 _pipeline_wrapper,
@@ -827,6 +840,142 @@ class UpdateScheduler:
                 day=t["day"] if tempo == "weekly" else "daily",
                 start_utc=f"{t['hour']:02d}:{t['minute']:02d}",
             )
+
+    # --- OPEN-1789: one more attempt for a scheduled scrape that never reached its source (rule and signature: pipelines/scrape_retry.py) ---
+
+    async def _maybe_schedule_scrape_retry(self, state: str, day: str, failed: Exception, config: dict | None) -> None:
+        """Called by a scheduled state job whose run just failed. Schedules the ONE retry (a one-shot `scrape_retry_<state>` job)
+        when the failure is a connection failure and nothing forbids it; otherwise logs `scrape_retry_skipped` with the reason.
+        Never raises: the run's own failure is re-raised by the caller either way."""
+        from ddp_sync.pipelines import scrape_retry
+        from ddp_sync.slack_alerts import post_alert
+
+        try:
+            if not scrape_retry.is_connection_failure_run(failed.results, failed.archived):
+                logger.info("scrape_retry_skipped", state=state, reason="not_a_connection_failure")
+                return
+            enabled, delay = scrape_retry.retry_settings(config)
+            now = datetime.now(_UTC)
+            due = now + timedelta(minutes=delay)
+            job = self.scheduler.get_job(f"{SCRAPE_JOB_PREFIX}{state}")
+            reason = None
+            if not enabled:
+                reason = "disabled"
+            elif job is None or state in self._scheduled_skipped:
+                reason = "state_not_scheduled"
+            else:
+                next_run = job.trigger.get_next_fire_time(None, now)
+                if next_run is not None and next_run <= due:
+                    reason = "next_run_sooner"
+            if reason is None:
+                claimed = await scrape_retry.claim(state, day, due, now)
+                reason = {False: "already_attempted", None: "redis_unavailable"}.get(claimed)
+            if reason:
+                logger.warning("scrape_retry_skipped", state=state, reason=reason)
+                return
+            self._add_scrape_retry_job(state, day, due)
+            logger.warning("scrape_retry_scheduled", state=state, day=day, due_at=due.isoformat(), delay_minutes=delay)
+            await asyncio.to_thread(  # post_alert blocks (SYNC-137)
+                post_alert,
+                f":hourglass: *OpenStates scrape of {state} could not reach the source site* (connection failure: nothing was "
+                f"collected or loaded). It will be tried once more at {due:%H:%M} UTC ({delay} min from now); a second failure "
+                f"alerts again and is final for {day}.", source="openstates_scrape.retry")
+        except Exception as e:  # noqa: BLE001 -- bookkeeping must never replace the run's real outcome
+            logger.error("scrape_retry_schedule_failed", state=state, error=str(e))
+
+    def _add_scrape_retry_job(self, state: str, day: str, due: datetime) -> None:
+        self._add_job_replacing(
+            self._run_scrape_retry,
+            trigger=DateTrigger(run_date=due, timezone=_UTC),
+            id=f"{SCRAPE_RETRY_JOB_PREFIX}{state}",
+            name=f"OpenStates: {state} (retry after a connection failure, {day})",
+            kwargs={"state": state, "day": day},
+            replace_existing=True,
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+
+    async def _run_scrape_retry(self, state: str, day: str) -> None:
+        """The one-shot retry: the same `run_state_pipeline` a scheduled run calls, so the state lock, the pause gate and the
+        archive behave exactly as at the scheduled time. A state held by `scheduled_skip` (or gone from the schedule) since is
+        not run. This run never schedules another (the record for `day` is used up)."""
+        from ddp_sync.pipelines import scrape_retry
+        from ddp_sync.pipelines.openstates_scrape import (
+            PipelineBusy,
+            PipelineFailed,
+            run_state_pipeline,
+        )
+        from ddp_sync.slack_alerts import post_alert
+
+        record = await scrape_retry.begin(state, day)  # pending -> started, once: a second firing or a record we cannot confirm does not run
+        if record is None:
+            logger.warning("scrape_retry_skipped", state=state, reason="not_pending")
+            return
+        job = self.scheduler.get_job(f"{SCRAPE_JOB_PREFIX}{state}")
+        reason = None
+        if job is None or state in self._scheduled_skipped:
+            reason = "state_not_scheduled"
+        else:  # a regular run came due since this retry was scheduled (a reload or a cadence change can add one): it supersedes the retry
+            regular = job.trigger.get_next_fire_time(None, datetime.fromisoformat(record["scheduled_at"]))
+            if regular is not None and regular <= datetime.now(_UTC):
+                reason = "superseded_by_scheduled_run"
+        if reason:
+            logger.warning("scrape_retry_skipped", state=state, reason=reason)
+            await scrape_retry.update(state, day, status="skipped", reason=reason)
+            return
+        config = self._sync_config.get("openstates_scrape", {})
+        archive_config = self._sync_config.get("openstates_archive", {})
+        logger.warning("scrape_retry_started", state=state, day=day)
+        try:
+            result = await run_state_pipeline(state, config, archive_config)
+        except PipelineBusy:
+            logger.warning("scrape_retry_skipped", state=state, reason="state_lock_held")
+            await scrape_retry.update(state, day, status="skipped", reason="state_lock_held")
+        except PipelineFailed as failed:
+            logger.error("scrape_retry_failed_again", state=state, day=day, error=str(failed))
+            await scrape_retry.update(state, day, status="failed")
+            await asyncio.to_thread(
+                post_alert, f":red_circle: *OpenStates scrape of {state}: the retry failed too* ({failed}). No further attempt for {day}.",
+                source="openstates_scrape.retry")
+        else:
+            ok = result.get("success") is not False
+            logger.warning("scrape_retry_finished", state=state, day=day, outcome="done" if ok else "cancelled")
+            await scrape_retry.update(state, day, status="done" if ok else "cancelled")
+
+    def _register_scrape_retry_restore(self) -> None:
+        """Start-up only: shortly after boot, put back the retries a restart dropped from this process's memory."""
+        self._add_job_replacing(
+            self._restore_scrape_retries,
+            trigger=DateTrigger(run_date=datetime.now(_UTC) + timedelta(seconds=SCRAPE_RETRY_RESTORE_DELAY_S), timezone=_UTC),
+            id="scrape_retries_restore",
+            name="OpenStates: restore pending scrape retries",
+            replace_existing=True,
+        )
+
+    async def _restore_scrape_retries(self) -> None:
+        """Re-register every Redis record still `pending`, due at its own time (or in a minute when that has passed). The job id
+        is the state's, so a retry already registered is replaced, never doubled; a `started` one is not touched (its run is
+        resumed by the Fargate resume, never re-fired)."""
+        from ddp_sync.pipelines import scrape_retry
+
+        for rec in await scrape_retry.pending():
+            try:
+                state, day = str(rec["state"]), str(rec["day"])
+                due = max(datetime.fromisoformat(rec["due_at"]), datetime.now(_UTC) + timedelta(seconds=60))
+                self._add_scrape_retry_job(state, day, due)
+                logger.warning("scrape_retry_restored", state=state, day=day, due_at=due.isoformat())
+            except Exception as e:  # noqa: BLE001 -- one bad record must not hide the others
+                logger.error("scrape_retry_restore_failed", record=rec, error=str(e))
+
+    def pending_scrape_retries(self) -> list[dict[str, Any]]:
+        """The retries waiting to run (state, due time, attempt used), for `GET /ddp-sync/v1/schedule` and `ddp-sync status`."""
+        out = []
+        for job in self.scheduler.get_jobs():
+            if job.id.startswith(SCRAPE_RETRY_JOB_PREFIX):
+                due = getattr(job, "next_run_time", None) or getattr(job.trigger, "run_date", None)
+                out.append({"state": job.kwargs.get("state"), "day": job.kwargs.get("day"),
+                            "due_at": due.isoformat() if due else None, "attempt": 1, "max_attempts": 1})
+        return sorted(out, key=lambda r: str(r["due_at"]))
 
     @staticmethod
     def _log_scheduled_skips(config: dict, states: list[str], skipped: dict[str, str]) -> None:
