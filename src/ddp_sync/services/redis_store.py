@@ -185,6 +185,20 @@ class RedisStore:
         except Exception as e:
             logger.error("Redis: failed to set LegBot session run", run_id=run_id, error=str(e))
 
+    async def create_legbot_session_run(self, run_id: str, run_data: dict) -> bool:
+        """SYNC-280: record a run ONLY if none exists under this id (one atomic Redis `SET NX`): True for the one caller that made it,
+        False for every other, so two requests with the same id can never both start the run. False too when Redis is unavailable."""
+        if not self._client:
+            return False
+        try:
+            created = await self._client.set(
+                f"{self.LEGBOT_SESSION_RUN_PREFIX}{run_id}", json.dumps(run_data), ex=self.LEGBOT_SESSION_RUN_TTL, nx=True
+            )
+            return bool(created)
+        except Exception as e:
+            logger.error("Redis: failed to create LegBot run", run_id=run_id, error=str(e))
+            return False
+
     async def get_legbot_session_run(self, run_id: str) -> dict | None:
         """A background LegBot session run's record, or None."""
         if not self._client:
