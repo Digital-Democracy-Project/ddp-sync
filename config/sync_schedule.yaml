@@ -686,7 +686,17 @@ openstates_scrape:
     # states a day. 12:00 UTC is after the nightly window (wa 02:30, usa 03:00, pa 04:00, all done by ~11:00).
     # No day carries more than ~5 h of measured pipeline time except MA's own (10-16 h measured; OPEN-476/477),
     # which runs alone, so it ends Monday night or early Tuesday. Measured times: the SYNC-172 PR.
-    ma: {floor: weekly, day: monday, start_utc: "12:00"}
+    # HELD ON PURPOSE (2026-12-21), same mechanism as mn below (SYNC-172 follow-up, #421): `scheduled_skip` keeps the scheduler from
+    # registering this state's job. Nothing else about ma changes (still enrolled in the manifest, polls, coverage; a manual
+    # POST /trigger/openstates-scrape/ma still works). Evidence: prod notes 8743560e and 5cacd83d (04:43Z 2026-12-21): Massachusetts
+    # production equals the Mac (506 vote events, 53,407 person votes; run ma-c9586ea34e00 closed, failed=0, no vote row written by it),
+    # and MA's ddp-sync slot is the DAILY 12:00 UTC (nightly cadence override, Redis ddp:scrape_cadence:ma; a skipped state has no job from
+    # the cadence review either). State Specific Handling's finding (OPEN-1753 / OPEN-68): five bills became amendment papers, 32 votes and
+    # 273 actions were lost, and 80 bills have zero actions. Why a scrape is the risk: a run re-emits the votes of every bill it reads
+    # (start_filter true: only bills named in recent journals), and core #361 is not in the live image. REMOVAL CONDITION: the paper-handling
+    # guard fix (OPEN-1753's fix, named by State Specific Handling) AND a clean read (State Specific Handling's per-bill diff clean). Remove the
+    # key (one line); the running service re-reads this file (SYNC-232), so releasing needs no restart (about 60 s).
+    ma: {floor: weekly, day: monday, start_utc: "12:00", scheduled_skip: "OPEN-1753: a re-run can turn bills into amendment papers and lose votes (prod notes 8743560e, 5cacd83d)"}
     va: {floor: weekly, day: tuesday, start_utc: "12:00"}
     ut: {floor: weekly, day: tuesday, start_utc: "12:00"}
     az: {floor: weekly, day: wednesday, start_utc: "12:00"}

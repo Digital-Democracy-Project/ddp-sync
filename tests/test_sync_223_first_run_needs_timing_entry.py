@@ -52,13 +52,14 @@ def test_a_scraping_state_with_no_timing_entry_is_not_scheduled(tmp_path, monkey
     assert _job_ids(_scheduler()) == set()
 
 
+# va, not ma: ma is held on purpose by `scheduled_skip` (test_sync_172_scheduled_skip.py)
 def test_a_scraping_state_with_an_explicit_timing_entry_is_scheduled_on_it(tmp_path, monkeypatch):
-    assert "ma" in REAL["timing"]
-    _manifest(tmp_path, monkeypatch, ma="scraping")
+    assert "va" in REAL["timing"]
+    _manifest(tmp_path, monkeypatch, va="scraping")
     sched = _scheduler()
-    assert _job_ids(sched) == {"openstates_scrape_ma"}
-    f = {x.name: str(x) for x in sched.scheduler.get_job("openstates_scrape_ma").trigger.fields}
-    assert (f["day_of_week"], f["hour"], f["minute"]) == ("mon", "12", "0")  # its own entry, not the default
+    assert _job_ids(sched) == {"openstates_scrape_va"}
+    f = {x.name: str(x) for x in sched.scheduler.get_job("openstates_scrape_va").trigger.fields}
+    assert (f["day_of_week"], f["hour"], f["minute"]) == ("tue", "12", "0")  # its own entry, not the default
 
 
 def test_a_live_state_with_no_timing_entry_still_runs_on_the_default(tmp_path, monkeypatch):
@@ -97,12 +98,12 @@ def test_the_refusal_says_why_in_one_line(tmp_path, monkeypatch):
 
 def test_a_job_the_state_already_had_is_removed_when_its_entry_is_gone(tmp_path, monkeypatch):
     """Re-registration (cadence review) drops a held state's old job, as for a state that left the scrape list."""
-    _manifest(tmp_path, monkeypatch, ma="scraping")
+    _manifest(tmp_path, monkeypatch, va="scraping")
     sched = _scheduler()
-    assert "openstates_scrape_ma" in _job_ids(sched)
-    sched._sync_config["openstates_scrape"]["timing"].pop("ma")
+    assert "openstates_scrape_va" in _job_ids(sched)
+    sched._sync_config["openstates_scrape"]["timing"].pop("va")
     sched._register_openstates_scrape_jobs(None)
-    assert "openstates_scrape_ma" not in _job_ids(sched)
+    assert "openstates_scrape_va" not in _job_ids(sched)
 
 
 def test_the_federal_state_is_read_by_its_manifest_code(tmp_path, monkeypatch):
