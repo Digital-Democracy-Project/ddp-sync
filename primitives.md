@@ -830,7 +830,8 @@ PLAN-push-button-onboarding.md, "2026-11-10: One pipeline per state". There is n
   one error and is not re-read until the file changes again. The set comparison there now ignores a state held for want of a
   timing entry (SYNC-223), so a held state does not trigger a re-registration every minute. **Do not add a second watcher job
   and do not copy the re-registration: extend this one.** The first deploy of this code still needs one ddp-sync restart
-  (never during a running load); after it a timing entry (SYNC-231) needs none.
+  (use `scripts/ddp-sync-safe-restart`, SYNC-277: it pauses, checks, restarts and resumes, and refuses while a load is in flight; a restart is
+  a production step needing Ramon's own words, but no time window is required); after it a timing entry (SYNC-231) needs none.
 - **Cadence review** covers every scraped state, reading `openstates_scrape:<state>` and, while that is empty, the retired
   `openstates_secondary_scrapes:<state>` (no longer written; expires within 30 days).
   **SYNC-266:** the review re-registers the scrape jobs when a stored override differs from what the jobs were last registered
