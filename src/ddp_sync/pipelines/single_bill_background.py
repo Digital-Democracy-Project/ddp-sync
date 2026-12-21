@@ -54,7 +54,10 @@ async def run_single_bill_in_background(run_id: str, record: dict[str, Any], **k
     beat = asyncio.create_task(heartbeat())
     try:
         result = await run_single_bill_full(**kwargs)
-        record.update(status="completed", result=result, error=None)
+        # SYNC-288: a bill whose version identity could not be read ends `completed` (the run ran) but carries the reason on the record
+        # too, so a reader of the record alone sees it; every other result keeps error None, as before
+        unresolved = str(result.get("error") or "")
+        record.update(status="completed", result=result, error=unresolved if unresolved.startswith("no_version_identity") else None)
     except ValueError as exc:  # the run refused the request (the same 400 the synchronous route answers)
         record.update(status="failed", error="invalid_request", detail=str(exc)[:300])
     except asyncio.CancelledError:

@@ -726,6 +726,9 @@ class LegBotRedo(BaseModel):
     note: str | None = Field(None, max_length=500, description="Optional free text, at most 500 characters.")
 
 
+OCD_BILL_PREFIX = "ocd-bill/"  # SYNC-288: the form api-v3 returns a bill id in
+
+
 class LegBotAnalyzeBillFullRequest(BaseModel):
     """Request body for POST /trigger/legbot-analyze-bill-full (SYNC-15).
 
@@ -741,7 +744,12 @@ class LegBotAnalyzeBillFullRequest(BaseModel):
     since that's this endpoint's whole reason to exist.
     """
 
-    bill_openstates_id: str = Field(..., description="OpenStates bill ID.")
+    bill_openstates_id: str = Field(
+        ...,
+        description=(
+            "OpenStates bill ID: the bare uuid. A leading `ocd-bill/` (api-v3's own form of the id) is removed here (SYNC-288)."
+        ),
+    )
     jurisdiction: str = Field(..., description="Two-letter state code, e.g. 'FL'.")
     session_code: str = Field(..., description="Legislative session identifier, e.g. '2026F'.")
     gov_id: str = Field(..., description="Bill's gov_id, e.g. 'SB2B' -- required for the broker coverage check.")
@@ -885,8 +893,15 @@ async def trigger_legbot_analyze_bill_full(
 
     from ddp_sync.pipelines.session_pipeline_runner import run_single_bill_full
 
+    # SYNC-288: api-v3 returns a bill's id as `ocd-bill/<uuid>`; the lookups here add that prefix themselves, so a caller that holds
+    # the api-v3 form is answered as if it sent the bare uuid (the session walk strips it the same way)
+    bill_openstates_id = body.bill_openstates_id
+    if bill_openstates_id.startswith(OCD_BILL_PREFIX):
+        bill_openstates_id = bill_openstates_id[len(OCD_BILL_PREFIX):]
+        logger.info("bill_openstates_id_prefix_stripped gov_id=%s jurisdiction=%s", body.gov_id, body.jurisdiction)
+
     run_kwargs = dict(
-        bill_openstates_id=body.bill_openstates_id,
+        bill_openstates_id=bill_openstates_id,
         jurisdiction_iso2=body.jurisdiction,
         session_code=body.session_code,
         gov_id=body.gov_id,
@@ -920,7 +935,7 @@ async def trigger_legbot_analyze_bill_full(
         if not store.is_available:
             raise HTTPException(status_code=503, detail="Redis is not available: a background run needs its record (retry shortly).")
         run_id = body.run_id or f"bill-{uuid.uuid4().hex[:16]}"
-        request_facts = {"bill_openstates_id": body.bill_openstates_id, "jurisdiction": body.jurisdiction, "session_code": body.session_code,
+        request_facts = {"bill_openstates_id": bill_openstates_id, "jurisdiction": body.jurisdiction, "session_code": body.session_code,
                          "gov_id": body.gov_id, "include_org_research": body.include_org_research,
                          "include_concept_statements": body.include_concept_statements,
                          "include_policy_statement": body.include_policy_statement, "environment": x_ddp_environment}

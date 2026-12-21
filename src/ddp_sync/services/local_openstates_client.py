@@ -370,7 +370,13 @@ async def get_bill_version_document_text(
     return None
 
 
-async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
+def _why(why: dict | None, reason: str) -> None:
+    """SYNC-288: tell a caller that asked (`why`) why a lookup came back empty."""
+    if why is not None:
+        why["reason"] = reason
+
+
+async def get_current_version_identity(bill_openstates_id: str, why: dict | None = None) -> dict | None:
     """Resolve a bill's current (latest) version_date/version_note plus its
     title, from the same single-bill detail endpoint get_archived_bill_text
     already reads -- ddp-infra's "Step 1, scoped version" (approved
@@ -388,6 +394,9 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
     logic a third time in this file, this is a small, separate function
     reusing the identical fetch, computing the same `latest` this module
     already computes twice elsewhere, just exposing different fields off it.
+
+    `why` (SYNC-288): an optional dict the caller passes to learn the reason for a None answer; it gets one key, "reason" (for example
+    "api-v3 status 404"). Nothing else changes: the return value, the logs and every other caller are as before.
 
     Returns:
         {"version_date": str, "version_note": str, "bill_title": str,
@@ -408,6 +417,7 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
     """
     route = _route()
     if route is None:
+        _why(why, "no api-v3 route on this host")
         return None
     api_base, api_key = route
 
@@ -425,6 +435,7 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
             bill_openstates_id=bill_openstates_id,
             error=str(exc),
         )
+        _why(why, "api-v3 unreachable")
         return None
 
     if resp.status_code >= 400:
@@ -434,6 +445,7 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
             bill_openstates_id=bill_openstates_id,
             status_code=resp.status_code,
         )
+        _why(why, f"api-v3 status {resp.status_code}")
         return None
 
     try:
@@ -444,10 +456,12 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
             "current version identity",
             bill_openstates_id=bill_openstates_id,
         )
+        _why(why, "api-v3 sent a non-JSON answer")
         return None
 
     versions = data.get("versions") or []
     if not versions:
+        _why(why, "bill has no versions")
         return None
     # SYNC-16: api-v3 orders `versions` with the correctly-resolved latest entry last
     # (OPEN-92) -- take it directly rather than re-deriving order here.

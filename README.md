@@ -550,6 +550,18 @@ Reuses `_process_bill`'s existing coverage-check skip logic unchanged — alread
 skipped, this is not a force-regenerate mode. Same `X-DDP-Environment: dev|prod` header requirement and
 Mac-Studio-only construction as `/trigger/legbot-analyze-bill` above.
 
+**A bill id with `ocd-bill/` in front, and a bill whose version cannot be read (SYNC-288).** `bill_openstates_id` is the bare uuid;
+a leading `ocd-bill/` (api-v3's own form of the id) is **removed** by the route (one info line, `bill_openstates_id_prefix_stripped`),
+because every api-v3 lookup adds that prefix itself (the session walk strips it the same way). A bill whose current version cannot
+be read from api-v3 (a 404, an unreachable api-v3, no versions) used to answer `completed` with every requested type in
+`artifacts_failed` and `error: null`. Now, for a real run **and a dry run** alike (the preview does the same read-only api-v3 lookup,
+no model, no dispatch): `error` is `no_version_identity: <why>` (for example `no_version_identity: api-v3 status 404`), the
+requested types are in the new `artifacts_unresolved` list (`artifacts_failed` keeps only real dispatch failures), and org research
+reads `org_research_skipped_reason: "no_current_version_resolved"` (a dry run no longer says "dispatched"). A background run's record
+(`GET /trigger/legbot-analyze-bill-full/{run_id}`) stays `completed` and carries the same text in its `error`. The status code is
+still 200; the field shapes are additive. **The session walk is unchanged**: it never asks for this reading, so its counts and
+`artifacts_failed` read as before.
+
 **Organization research alone, and staff redo (SYNC-140; the LegBot side is ddp-agents AGENTS-201,
 `docs/reference/legbot-redo-contract.md`).** Three additions to `/trigger/legbot-analyze-bill-full`, all for the broker's
 staff-tools screens (BROKER-388, 390, 391); a call that sends none of them behaves exactly as before.
