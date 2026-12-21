@@ -185,6 +185,17 @@ async def test_rows_that_do_not_match_the_headers_count_as_a_mismatch(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_losing_every_sparse_listed_row_is_never_inside_the_tolerance(monkeypatch, settings):
+    """The listed bills are the work set: 3 listed of 1,000 is 0.3 %, well inside a 0.5 % tolerance of the session. A broker
+    that says it listed 3 but sends none must still fail the reconciliation (pm-review)."""
+    rows = [_row(n) for n in range(1, 998)]
+    sparse = _page(rows, in_broker=1000, up=997, listed=3)  # sums to 1000, but not one listed row arrived
+    _fakes(monkeypatch, pages=[sparse], count=1000)
+    with pytest.raises(bc.BulkCandidatesError, match="do not match its counts"):
+        await bc.build_bulk_candidates("fl", "2026F", KINDS, retry_failed=False)
+
+
+@pytest.mark.asyncio
 async def test_a_missing_header_count_is_an_error(monkeypatch, settings):
     page = _page([_row(1)])
     del page["bills_listed_total"]
@@ -270,6 +281,7 @@ async def test_the_audit_warns_when_a_left_out_bill_actually_needs_work(monkeypa
     warned = [e for e in logs if e["event"] == "bulk_candidate_under_inclusion"]
     assert len(warned) == 1 and warned[0]["bills"] == 1 and warned[0]["log_level"] == "warning"
     assert built.stats["audited"] == 2 and built.stats["audit_under_included"] == 1
+    assert [c["gov_id"] for c in built.candidates] == ["HB 1", "HB 3"]  # the false negative is worked this run too
 
 
 @pytest.mark.asyncio

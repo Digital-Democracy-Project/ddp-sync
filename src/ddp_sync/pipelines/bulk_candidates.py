@@ -138,7 +138,9 @@ def _reconcile(header: dict, listed_seen: int, covered_seen: int) -> None:
     if abs((up_to_date + listed) - in_broker) > tolerance:
         raise BulkCandidatesError(
             f"needs-work does not reconcile: up_to_date {up_to_date} + listed {listed} != session_bills_in_broker {in_broker}")
-    if abs(listed_seen - listed) > tolerance or abs(covered_seen - up_to_date) > tolerance:
+    # The listed bills are the work set and are rare, so a percentage of the session could be all of them: fewer rows than
+    # the broker says it listed is never tolerated (more rows are only over-inclusion). The up-to-date count may drift a little.
+    if listed_seen < listed or abs(covered_seen - up_to_date) > tolerance:
         raise BulkCandidatesError(
             f"needs-work rows do not match its counts: rows listed {listed_seen} / up to date {covered_seen} vs "
             f"bills_listed_total {listed} / bills_up_to_date {up_to_date}")
@@ -171,11 +173,12 @@ async def _pair_with_upstream(jurisdiction: str, session_code: str, covered: lis
 
 
 async def _audit_left_out(jurisdiction: str, session_code: str, kinds: list[str], left_out: list[dict], sample: int,
-                          retry_failed: bool, base: str | None, token: str | None) -> tuple[int, int]:
+                          retry_failed: bool, base: str | None, token: str | None) -> tuple[int, list[dict]]:
     """Re-check `sample` random bills the bulk list did NOT include with the per-bill coverage rule (the same status read and
-    `artifact_counts_as_present`, `failed` only with retry_failed). Read-only. Returns (checked, under-included)."""
+    `artifact_counts_as_present`, `failed` only with retry_failed). Read-only. Returns (checked, the under-included rows):
+    the caller adds those to this run's candidates (the per-bill rules then decide) besides the warning."""
     if sample <= 0 or not left_out:
-        return 0, 0
+        return 0, []
     checked, under = 0, []
     for row in random.sample(left_out, min(sample, len(left_out))):
         try:
@@ -188,12 +191,12 @@ async def _audit_left_out(jurisdiction: str, session_code: str, kinds: list[str]
         for kind in kinds:
             entry = existing.get(kind)
             if entry is None or not artifact_counts_as_present(entry) or (entry.get("status") == "failed" and retry_failed):
-                under.append(row["gov_id"])
+                under.append(row)
                 break
     if under:
         logger.warning("bulk_candidate_under_inclusion", bills=len(under), checked=checked, jurisdiction=jurisdiction,
-                       session_code=session_code, gov_ids=under[:10])
-    return checked, len(under)
+                       session_code=session_code, gov_ids=[r["gov_id"] for r in under[:10]])
+    return checked, under
 
 
 async def build_bulk_candidates(
@@ -253,8 +256,10 @@ async def build_bulk_candidates(
             candidates.extend(_candidate(row["gov_id"], row["bill_openstates_id"], session_code) for row in newer)
             covered = [row for row in covered if row["bill_openstates_id"] not in newer_ids]
 
-    audited, under = await _audit_left_out(jurisdiction, session_code, kinds, covered, settings.bill_artifact_bulk_audit_bills,
+    audited, under_rows = await _audit_left_out(jurisdiction, session_code, kinds, covered, settings.bill_artifact_bulk_audit_bills,
                                            retry_failed, broker_api_base, broker_api_token)
+    candidates.extend(_candidate(row["gov_id"], row["bill_openstates_id"], session_code) for row in under_rows)
+    under = len(under_rows)
     bulk_size = len(candidates)
     stats = {
         "per_bill_count": per_bill_count, "bulk_size": bulk_size, "session_bills_in_broker": header["session_bills_in_broker"],
