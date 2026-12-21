@@ -753,7 +753,7 @@ openstates_scrape:
     # Kept on Sunday 02:00 UTC on purpose (SYNC-172 follow-up, CAMS and LegBot upgrades 12-15; Ramon: "keep the scrapes on Sunday for Ohio, New York" and D.C.): each is a LegBot-on state whose current session ENDS
     # 2026-12-31 or later and has no LegBot rows yet, so SYNC-243's finished-session filter does not protect it until 2027-01-01 00:00 UTC and a hand-off
     # could run away (all paid): ny 2025-2026 (25,557 bills, ~158-217 h, ~$250), oh 136 (2,711, ~24 h, ~$93-110), dc 26 (2,058, ~12-17 h, ~$4-20).
-    # After 2027-01-01 these can move off Sunday in a follow-up. Written out so each approval is explicit (dc is at `scraping`: SYNC-223).
+    # After 2027-01-01 these can move off Sunday in a follow-up. Written out so each approval is explicit (dc was at `scraping` when SYNC-223 asked for an entry; all 52 states are `live` on the ddp-open-states manifest as of 2026-12-20).
     # nj: DECIDED (Ramon, /ask-me 2026-12-15: "A weekday, like Monday 12:00 UTC"), so it is NOT kept on Sunday. Its LegBot walk is a legitimate active-session run
     # (11,736 bills, ~$10, ~95-110 h; session 222 ends 2027-12-31; Ramon: "New Jersey is not a problem ... we'll be processing bills in legbot for an active
     # session"), so no pause cover is needed. Monday 12:00 is MA's slot (15.4 h measured, ends ~03:30 Tuesday): nj takes the next free Monday start, 13:00.
