@@ -565,7 +565,12 @@ async def _write_flow_status(flow_key: str, status: dict) -> None:
 # only when the run ends, which is what the POST's own timeout is for. The run itself is then checked every
 # _MAC_RUN_POLL_SECONDS, for at most _MAC_RUN_MAX_WAIT_SECONDS (Massachusetts' 11-15 pass took 88 min); the Mac counts as
 # unreachable after _MAC_RUN_POLL_FAILURES_ALLOWED checks in a row fail.
+# SYNC-292: the Mac's ddp-sync is restarted on every release (seconds to about a minute). A hand-off whose FIRST request is
+# refused (connect error / connect timeout only) is sent again after these waits: 3 tries in all over about 2 minutes, then
+# the alert says how many were made. Not ARCHIVE_RETRY_DELAYS_S (that is the archive task's own retry).
+LEGBOT_RELAY_CONNECT_RETRY_DELAYS_S: tuple[int, ...] = (30, 90)
 _MAC_TRIGGER_TIMEOUT_SECONDS = 3600.0
+_MAC_CONNECT_TIMEOUT_SECONDS = 10.0  # SYNC-292: a scalar timeout also made one connect attempt wait an hour; this keeps 3 tries to ~2 min
 _MAC_RUN_POLL_SECONDS = 60.0
 _MAC_RUN_MAX_WAIT_SECONDS = 6 * 3600.0
 _MAC_RUN_POLL_FAILURES_ALLOWED = 10
@@ -716,26 +721,36 @@ async def _trigger_legbot_session_via_mac_wireguard(
     # JSON object (null, a list, a bare string) would raise `AttributeError` past
     # this function's own documented never-raise contract, aborting every session
     # still left in the caller's loop, not just this one.
+    tries = 1
     try:
-        async with httpx.AsyncClient(timeout=_MAC_TRIGGER_TIMEOUT_SECONDS) as client:
-            resp = await client.post(
-                url,
-                headers=headers,
-                json={
-                    "jurisdiction_iso2": jurisdiction_iso2,
-                    "session_code": session_code,
-                    "artifact_types": settings.legbot_scrape_completion_trigger_artifact_types,
-                    "include_org_research": False,  # Gate 1 item 4, PLAN-legbot.md §32: a
-                    # deliberate operator decision, not a tunable default.
-                    "include_concept_statements": (
-                        settings.legbot_scrape_completion_trigger_include_concept_statements
-                    ),
-                    "limit": settings.legbot_scrape_completion_trigger_limit,
-                    "retry_failed": False,  # SYNC-42: this automated path never retries.
-                    "dry_run": False,
-                    "background": True,  # SYNC-162: answered at once; the run is followed below
-                },
-            )
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(_MAC_TRIGGER_TIMEOUT_SECONDS, connect=_MAC_CONNECT_TIMEOUT_SECONDS)
+        ) as client:
+            payload = {
+                "jurisdiction_iso2": jurisdiction_iso2,
+                "session_code": session_code,
+                "artifact_types": settings.legbot_scrape_completion_trigger_artifact_types,
+                "include_org_research": False,  # Gate 1 item 4, PLAN-legbot.md §32: a
+                # deliberate operator decision, not a tunable default.
+                "include_concept_statements": (
+                    settings.legbot_scrape_completion_trigger_include_concept_statements
+                ),
+                "limit": settings.legbot_scrape_completion_trigger_limit,
+                "retry_failed": False,  # SYNC-42: this automated path never retries.
+                "dry_run": False,
+                "background": True,  # SYNC-162: answered at once; the run is followed below
+            }
+            for tries, delay in enumerate((0, *LEGBOT_RELAY_CONNECT_RETRY_DELAYS_S), start=1):
+                if delay:
+                    await asyncio.sleep(delay)
+                try:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    break
+                except (httpx.ConnectError, httpx.ConnectTimeout) as e:  # SYNC-292: nothing was sent; try again
+                    if tries > len(LEGBOT_RELAY_CONNECT_RETRY_DELAYS_S):
+                        raise
+                    logger.warning("archiver_triggered_legbot_wireguard_connect_retry", jurisdiction=jurisdiction_iso2,
+                                   session_code=session_code, attempt=tries, error=_describe(e))
             resp.raise_for_status()
             result = resp.json()
             if resp.status_code == 202:
@@ -755,7 +770,9 @@ async def _trigger_legbot_session_via_mac_wireguard(
                     hours_waited=_MAC_RUN_MAX_WAIT_SECONDS / 3600)
         return
     except Exception as e:  # noqa: BLE001 -- must never affect the archive job's own result
-        await _wireguard_trigger_failed(jurisdiction_iso2, session_code, _describe(e))
+        gave_up = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)) and tries > 1
+        await _wireguard_trigger_failed(jurisdiction_iso2, session_code,
+                                        _describe(e) + (f" (tried {tries} times)" if gave_up else ""))
         return
 
     error = result.get("error") if isinstance(result, dict) else None
