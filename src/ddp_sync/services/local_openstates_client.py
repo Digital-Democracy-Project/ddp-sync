@@ -235,17 +235,33 @@ def _latest_raw_text(data: dict) -> str | None:
     return None
 
 
+def _version_has_text(version: dict) -> bool:
+    """True when a version of a bill detail carries readable text anywhere api-v3 puts it: a link's `raw_text` (a placed
+    version) or `archived_raw_text` (an unplaced one, which never gets link-level text)."""
+    return any(bill_text_is_readable(link.get("raw_text")) for link in version.get("links") or []) or bill_text_is_readable(
+        version.get("archived_raw_text")
+    )
+
+
 def empty_bill_reason(data: dict) -> str | None:
-    """Why a bill detail has no readable text for LegBot (SYNC-241), else None: "no_version", "no_text" (the latest version
-    has no archived text) or "text_too_short" (it has some, but under MIN_BILL_TEXT_CHARS once page markers are removed).
-    The latest version is the one LegBot is handed (`_latest_raw_text`), so it is the one judged."""
+    """Why a bill detail has no readable text for LegBot (SYNC-241), else None. The latest version is the one LegBot is
+    handed (`_latest_raw_text`), so it is the one judged. "no_version"; "text_too_short" (it has some, but under
+    MIN_BILL_TEXT_CHARS once page markers are removed); and, for a latest version with no link text at all (SYNC-289 splits
+    the old single "no_text" by what the rest of the same answer shows): "text_not_exposed" (the latest version's text is
+    stored but api-v3 gives it only as `archived_raw_text`, because it is unplaced), "newest_text_pending" (an older version
+    has text, the latest has none stored yet) or "no_text" (no version has text anywhere). Same answer, no extra read."""
     versions = data.get("versions") or []
     if not versions:
         return "no_version"
     if _latest_raw_text(data) is not None:
         return None
-    if any(link.get("raw_text") for link in versions[-1].get("links") or []):
+    latest = versions[-1]
+    if any(link.get("raw_text") for link in latest.get("links") or []):
         return "text_too_short"
+    if bill_text_is_readable(latest.get("archived_raw_text")):
+        return "text_not_exposed"
+    if any(_version_has_text(v) for v in versions[:-1]):
+        return "newest_text_pending"
     return "no_text"
 
 
