@@ -110,7 +110,7 @@ def test_empty_bill_reason_names_which_rule_fired():
     assert empty_bill_reason(_bill()) == "no_version"  # Montana LC 1106
     assert empty_bill_reason(_bill(_version(None))) == "no_text"  # Montana LC 858
     assert empty_bill_reason(_bill(_version("of 1\n(no text)\nof 1"))) == "text_too_short"  # MA HD 4307
-    assert empty_bill_reason(_bill(_version(REAL, "A"), _version(None, "B"))) == "no_text"
+    assert empty_bill_reason(_bill(_version(REAL, "A"), _version(None, "B"))) == "newest_text_pending"  # SYNC-289 split the old "no_text"
     assert empty_bill_reason(_bill(_version(_chars(48)))) is None  # MA H 1722
 
 
@@ -337,7 +337,7 @@ class _Run:
         self.write = AsyncMock()
         self.ensure = AsyncMock()
 
-    async def __call__(self, jurisdiction="fl", candidates=()):
+    async def __call__(self, jurisdiction="fl", candidates=(), dry_run=False):
         async def reason(bill_id):
             return BillLightRead(self.reasons.get(bill_id), None)  # SYNC-273: the run reads both from one call
 
@@ -351,7 +351,7 @@ class _Run:
                 patch(f"{GEN}.write_bill_artifact", new=self.write), \
                 patch(f"{SPR}.get_settings", return_value=SyncSettings(replica_freshness_check_enabled=False)):
             return await spr.run_legbot_pipeline(
-                jurisdiction, "2027", ["bill_summary"], False, 10, include_concept_statements=False,
+                jurisdiction, "2027", ["bill_summary"], False, 10, include_concept_statements=False, dry_run=dry_run,
                 retry_failed=False, bill_candidates=list(candidates))
 
 

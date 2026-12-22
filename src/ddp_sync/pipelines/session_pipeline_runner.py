@@ -790,7 +790,7 @@ async def _process_bill_inner(
         "policy_statement_shortlisted": 0,  # SYNC-218: drafts narrowed by LegBot's policy_concepts, and drafts that fell back to the whole list
         "policy_statement_shortlist_fallback": 0,
         "changelog_not_possible": False,  # SYNC-273: True when bill_changelog was left out because no changelog can be made (no slot taken)
-        "skipped_empty_bill": None,  # SYNC-241: "no_version", "no_text" or "text_too_short" when the bill was skipped as an empty shell
+        "skipped_empty_bill": None,  # SYNC-241/289: "no_version", "no_text", "newest_text_pending", "text_not_exposed" or "text_too_short" when the bill was skipped as an empty shell
         "dependency_failure": None,  # SYNC-196: "jev", "broker", "legbot" or "other" when a dependency failed this bill
         "duration_seconds": None,
         "error": None,
@@ -1803,6 +1803,10 @@ async def run_legbot_pipeline(
         "artifacts_failed": sum(len(r.get("artifacts_failed") or []) for r in results),
         "results": results,
     }
+    skipped_by_reason, skipped_bills, skipped_more = _empty_skip_report(results)
+    if skipped_by_reason:  # SYNC-289: a run that skipped no empty bill keeps its summary exactly as before
+        summary.update(skipped_empty_by_reason=skipped_by_reason, skipped_empty_bills=skipped_bills,
+                       skipped_empty_more=skipped_more)
     # SYNC-259: a bill that failed because api-v3 did not answer, or got nothing though its text exists, is counted and
     # makes the run "partial" (every bill: "failed"); a run without such bills keeps its summary exactly as before.
     # AGENTS-355: the Claude retries of locally timed-out pieces; a run with none keeps its summary exactly as before
@@ -1844,13 +1848,65 @@ async def run_legbot_pipeline(
         bills_changelog_not_possible=summary["bills_changelog_not_possible"],
         artifacts_declined=summary["artifacts_declined"],
         artifacts_failed=summary["artifacts_failed"],
-        **{k: v for k, v in summary.items() if k.startswith("claude_fallback")},
+        **{k: v for k, v in summary.items() if k.startswith("claude_fallback") or k.startswith("skipped_empty_")},
     )
+    if not dry_run:
+        await _alert_empty_skips(run_id, jurisdiction_iso2, session_code, bills_considered, skipped_by_reason, skipped_bills)
     _warn_if_listing_short(run_id, jurisdiction_iso2, session_code, candidate_stats, limit)
     if include_policy_statement:
         logger.info("session_pipeline_policy_statement_run_status", run_id=run_id, status=status, bills_failed=failed_bills,
                     bills_not_started=not_started, stopped_early=breaker.reason, first_failure=breaker.first_failure)
     return summary
+
+
+# SYNC-289: a walk that skips many bills as empty looks like a normal run (a whole New York session would skip 99.9% and say
+# only "bills_skipped_empty"). The run summary names up to 50 gov_ids per reason, and one alert goes out when the skipped share
+# of the bills considered is ABOVE 10%; a run of fewer than 20 bills never alerts. Constants, as SYNC-241's limit is.
+EMPTY_SKIP_LISTED_PER_REASON = 50
+EMPTY_SKIP_ALERT_SHARE = 0.10
+EMPTY_SKIP_ALERT_MIN_BILLS = 20
+EMPTY_SKIP_ALERT_LISTED = 10
+
+
+def _empty_skip_report(results: list[dict]) -> tuple[dict, dict, int]:
+    """(count per reason, reason -> up to 50 gov_ids in walk order, how many ids were left out) over the bills a run skipped
+    as empty (`skipped_empty_bill`). Pure; the skip itself is decided in `_process_bill_inner`."""
+    by_reason: dict[str, int] = {}
+    bills: dict[str, list[str]] = {}
+    more = 0
+    for r in results:
+        reason = r.get("skipped_empty_bill")
+        if not reason:
+            continue
+        by_reason[reason] = by_reason.get(reason, 0) + 1
+        listed = bills.setdefault(reason, [])
+        if len(listed) < EMPTY_SKIP_LISTED_PER_REASON:
+            listed.append(r.get("gov_id"))
+        else:
+            more += 1
+    return by_reason, bills, more
+
+
+async def _alert_empty_skips(run_id: str, jurisdiction_iso2: str, session_code: str, bills_considered: int,
+                             by_reason: dict, bills: dict) -> None:
+    """SYNC-289: one alert for a run whose skipped-empty bills (every reason, `no_version` shells included and shown on their
+    own line) are more than EMPTY_SKIP_ALERT_SHARE of `bills_considered`, when at least EMPTY_SKIP_ALERT_MIN_BILLS were
+    considered. Alert only: what is skipped is unchanged. `post_alert` blocks, so it goes off the event loop; it must never
+    fail the run."""
+    skipped = sum(by_reason.values())
+    if bills_considered < EMPTY_SKIP_ALERT_MIN_BILLS or skipped <= EMPTY_SKIP_ALERT_SHARE * bills_considered:
+        return
+    first = [g for reason in by_reason for g in bills[reason]][:EMPTY_SKIP_ALERT_LISTED]
+    counts = ", ".join(f"{reason} {n}" for reason, n in sorted(by_reason.items()))
+    text = (f"LegBot run {run_id} for {jurisdiction_iso2.upper()} {session_code} skipped {skipped} of {bills_considered} bills "
+            f"as empty ({skipped / bills_considered:.0%}): {counts}. First bills: {', '.join(first)}. Nothing was generated "
+            f"for them: newest_text_pending = the newest version's text is not stored yet; text_not_exposed = the text is "
+            f"stored but api-v3 does not show it (versions not placed); no_text / no_version = nothing to read. The full "
+            f"lists (up to 50 per reason) are in the run summary and the session_pipeline_run_end log line.")
+    try:
+        await asyncio.to_thread(post_alert, text, source="legbot.empty_skips", dedupe_key=f"legbot_empty_skips:{run_id}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("session_pipeline_empty_skips_alert_failed", run_id=run_id, error=str(exc))
 
 
 def _warn_if_listing_short(run_id: str, jurisdiction_iso2: str, session_code: str, candidate_stats: dict,
