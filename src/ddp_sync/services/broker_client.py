@@ -26,6 +26,7 @@ kind of write.
 
 from __future__ import annotations
 
+import asyncio
 from urllib.parse import quote
 
 import httpx
@@ -44,10 +45,38 @@ _REQUEST_TIMEOUT_SECONDS = 30.0
 _FAILURE_REASON_MAX_LENGTH = 100
 
 
+# SYNC-293: a broker restart or blip answers 502/503/504 for about a second; one such answer used to cost a bill an
+# artifact and turn a 2,221-bill walk into "partial". Waits before retry 1 and 2 (3 tries in all). Used only by the
+# idempotent calls that name `_request_retrying` below; a 4xx is never retried.
+_TRANSIENT_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 3.0)
+_TRANSIENT_STATUS_CODES = frozenset({502, 503, 504})
+_retry_sleep = asyncio.sleep  # tests replace this: no real waiting
+
+
 class BrokerClientError(Exception):
     """Raised when a ddp-broker-py request fails outright (bad request, auth
     failure, or the broker being unreachable) — never swallowed into a fake
     success or a silent None."""
+
+
+async def _request_retrying(send, *, url: str) -> httpx.Response:
+    """One request (`send`: a no-argument callable returning the awaitable, e.g. a lambda over `client.post`), sent
+    again (after `_TRANSIENT_RETRY_DELAYS_S`) on a 502/503/504 or a connection-level error (SYNC-293). For
+    idempotent calls only. After the last try the last answer is returned (the caller's own 4xx/5xx
+    handling then reports it, as before) or the last `httpx.RequestError` is raised for the caller to wrap."""
+    for delay in (*_TRANSIENT_RETRY_DELAYS_S, None):
+        try:
+            resp = await send()
+        except httpx.RequestError as exc:
+            if delay is None:
+                raise
+            logger.warning("broker_request_retrying", url=url, error=str(exc)[:200], wait_s=delay)
+        else:
+            if resp.status_code not in _TRANSIENT_STATUS_CODES or delay is None:
+                return resp
+            logger.warning("broker_request_retrying", url=url, status=resp.status_code, wait_s=delay)
+        await _retry_sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 # SYNC-43: how LegBot's source_support (AGENTS-80) is recorded on a
@@ -304,10 +333,13 @@ async def write_bill_artifact(
 
     async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
         try:
-            resp = await client.post(
-                f"{resolved_api_base}/api/bill-artifacts/",
-                headers=headers,
-                json=payload,
+            resp = await _request_retrying(
+                lambda: client.post(
+                    f"{resolved_api_base}/api/bill-artifacts/",
+                    headers=headers,
+                    json=payload,
+                ),
+                url="/api/bill-artifacts/",
             )
         except httpx.RequestError as exc:
             raise BrokerClientError(f"ddp-broker-py unreachable: {exc}") from exc
@@ -1392,14 +1424,17 @@ async def get_concept_statement_statuses(
 
     async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
         try:
-            resp = await client.get(
-                f"{resolved_api_base}/api/concept-statements/status/",
-                headers=headers,
-                params={
-                    "gov_id": gov_id,
-                    "jurisdiction": jurisdiction_iso2,
-                    "session": session_code,
-                },
+            resp = await _request_retrying(
+                lambda: client.get(
+                    f"{resolved_api_base}/api/concept-statements/status/",
+                    headers=headers,
+                    params={
+                        "gov_id": gov_id,
+                        "jurisdiction": jurisdiction_iso2,
+                        "session": session_code,
+                    },
+                ),
+                url="/api/concept-statements/status/",
             )
         except httpx.RequestError as exc:
             raise BrokerClientError(f"ddp-broker-py unreachable: {exc}") from exc
