@@ -20,8 +20,9 @@ from ddp_sync.services import jurisdiction_enrollment as je
 
 REAL = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())["openstates_scrape"]
 TIMING = REAL["timing"]
-# The 120th Congress starts 2027-01-03; the US scrape covers both Congresses, each chamber in turn.
-USA_SESSIONS = ["119 chamber=lower", "119 chamber=upper", "120 chamber=lower", "120 chamber=upper"]
+# SYNC-290: the 120th Congress starts 2027-01-03 and a `120` run before then exits 1, so only the 119th is listed (each
+# chamber in turn). Re-add "120 chamber=lower" and "120 chamber=upper" here and in sync_schedule.yaml by 2027-01-03.
+USA_SESSIONS = ["119 chamber=lower", "119 chamber=upper"]
 
 
 def _entry():
@@ -66,8 +67,8 @@ def test_the_nightly_states_are_unchanged():
     assert scrape.state_timing(REAL, "pa") == {"floor": "nightly", "day": "sunday", "hour": 4, "minute": 0, "sessions": []}
 
 
-def test_usa_scrapes_both_congresses_and_its_timing_is_otherwise_unchanged():
-    """The real file's `usa` sessions parse to the four 119th/120th entries (list order = run order); the rest of its
+def test_usa_scrapes_the_119th_congress_only_until_the_120th_starts_and_its_timing_is_otherwise_unchanged():
+    """The real file's `usa` sessions parse to the two 119th entries (list order = run order; the 120th joins on 2027-01-03, SYNC-290); the rest of its
     timing is still nightly 03:00 UTC."""
     t = scrape.state_timing(REAL, "usa")
     assert t["sessions"] == USA_SESSIONS
