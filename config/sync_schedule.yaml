@@ -688,8 +688,14 @@ openstates_scrape:
     usa:
       floor: nightly
       start_utc: "03:00"
-      # SYNC-172 (held): the 120th Congress starts 2027-01-03; the scrape covers both Congresses. Needs scrapers image v214.
-      sessions: ["119 chamber=lower", "119 chamber=upper", "120 chamber=lower", "120 chamber=upper"]
+      # SYNC-290: the 120th Congress starts 2027-01-03 (it convenes at noon ET, 17:00 UTC). Until then an explicit
+      # `120 chamber=...` run exits 1 (two operator alerts and a failed run every night), so the two 120 entries are OUT of
+      # this list (scrapers image v233 is live, so SYNC-172's image prerequisite is met). RE-ADD `"120 chamber=lower",
+      # "120 chamber=upper"` after the two 119 entries so the change is live between 17:00 UTC on 2027-01-03 and the 03:00 UTC
+      # run of 2027-01-04 (the 01-03 03:00 UTC run is still before the start). Owner: named on the SYNC-290 ticket (Ramon
+      # assigns the re-add ticket; reminder dated 2027-01-03). The usa lists in tests/test_sync_172_staggered_weekly_scrapes.py
+      # and tests/test_sync_153_archive_after_scrape_only.py (4 sessions = 95.5 h) change with it.
+      sessions: ["119 chamber=lower", "119 chamber=upper"]
     # OPEN-494 (Ramon, 2026-11-06): nightly. The full walk is ~7 h (first scrape 7 h 9 min,
     # 2026-11-02/03), so it finishes ~11:00 UTC.
     pa: {floor: nightly, start_utc: "04:00"}
