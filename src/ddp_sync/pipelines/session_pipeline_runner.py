@@ -1866,6 +1866,7 @@ EMPTY_SKIP_LISTED_PER_REASON = 50
 EMPTY_SKIP_ALERT_SHARE = 0.10
 EMPTY_SKIP_ALERT_MIN_BILLS = 20
 EMPTY_SKIP_ALERT_LISTED = 10
+NO_TEXT_YET_REASON = "no_version"  # a shell with no stored version: shown on its own line, never counted toward the alert
 
 
 def _empty_skip_report(results: list[dict]) -> tuple[dict, dict, int]:
@@ -1889,19 +1890,24 @@ def _empty_skip_report(results: list[dict]) -> tuple[dict, dict, int]:
 
 async def _alert_empty_skips(run_id: str, jurisdiction_iso2: str, session_code: str, bills_considered: int,
                              by_reason: dict, bills: dict) -> None:
-    """SYNC-289: one alert for a run whose skipped-empty bills (every reason, `no_version` shells included and shown on their
-    own line) are more than EMPTY_SKIP_ALERT_SHARE of `bills_considered`, when at least EMPTY_SKIP_ALERT_MIN_BILLS were
-    considered. Alert only: what is skipped is unchanged. `post_alert` blocks, so it goes off the event loop; it must never
-    fail the run."""
-    skipped = sum(by_reason.values())
+    """SYNC-289: one alert for a run whose REAL skipped-empty bills (every reason except `no_version`) are more than
+    EMPTY_SKIP_ALERT_SHARE of `bills_considered`, when at least EMPTY_SKIP_ALERT_MIN_BILLS were considered. `no_version` shells
+    (no stored version yet; Ramon 2026-12-23: a US bulk walk was 74% of them and alerted falsely every night) are not counted
+    toward the share, only shown on their own "no text yet" line. The denominator stays `bills_considered`: the share answers
+    "how much of this walk had a real problem". Alert only: what is skipped is unchanged. `post_alert` blocks, so it goes off
+    the event loop; it must never fail the run."""
+    no_text_yet = by_reason.get(NO_TEXT_YET_REASON, 0)
+    real = {r: n for r, n in by_reason.items() if r != NO_TEXT_YET_REASON}
+    skipped = sum(real.values())
     if bills_considered < EMPTY_SKIP_ALERT_MIN_BILLS or skipped <= EMPTY_SKIP_ALERT_SHARE * bills_considered:
         return
-    first = [g for reason in by_reason for g in bills[reason]][:EMPTY_SKIP_ALERT_LISTED]
-    counts = ", ".join(f"{reason} {n}" for reason, n in sorted(by_reason.items()))
+    first = [g for reason in real for g in bills[reason]][:EMPTY_SKIP_ALERT_LISTED]
+    counts = ", ".join(f"{reason} {n}" for reason, n in sorted(real.items()))
     text = (f"LegBot run {run_id} for {jurisdiction_iso2.upper()} {session_code} skipped {skipped} of {bills_considered} bills "
             f"as empty ({skipped / bills_considered:.0%}): {counts}. First bills: {', '.join(first)}. Nothing was generated "
             f"for them: newest_text_pending = the newest version's text is not stored yet; text_not_exposed = the text is "
-            f"stored but api-v3 does not show it (versions not placed); no_text / no_version = nothing to read. The full "
+            f"stored but api-v3 does not show it (versions not placed); no_text = nothing to read. "
+            f"No text yet (no stored version, not counted above): {no_text_yet}. The full "
             f"lists (up to 50 per reason) are in the run summary and the session_pipeline_run_end log line.")
     try:
         await asyncio.to_thread(post_alert, text, source="legbot.empty_skips", dedupe_key=f"legbot_empty_skips:{run_id}")
