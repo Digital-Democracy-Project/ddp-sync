@@ -132,10 +132,35 @@ async def test_no_alert_at_or_below_ten_percent_or_under_twenty_bills(alerts, to
     assert alerts == []
 
 
+async def _walk_mixed(total, **n_by_reason):
+    ids, n = {}, 0
+    for reason, count in n_by_reason.items():
+        for _ in range(count):
+            n += 1
+            ids[_candidate(n)["bill_openstates_id"]] = reason
+    return await _Run(ids)(candidates=[_candidate(k) for k in range(1, total + 1)])
+
+
 @pytest.mark.asyncio
-async def test_twenty_bills_with_three_skipped_alerts_once_and_no_version_counts_too(alerts):
-    await _walk(20, 3, reason="no_version")
-    assert len(alerts) == 1 and "no_version 3" in alerts[0][0]
+async def test_a_walk_of_only_no_version_shells_raises_no_alert_but_is_still_reported(alerts):  # the US 119 shape: 245 of 333
+    summary = await _walk_mixed(333, no_version=245)
+    assert alerts == []
+    assert summary["skipped_empty_by_reason"] == {"no_version": 245} and summary["bills_skipped_empty"] == 245
+
+
+@pytest.mark.asyncio
+async def test_real_skips_above_ten_percent_alert_and_no_version_is_its_own_line_not_in_the_count(alerts):
+    await _walk_mixed(100, text_not_exposed=11, no_version=40)
+    [(text, _kw)] = alerts
+    assert "skipped 11 of 100" in text and "text_not_exposed 11" in text
+    assert "no_version 40" not in text and "No text yet (no stored version, not counted above): 40" in text
+    assert "LC 12" not in text  # the no_version ids are not among the first bills
+
+
+@pytest.mark.asyncio
+async def test_real_skips_at_ten_percent_do_not_alert_however_many_no_version_shells_there_are(alerts):
+    await _walk_mixed(100, no_text=10, no_version=60)
+    assert alerts == []
 
 
 @pytest.mark.asyncio
