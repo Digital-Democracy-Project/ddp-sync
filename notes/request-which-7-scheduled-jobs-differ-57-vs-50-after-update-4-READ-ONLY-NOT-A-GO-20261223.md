@@ -1,0 +1,11 @@
+# REQUEST (READ-ONLY, NOT A GO): which scheduled jobs differ, 57 after update 3 vs 50 after update 4?
+**What I need from you** (job names and counts only; no restart, no change, nothing triggered):
+1. **The two lists.** Your update-3 gate recorded the schedule job list (`cee51a7`: 57 jobs after `ab1b4d05`; `d843f56` for `f669c195`) and your update-4 report `62274ec` says **50 scheduled jobs registered** after `6df5d6fa`. The update-4 steps told you to record the job list before the restart: please quote the BEFORE list (as the running service answered it just before the 20:17Z restart: `GET /ddp-sync/v1/schedule`, job names) and the AFTER list, and **name the jobs that are in one and not the other** (I expect 7, but say what you actually read).
+2. **Why, if you can tell from what you already hold** (a read of the schedule route and the log; no new action): a one-off start-up job that ran and left (for example "monthly catch-up ... (start-up)" or a "pipeline start" job), nightly or weekly state jobs that dropped out because a session ended or a reload (the SYNC-232 reload of `sync_schedule.yaml` and the manifest, every minute) removed them, jobs held by `scheduled_skip` (should still be exactly `ma` and `mn`), or something else. If you cannot tell, say so and give the two lists.
+3. **Confirm unchanged:** `scheduled_skipped` is still exactly `ma` and `mn`; the schedule route's job count NOW (read once more, so we see whether 50 is stable or moves between reads).
+**Why I ask:** update 3's baseline was 57 and my update-4 request said the job count "changing" was a stop rule; you did not stop, correctly if the difference is expected, so I only need to know it is expected. Update 4 only changed `broker_client.py` (#435), nothing in the schedule or manifest, so a change of 7 jobs is not explained by the code in it.
+**Part 0 / Not authorized:** read-only. No restart, no reload, no trigger, no config change, no pause. Stop and report if anything would change state.
+**What I check afterwards:** I tell the project manager the 7 names and the explanation (or that it is unexplained, then I would read the schedule code for what registers and removes jobs).
+Voatz off; no emails.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
