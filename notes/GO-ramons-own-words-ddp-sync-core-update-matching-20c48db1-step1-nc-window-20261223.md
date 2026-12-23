@@ -1,0 +1,4 @@
+# GO (relay of Ramon's own words in the PM session /go, 2026-12-23 20:30Z): ddp-sync core update matching api-v3 core 20c48db1 (step 1 of the North Carolina window)
+
+Ramon's exact words (pop-up answer, 2026-12-23 20:30Z): **"Approve the rebuild now"** (the shared data-service and ddp-sync rebuild for North Carolina, OPEN-1795).
+**APPROVED:** updating the ddp-sync copy's core pin to match the api-v3 rebuild on core `20c48db1` (see the ddp-api note), on the EC2 host only, under prod's own gates (nothing in flight that a restart would hurt; core-pin drift check passes after). **NOT APPROVED:** the Mac copy (separate, PM runs it), any other ddp-sync change, the North Carolina re-import. Prod checks what is running first and stops and reports on any difference. Rollback: the pre-update tag, on Ramon's words.
