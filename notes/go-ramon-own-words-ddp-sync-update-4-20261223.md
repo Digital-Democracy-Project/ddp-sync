@@ -1,0 +1,3 @@
+# RAMON'S OWN ANSWER (/go pop-up in the production session, 12-23 20:14:53 UTC): ddp-sync update 4 (request `daab165`)
+**"Update to 6df5d6fa now (Recommended)"**: ddp-sync on the EC2 host from `f669c195` to `6df5d6fad5b33919ee1ca9994892c20240050cf5` (#435, SYNC-293 only; #428 must NOT be in it), core `d5bd4c6b` and scrapers copy `b9c38720` unchanged; tag the running image first, save the log (mode 600), one restart; gates: main equals the pin with exactly that one merge; outside 05:00 to 07:00 UTC; no pipeline mid-run or due within the hour; stop and report on any difference; no automatic rollback. The Mac's update is NOT part of this. Voatz token route unchanged.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
