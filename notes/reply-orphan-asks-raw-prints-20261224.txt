@@ -1,0 +1,224 @@
+nj bill 0600236f-2028-45aa-979a-f0e06d10aac8
+   recorded doc 571829 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-16T02:30:23.531864+00:00 | ledger updated_at None
+   recorded doc 412968 | listed | recorded source_updated_at 2026-12-10T18:50:13.148095+00:00 | ledger updated_at 2026-12-10T18:50:13.148095+00:00
+nj bill 0a9b6e3a-ac1a-476d-912f-2c7474bd2108
+   recorded doc 413951 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-10T19:05:27.254632+00:00 | ledger updated_at None
+   recorded doc 580901 | listed | recorded source_updated_at 2026-12-19T02:32:39.131593+00:00 | ledger updated_at 2026-12-19T02:32:39.131593+00:00
+nj bill 22dd8ff4-4767-4f67-b938-a534984466bf
+   recorded doc 427195 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-10T20:53:06.938610+00:00 | ledger updated_at None
+   recorded doc 580899 | listed | recorded source_updated_at 2026-12-19T02:32:37.035859+00:00 | ledger updated_at 2026-12-19T02:32:37.035859+00:00
+nj bill 2be827b8-65a3-4556-a079-7442d4e1d3d5
+   recorded doc 427637 | listed | recorded source_updated_at 2026-12-10T20:55:42.932070+00:00 | ledger updated_at 2026-12-10T20:55:42.932070+00:00
+   recorded doc 427640 | listed | recorded source_updated_at 2026-12-10T20:55:43.919438+00:00 | ledger updated_at 2026-12-10T20:55:43.919438+00:00
+   recorded doc 427643 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-10T20:55:44.924287+00:00 | ledger updated_at None
+   recorded doc 580882 | listed | recorded source_updated_at 2026-12-19T02:32:20.768466+00:00 | ledger updated_at 2026-12-19T02:32:20.768466+00:00
+nj bill 34c4396c-f464-44bb-b533-a015f8f5a102
+   recorded doc 426256 | listed | recorded source_updated_at 2026-12-10T20:47:30.886691+00:00 | ledger updated_at 2026-12-10T20:47:30.886691+00:00
+   recorded doc 426259 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-10T20:47:31.873473+00:00 | ledger updated_at None
+va bill 0dccfa90-70b9-43ad-a2bb-4b865a2eeb51
+   recorded doc 71968 | listed | recorded source_updated_at 2026-12-20T19:26:34.478991+00:00 | ledger updated_at 2026-12-20T19:26:34.478991+00:00
+   recorded doc 71983 | listed | recorded source_updated_at 2026-12-20T19:26:34.455974+00:00 | ledger updated_at 2026-12-20T19:26:34.455974+00:00
+   recorded doc 71975 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-06T12:05:01.070309+00:00 | ledger updated_at None
+   recorded doc 71971 | listed | recorded source_updated_at 2026-12-20T19:26:34.476693+00:00 | ledger updated_at 2026-12-20T19:26:34.476693+00:00
+   recorded doc 71979 | listed | recorded source_updated_at 2026-12-20T19:26:34.475084+00:00 | ledger updated_at 2026-12-20T19:26:34.475084+00:00
+va bill 1b7454d7-e0d2-4917-b3b2-71a1aa53f748
+   recorded doc 201213 | listed | recorded source_updated_at 2026-12-20T19:27:57.729321+00:00 | ledger updated_at 2026-12-20T19:27:57.729321+00:00
+   recorded doc 201201 | listed | recorded source_updated_at 2026-12-20T19:27:57.719153+00:00 | ledger updated_at 2026-12-20T19:27:57.719153+00:00
+   recorded doc 201203 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-26T01:16:28.459863+00:00 | ledger updated_at None
+   recorded doc 201207 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-26T01:16:32.896927+00:00 | ledger updated_at None
+   recorded doc 201205 | listed | recorded source_updated_at 2026-12-20T19:27:57.723868+00:00 | ledger updated_at 2026-12-20T19:27:57.723868+00:00
+   recorded doc 201211 | listed | recorded source_updated_at 2026-12-20T19:27:57.728100+00:00 | ledger updated_at 2026-12-20T19:27:57.728100+00:00
+va bill 1fb83da8-a461-47e1-b058-9259a34d3c60
+   recorded doc 74983 | listed | recorded source_updated_at 2026-08-06T12:05:32.637120+00:00 | ledger updated_at 2026-08-06T12:05:32.637120+00:00
+   recorded doc 74984 | listed | recorded source_updated_at 2026-12-20T19:28:22.533823+00:00 | ledger updated_at 2026-12-20T19:28:22.533823+00:00
+   recorded doc 74981 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-06T12:05:32.635906+00:00 | ledger updated_at None
+   recorded doc 74982 | listed | recorded source_updated_at 2026-08-06T12:05:32.636520+00:00 | ledger updated_at 2026-08-06T12:05:32.636520+00:00
+va bill 293225de-680d-49af-8e43-563f94af9de4
+   recorded doc 201365 | listed | recorded source_updated_at 2026-12-20T19:29:47.512021+00:00 | ledger updated_at 2026-12-20T19:29:47.512021+00:00
+   recorded doc 201359 | listed | recorded source_updated_at 2026-12-20T19:29:47.343649+00:00 | ledger updated_at 2026-12-20T19:29:47.343649+00:00
+   recorded doc 201361 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-26T01:19:31.884230+00:00 | ledger updated_at None
+   recorded doc 201363 | listed | recorded source_updated_at 2026-12-20T19:29:47.515469+00:00 | ledger updated_at 2026-12-20T19:29:47.515469+00:00
+va bill 3128861f-f2fc-4877-a7c5-917a3387d507
+   recorded doc 201459 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-26T01:21:19.498593+00:00 | ledger updated_at None
+   recorded doc 201457 | listed | recorded source_updated_at 2026-12-20T19:30:42.266164+00:00 | ledger updated_at 2026-12-20T19:30:42.266164+00:00
+   recorded doc 201461 | listed | recorded source_updated_at 2026-12-20T19:30:42.296676+00:00 | ledger updated_at 2026-12-20T19:30:42.296676+00:00
+az bill 019c6841-4111-427e-94ef-f49bff7dc029
+   recorded doc 125758 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-11T04:02:32.095589+00:00 | ledger updated_at None
+   recorded doc 125755 | listed | recorded source_updated_at 2026-08-11T04:02:25.006494+00:00 | ledger updated_at 2026-08-11T04:02:25.006494+00:00
+   recorded doc 125760 | listed | recorded source_updated_at 2026-08-11T04:02:37.780920+00:00 | ledger updated_at 2026-08-11T04:02:37.780920+00:00
+az bill 028eace6-50f8-4d07-a851-ec6835d36cc6
+   recorded doc 126743 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-11T04:45:48.546774+00:00 | ledger updated_at None
+   recorded doc 126741 | listed | recorded source_updated_at 2026-08-11T04:45:42.803036+00:00 | ledger updated_at 2026-08-11T04:45:42.803036+00:00
+   recorded doc 126745 | listed | recorded source_updated_at 2026-08-11T04:45:54.232165+00:00 | ledger updated_at 2026-08-11T04:45:54.232165+00:00
+az bill 0420f919-4eb5-4359-b25e-f8cd11693897
+   recorded doc 125224 | listed | recorded source_updated_at 2026-08-11T03:39:26.646723+00:00 | ledger updated_at 2026-08-11T03:39:26.646723+00:00
+   recorded doc 125214 | listed | recorded source_updated_at 2026-08-11T03:38:57.326151+00:00 | ledger updated_at 2026-08-11T03:38:57.326151+00:00
+   recorded doc 125216 | listed | recorded source_updated_at 2026-08-11T03:39:02.629581+00:00 | ledger updated_at 2026-08-11T03:39:02.629581+00:00
+   recorded doc 125218 | listed | recorded source_updated_at 2026-08-11T03:39:08.553133+00:00 | ledger updated_at 2026-08-11T03:39:08.553133+00:00
+   recorded doc 125220 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-11T03:39:14.750215+00:00 | ledger updated_at None
+   recorded doc 125222 | listed | recorded source_updated_at 2026-08-11T03:39:20.684324+00:00 | ledger updated_at 2026-08-11T03:39:20.684324+00:00
+az bill 07fc6504-0b9c-453a-9955-a840f6a4a1b4
+   recorded doc 124916 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-11T03:26:09.555657+00:00 | ledger updated_at None
+   recorded doc 124910 | listed | recorded source_updated_at 2026-08-11T03:25:53.370267+00:00 | ledger updated_at 2026-08-11T03:25:53.370267+00:00
+   recorded doc 124912 | listed | recorded source_updated_at 2026-08-11T03:25:58.483207+00:00 | ledger updated_at 2026-08-11T03:25:58.483207+00:00
+   recorded doc 124914 | listed | recorded source_updated_at 2026-08-11T03:26:04.125613+00:00 | ledger updated_at 2026-08-11T03:26:04.125613+00:00
+   recorded doc 124918 | listed | recorded source_updated_at 2026-08-11T03:26:14.724749+00:00 | ledger updated_at 2026-08-11T03:26:14.724749+00:00
+az bill 0a05d39f-eab2-448b-98b6-aea4e83b17cf
+   recorded doc 126162 | listed | recorded source_updated_at 2026-08-11T04:20:09.869575+00:00 | ledger updated_at 2026-08-11T04:20:09.869575+00:00
+   recorded doc 126147 | listed | recorded source_updated_at 2026-08-11T04:19:30.755744+00:00 | ledger updated_at 2026-08-11T04:19:30.755744+00:00
+   recorded doc 126149 | listed | recorded source_updated_at 2026-08-11T04:19:35.888395+00:00 | ledger updated_at 2026-08-11T04:19:35.888395+00:00
+   recorded doc 126151 | listed | recorded source_updated_at 2026-08-11T04:19:40.998734+00:00 | ledger updated_at 2026-08-11T04:19:40.998734+00:00
+   recorded doc 126154 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-11T04:19:47.193606+00:00 | ledger updated_at None
+   recorded doc 126158 | listed | recorded source_updated_at 2026-08-11T04:19:58.307358+00:00 | ledger updated_at 2026-08-11T04:19:58.307358+00:00
+   recorded doc 126160 | listed | recorded source_updated_at 2026-08-11T04:20:04.311466+00:00 | ledger updated_at 2026-08-11T04:20:04.311466+00:00
+   recorded doc 126156 | listed | recorded source_updated_at 2026-08-11T04:19:52.471551+00:00 | ledger updated_at 2026-08-11T04:19:52.471551+00:00
+us bill 00e46f4d-a582-4e5c-830d-c48226cf5565
+   recorded doc 199820 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-11T14:23:36.813145+00:00 | ledger updated_at None
+   recorded doc 199816 | listed | recorded source_updated_at 2026-09-11T14:23:36.766819+00:00 | ledger updated_at 2026-09-11T14:23:36.766819+00:00
+   recorded doc 199817 | listed | recorded source_updated_at 2026-09-11T14:23:36.801222+00:00 | ledger updated_at 2026-09-11T14:23:36.801222+00:00
+   recorded doc 199818 | listed | recorded source_updated_at 2026-09-11T14:23:36.805539+00:00 | ledger updated_at 2026-09-11T14:23:36.805539+00:00
+   recorded doc 199819 | listed | recorded source_updated_at 2026-09-11T14:23:36.808843+00:00 | ledger updated_at 2026-09-11T14:23:36.808843+00:00
+   recorded doc 199821 | listed | recorded source_updated_at 2026-09-11T14:23:36.816550+00:00 | ledger updated_at 2026-09-11T14:23:36.816550+00:00
+   recorded doc 581601 | listed | recorded source_updated_at 2026-12-20T03:51:04.970775+00:00 | ledger updated_at 2026-12-20T03:51:04.970775+00:00
+us bill 02c5e476-efbc-46e4-901c-1849fc09ce80
+   recorded doc 174326 | listed | recorded source_updated_at 2026-09-11T12:59:15.450150+00:00 | ledger updated_at 2026-09-11T12:59:15.450150+00:00
+   recorded doc 174322 | listed | recorded source_updated_at 2026-09-11T12:59:15.432957+00:00 | ledger updated_at 2026-09-11T12:59:15.432957+00:00
+   recorded doc 174323 | listed | recorded source_updated_at 2026-09-11T12:59:15.446638+00:00 | ledger updated_at 2026-09-11T12:59:15.446638+00:00
+   recorded doc 174324 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-11T12:59:15.447886+00:00 | ledger updated_at None
+   recorded doc 174325 | listed | recorded source_updated_at 2026-09-11T12:59:15.449017+00:00 | ledger updated_at 2026-09-11T12:59:15.449017+00:00
+us bill 050b2878-ab76-41fe-bc67-4fa5a2afcd58
+   recorded doc 162807 | listed | recorded source_updated_at 2026-09-11T14:44:37.834951+00:00 | ledger updated_at 2026-09-11T14:44:37.834951+00:00
+   recorded doc 162802 | listed | recorded source_updated_at 2026-09-11T14:44:37.795045+00:00 | ledger updated_at 2026-09-11T14:44:37.795045+00:00
+   recorded doc 162803 | listed | recorded source_updated_at 2026-09-11T14:44:37.822359+00:00 | ledger updated_at 2026-09-11T14:44:37.822359+00:00
+   recorded doc 162804 | listed | recorded source_updated_at 2026-09-11T14:44:37.826047+00:00 | ledger updated_at 2026-09-11T14:44:37.826047+00:00
+   recorded doc 162805 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-11T14:44:37.827133+00:00 | ledger updated_at None
+   recorded doc 162806 | listed | recorded source_updated_at 2026-09-11T14:44:37.830681+00:00 | ledger updated_at 2026-09-11T14:44:37.830681+00:00
+us bill 05dd91f2-4ee0-452b-ae35-9cc27c843d67
+   recorded doc 193264 | listed | recorded source_updated_at 2026-09-12T20:42:57.857412+00:00 | ledger updated_at 2026-09-12T20:42:57.857412+00:00
+   recorded doc 193259 | listed | recorded source_updated_at 2026-09-12T20:42:57.825823+00:00 | ledger updated_at 2026-09-12T20:42:57.825823+00:00
+   recorded doc 193260 | listed | recorded source_updated_at 2026-09-12T20:42:57.847422+00:00 | ledger updated_at 2026-09-12T20:42:57.847422+00:00
+   recorded doc 193261 | listed | recorded source_updated_at 2026-09-12T20:42:57.850355+00:00 | ledger updated_at 2026-09-12T20:42:57.850355+00:00
+   recorded doc 193262 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-12T20:42:57.852940+00:00 | ledger updated_at None
+   recorded doc 193263 | listed | recorded source_updated_at 2026-09-12T20:42:57.854856+00:00 | ledger updated_at 2026-09-12T20:42:57.854856+00:00
+us bill 0643a5d4-d7cf-4579-a334-7ced8de7a559
+   recorded doc 203614 | listed | recorded source_updated_at 2026-09-10T06:09:54.826630+00:00 | ledger updated_at 2026-09-10T06:09:54.826630+00:00
+   recorded doc 174398 | listed | recorded source_updated_at 2026-09-12T21:00:37.954525+00:00 | ledger updated_at 2026-09-12T21:00:37.954525+00:00
+   recorded doc 174399 | listed | recorded source_updated_at 2026-09-12T21:00:45.750182+00:00 | ledger updated_at 2026-09-12T21:00:45.750182+00:00
+   recorded doc 174400 | listed | recorded source_updated_at 2026-09-12T21:00:45.769046+00:00 | ledger updated_at 2026-09-12T21:00:45.769046+00:00
+   recorded doc 203612 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-12T21:00:46.030322+00:00 | ledger updated_at None
+   recorded doc 203613 | listed | recorded source_updated_at 2026-09-12T21:00:46.353361+00:00 | ledger updated_at 2026-09-12T21:00:46.353361+00:00
+mi bill 076e4f7a-419b-479c-a60d-b7dafa7e0a06
+   recorded doc 101510 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:32:25.120196+00:00 | ledger updated_at None
+   recorded doc 101504 | listed | recorded source_updated_at 2026-08-09T02:32:25.009127+00:00 | ledger updated_at 2026-08-09T02:32:25.009127+00:00
+   recorded doc 101506 | listed | recorded source_updated_at 2026-08-09T02:32:25.047131+00:00 | ledger updated_at 2026-08-09T02:32:25.047131+00:00
+   recorded doc 101508 | listed | recorded source_updated_at 2026-08-09T02:32:25.084821+00:00 | ledger updated_at 2026-08-09T02:32:25.084821+00:00
+   recorded doc 581375 | listed | recorded source_updated_at 2026-12-19T12:03:11.942288+00:00 | ledger updated_at 2026-12-19T12:03:11.942288+00:00
+mi bill 0f5ab21a-44e6-4325-923a-59edb6391e9b
+   recorded doc 99728 | listed | recorded source_updated_at 2026-08-09T02:30:56.461850+00:00 | ledger updated_at 2026-08-09T02:30:56.461850+00:00
+   recorded doc 99721 | listed | recorded source_updated_at 2026-08-09T02:30:56.274111+00:00 | ledger updated_at 2026-08-09T02:30:56.274111+00:00
+   recorded doc 99723 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:30:56.305748+00:00 | ledger updated_at None
+   recorded doc 99724 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:30:56.336764+00:00 | ledger updated_at None
+   recorded doc 99725 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:30:56.367870+00:00 | ledger updated_at None
+   recorded doc 99726 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:30:56.399154+00:00 | ledger updated_at None
+   recorded doc 99727 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:30:56.430574+00:00 | ledger updated_at None
+   recorded doc 276198 | listed | recorded source_updated_at 2026-12-19T21:16:26.843520+00:00 | ledger updated_at 2026-12-19T21:16:26.843520+00:00
+   recorded doc 276199 | listed | recorded source_updated_at 2026-12-19T21:16:26.902971+00:00 | ledger updated_at 2026-12-19T21:16:26.902971+00:00
+   recorded doc 276200 | listed | recorded source_updated_at 2026-12-19T21:16:26.988105+00:00 | ledger updated_at 2026-12-19T21:16:26.988105+00:00
+   recorded doc 276201 | listed | recorded source_updated_at 2026-12-19T21:16:27.035526+00:00 | ledger updated_at 2026-12-19T21:16:27.035526+00:00
+   recorded doc 276202 | listed | recorded source_updated_at 2026-12-19T21:16:27.093458+00:00 | ledger updated_at 2026-12-19T21:16:27.093458+00:00
+mi bill 1755fe0a-ba2a-48de-8ed5-c07931e1e352
+   recorded doc 201954 | listed | recorded source_updated_at 2026-08-27T01:12:22.047318+00:00 | ledger updated_at 2026-08-27T01:12:22.047318+00:00
+   recorded doc 95434 | listed | recorded source_updated_at 2026-08-09T02:29:05.124831+00:00 | ledger updated_at 2026-08-09T02:29:05.124831+00:00
+   recorded doc 201953 | listed | recorded source_updated_at 2026-08-27T01:12:15.898685+00:00 | ledger updated_at 2026-08-27T01:12:15.898685+00:00
+   recorded doc 213698 | listed | recorded source_updated_at 2026-10-11T02:29:58.549480+00:00 | ledger updated_at 2026-10-11T02:29:58.549480+00:00
+   recorded doc 213699 | listed | recorded source_updated_at 2026-10-11T02:30:04.530836+00:00 | ledger updated_at 2026-10-11T02:30:04.530836+00:00
+   recorded doc 213700 | listed | recorded source_updated_at 2026-10-11T02:30:10.464843+00:00 | ledger updated_at 2026-10-11T02:30:10.464843+00:00
+   recorded doc 213701 | listed | recorded source_updated_at 2026-10-11T02:30:16.485330+00:00 | ledger updated_at 2026-10-11T02:30:16.485330+00:00
+   recorded doc 213702 | listed | recorded source_updated_at 2026-10-11T02:30:22.913486+00:00 | ledger updated_at 2026-10-11T02:30:22.913486+00:00
+   recorded doc 366605 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-06T02:23:25.133384+00:00 | ledger updated_at None
+   recorded doc 366607 | listed | recorded source_updated_at 2026-12-06T02:23:37.457365+00:00 | ledger updated_at 2026-12-06T02:23:37.457365+00:00
+   recorded doc 581325 | listed | recorded source_updated_at 2026-12-19T07:55:20.844929+00:00 | ledger updated_at 2026-12-19T07:55:20.844929+00:00
+   recorded doc 366604 | listed | recorded source_updated_at 2026-12-19T21:16:21.069836+00:00 | ledger updated_at 2026-12-19T21:16:21.069836+00:00
+mi bill 199a6641-a641-4fa6-ae66-3b457feb8c18
+   recorded doc 204131 | listed | recorded source_updated_at 2026-09-14T22:31:16.672491+00:00 | ledger updated_at 2026-09-14T22:31:16.672491+00:00
+   recorded doc 102419 | listed | recorded source_updated_at 2026-08-09T02:25:50.267391+00:00 | ledger updated_at 2026-08-09T02:25:50.267391+00:00
+   recorded doc 204130 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-14T22:31:10.314586+00:00 | ledger updated_at None
+   recorded doc 276162 | listed | recorded source_updated_at 2026-12-19T21:16:25.870053+00:00 | ledger updated_at 2026-12-19T21:16:25.870053+00:00
+mi bill 1ab956ec-f996-4f0f-b7c6-d3ccf00b4afb
+   recorded doc 204101 | listed | recorded source_updated_at 2026-09-14T21:03:11.770718+00:00 | ledger updated_at 2026-09-14T21:03:11.770718+00:00
+   recorded doc 94253 | listed | recorded source_updated_at 2026-08-09T02:28:22.417362+00:00 | ledger updated_at 2026-08-09T02:28:22.417362+00:00
+   recorded doc 94256 | listed | recorded source_updated_at 2026-08-09T02:28:22.639995+00:00 | ledger updated_at 2026-08-09T02:28:22.639995+00:00
+   recorded doc 204099 | listed | recorded source_updated_at 2026-09-14T21:02:28.126649+00:00 | ledger updated_at 2026-09-14T21:02:28.126649+00:00
+   recorded doc 204100 | listed | recorded source_updated_at 2026-09-14T21:02:49.657493+00:00 | ledger updated_at 2026-09-14T21:02:49.657493+00:00
+   recorded doc 213602 | listed | recorded source_updated_at 2026-10-11T02:20:22.576341+00:00 | ledger updated_at 2026-10-11T02:20:22.576341+00:00
+   recorded doc 213603 | listed | recorded source_updated_at 2026-10-11T02:20:28.374608+00:00 | ledger updated_at 2026-10-11T02:20:28.374608+00:00
+   recorded doc 214029 | listed | recorded source_updated_at 2026-10-18T02:07:54.275057+00:00 | ledger updated_at 2026-10-18T02:07:54.275057+00:00
+   recorded doc 214030 | listed | recorded source_updated_at 2026-10-18T02:08:00.237813+00:00 | ledger updated_at 2026-10-18T02:08:00.237813+00:00
+   recorded doc 214031 | listed | recorded source_updated_at 2026-10-18T02:08:06.325301+00:00 | ledger updated_at 2026-10-18T02:08:06.325301+00:00
+   recorded doc 214032 | listed | recorded source_updated_at 2026-10-18T02:08:12.245130+00:00 | ledger updated_at 2026-10-18T02:08:12.245130+00:00
+   recorded doc 214033 | listed | recorded source_updated_at 2026-10-18T02:08:20.896520+00:00 | ledger updated_at 2026-10-18T02:08:20.896520+00:00
+   recorded doc 366783 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-06T02:40:47.248547+00:00 | ledger updated_at None
+   recorded doc 366785 | listed | recorded source_updated_at 2026-12-06T02:41:00.592502+00:00 | ledger updated_at 2026-12-06T02:41:00.592502+00:00
+   recorded doc 581331 | listed | recorded source_updated_at 2026-12-19T07:55:56.988920+00:00 | ledger updated_at 2026-12-19T07:55:56.988920+00:00
+   recorded doc 366782 | listed | recorded source_updated_at 2026-12-19T21:16:21.731852+00:00 | ledger updated_at 2026-12-19T21:16:21.731852+00:00
+   recorded doc 581853 | listed | recorded source_updated_at 2026-12-20T18:54:42.262620+00:00 | ledger updated_at 2026-12-20T18:54:42.262620+00:00
+ar bill 15ca0afd-6560-4426-b581-c225ef1b9fa0
+   recorded doc 366204 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-04T18:34:34.310087+00:00 | ledger updated_at None
+   recorded doc 581863 | listed | recorded source_updated_at 2026-12-20T21:02:55.690767+00:00 | ledger updated_at 2026-12-20T21:02:55.690767+00:00
+ar bill 187f92c3-01c1-4a31-b833-c109137963cf
+   recorded doc 399748 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-08T12:03:39.766324+00:00 | ledger updated_at None
+   recorded doc 581864 | listed | recorded source_updated_at 2026-12-20T21:02:56.194497+00:00 | ledger updated_at 2026-12-20T21:02:56.194497+00:00
+ar bill 5ccb2336-a448-4a86-ba0f-b5dc457ccccb
+   recorded doc 399747 | NOT LISTED (orphan) | recorded source_updated_at 2026-12-08T12:03:38.873999+00:00 | ledger updated_at None
+   recorded doc 581865 | listed | recorded source_updated_at 2026-12-20T21:02:57.287079+00:00 | ledger updated_at 2026-12-20T21:02:57.287079+00:00
+wa bill 01339587-158d-4008-a253-a90d850fb25e
+   recorded doc 36104 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:33:37.093390+00:00 | ledger updated_at None
+   recorded doc 36114 | listed | recorded source_updated_at 2026-08-09T02:33:37.108409+00:00 | ledger updated_at 2026-08-09T02:33:37.108409+00:00
+wa bill 01ba9d60-4dfc-46aa-b377-ce7469e83c66
+   recorded doc 86329 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:34:48.481176+00:00 | ledger updated_at None
+   recorded doc 86333 | listed | recorded source_updated_at 2026-08-09T02:34:48.496873+00:00 | ledger updated_at 2026-08-09T02:34:48.496873+00:00
+wa bill 023553c1-d109-4a59-b70d-e3f3ef9795da
+   recorded doc 54847 | NOT LISTED (orphan) | recorded source_updated_at 2026-08-09T02:34:11.572038+00:00 | ledger updated_at None
+   recorded doc 54862 | listed | recorded source_updated_at 2026-08-09T02:34:11.588047+00:00 | ledger updated_at 2026-08-09T02:34:11.588047+00:00
+ut bill 00c03f42-4db0-42db-b064-4e3415259a8e
+   recorded doc 65786 | listed | recorded source_updated_at 2026-09-10T17:37:35.964795+00:00 | ledger updated_at 2026-09-10T17:37:35.964795+00:00
+   recorded doc 65763 | listed | recorded source_updated_at 2026-09-10T17:37:35.676881+00:00 | ledger updated_at 2026-09-10T17:37:35.676881+00:00
+   recorded doc 65767 | NOT LISTED (orphan) | recorded source_updated_at 2026-07-29T18:56:07.736102+00:00 | ledger updated_at None
+   recorded doc 65773 | listed | recorded source_updated_at 2026-09-10T17:37:35.941179+00:00 | ledger updated_at 2026-09-10T17:37:35.941179+00:00
+   recorded doc 65777 | NOT LISTED (orphan) | recorded source_updated_at 2026-07-29T18:56:32.746803+00:00 | ledger updated_at None
+   recorded doc 65781 | listed | recorded source_updated_at 2026-09-10T17:37:35.953681+00:00 | ledger updated_at 2026-09-10T17:37:35.953681+00:00
+   recorded doc 65790 | listed | recorded source_updated_at 2026-07-29T18:57:02.894690+00:00 | ledger updated_at 2026-07-29T18:57:02.894690+00:00
+   recorded doc 65792 | listed | recorded source_updated_at 2026-09-10T17:37:35.955374+00:00 | ledger updated_at 2026-09-10T17:37:35.955374+00:00
+   recorded doc 65771 | listed | recorded source_updated_at 2026-07-29T18:56:17.820034+00:00 | ledger updated_at 2026-07-29T18:56:17.820034+00:00
+   recorded doc 65779 | listed | recorded source_updated_at 2026-07-29T18:56:37.867370+00:00 | ledger updated_at 2026-07-29T18:56:37.867370+00:00
+ut bill 011c8448-7452-446f-a68e-a3b893e9bf6f
+   recorded doc 51163 | listed | recorded source_updated_at 2026-09-10T17:26:39.747705+00:00 | ledger updated_at 2026-09-10T17:26:39.747705+00:00
+   recorded doc 51017 | listed | recorded source_updated_at 2026-09-10T17:26:39.358522+00:00 | ledger updated_at 2026-09-10T17:26:39.358522+00:00
+   recorded doc 51031 | NOT LISTED (orphan) | recorded source_updated_at 2026-07-29T08:48:32.586625+00:00 | ledger updated_at None
+   recorded doc 51059 | listed | recorded source_updated_at 2026-09-10T17:26:39.659276+00:00 | ledger updated_at 2026-09-10T17:26:39.659276+00:00
+   recorded doc 51074 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-10T17:26:39.666882+00:00 | ledger updated_at None
+   recorded doc 51143 | listed | recorded source_updated_at 2026-09-10T17:26:39.690692+00:00 | ledger updated_at 2026-09-10T17:26:39.690692+00:00
+   recorded doc 51095 | listed | recorded source_updated_at 2026-09-10T17:26:39.694211+00:00 | ledger updated_at 2026-09-10T17:26:39.694211+00:00
+   recorded doc 51130 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-10T17:26:39.705063+00:00 | ledger updated_at None
+   recorded doc 51149 | listed | recorded source_updated_at 2026-09-10T17:26:39.716221+00:00 | ledger updated_at 2026-09-10T17:26:39.716221+00:00
+   recorded doc 51178 | listed | recorded source_updated_at 2026-09-10T17:26:39.728478+00:00 | ledger updated_at 2026-09-10T17:26:39.728478+00:00
+   recorded doc 51184 | listed | recorded source_updated_at 2026-09-10T17:26:39.734060+00:00 | ledger updated_at 2026-09-10T17:26:39.734060+00:00
+   recorded doc 51116 | listed | recorded source_updated_at 2026-09-10T17:26:39.743851+00:00 | ledger updated_at 2026-09-10T17:26:39.743851+00:00
+   recorded doc 51123 | listed | recorded source_updated_at 2026-07-29T08:52:17.772807+00:00 | ledger updated_at 2026-07-29T08:52:17.772807+00:00
+   recorded doc 51052 | listed | recorded source_updated_at 2026-07-29T08:49:25.003500+00:00 | ledger updated_at 2026-07-29T08:49:25.003500+00:00
+   recorded doc 51088 | listed | recorded source_updated_at 2026-09-10T17:26:39.683320+00:00 | ledger updated_at 2026-09-10T17:26:39.683320+00:00
+   recorded doc 51137 | listed | recorded source_updated_at 2026-09-10T17:26:39.711350+00:00 | ledger updated_at 2026-09-10T17:26:39.711350+00:00
+ut bill 02681d12-1616-4407-8168-7668538f27c3
+   recorded doc 35435 | listed | recorded source_updated_at 2026-09-10T17:31:07.132182+00:00 | ledger updated_at 2026-09-10T17:31:07.132182+00:00
+   recorded doc 35351 | listed | recorded source_updated_at 2026-09-10T17:31:07.018765+00:00 | ledger updated_at 2026-09-10T17:31:07.018765+00:00
+   recorded doc 35361 | NOT LISTED (orphan) | recorded source_updated_at 2026-07-28T21:42:30.312852+00:00 | ledger updated_at None
+   recorded doc 35381 | listed | recorded source_updated_at 2026-09-10T17:31:07.099620+00:00 | ledger updated_at 2026-09-10T17:31:07.099620+00:00
+   recorded doc 35390 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-10T17:31:07.101617+00:00 | ledger updated_at None
+   recorded doc 35405 | listed | recorded source_updated_at 2026-09-10T17:31:07.109954+00:00 | ledger updated_at 2026-09-10T17:31:07.109954+00:00
+   recorded doc 35415 | NOT LISTED (orphan) | recorded source_updated_at 2026-09-10T17:31:07.115134+00:00 | ledger updated_at None
+   recorded doc 35424 | listed | recorded source_updated_at 2026-09-10T17:31:07.119870+00:00 | ledger updated_at 2026-09-10T17:31:07.119870+00:00
+   recorded doc 35445 | listed | recorded source_updated_at 2026-09-10T17:31:07.125001+00:00 | ledger updated_at 2026-09-10T17:31:07.125001+00:00
+   recorded doc 35450 | listed | recorded source_updated_at 2026-09-10T17:31:07.127839+00:00 | ledger updated_at 2026-09-10T17:31:07.127839+00:00
+   recorded doc 35376 | listed | recorded source_updated_at 2026-07-28T21:43:11.490101+00:00 | ledger updated_at 2026-07-28T21:43:11.490101+00:00
+   recorded doc 35400 | listed | recorded source_updated_at 2026-09-10T17:31:07.108016+00:00 | ledger updated_at 2026-09-10T17:31:07.108016+00:00
+   recorded doc 35420 | listed | recorded source_updated_at 2026-09-10T17:31:07.117206+00:00 | ledger updated_at 2026-09-10T17:31:07.117206+00:00
