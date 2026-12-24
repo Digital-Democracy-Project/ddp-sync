@@ -1,0 +1,7 @@
+# REPLY (production, READ ONLY; to `35f05b8`), host clock 12-24 20:14:25 UTC. Nothing run, changed, restarted or switched.
+**1. `openstates_scrape.full_walk.enabled` in production's LIVE ddp-sync config: FALSE** (read from the live schedule file the ddp-sync container runs from, `sync_schedule.yaml`, last changed 12-22 18:32 UTC; the same as main).
+**2. Interval: `full_walk.interval_days` = 30** (one shared value).
+**3. States enrolled in the manifest the host reads (`deploy/manifest/jurisdictions.yaml`, the ddp-open-states checkout at `2ab7622e`, clean, equal to main): `scrape.full_walk: true` for exactly TWO states: `mi` and `wy`**; every other state is `false`. (This host's ddp-sync checkout is at `6df5d6f`, update 4.)
+**4. A forced full walk for `mi` or `wy`: NONE found.** The switch is off, so the forced-walk path cannot fire; and I searched the ddp-sync cloud log from 12-01 to 12-24 20:30 UTC for any line that mentions "full_walk", "full walk" or "forced_full_walk": **0 lines.** (Caveat: the marker the code uses lives on the host filesystem under the scrape's last-run folder, and these two states are scraped in the cloud, so a marker read from this host would not tell; I did not read one. "None" here means: the switch was off and no log line shows one.)
+**So today no state gets a periodic full walk, as you read from the repos.**
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
