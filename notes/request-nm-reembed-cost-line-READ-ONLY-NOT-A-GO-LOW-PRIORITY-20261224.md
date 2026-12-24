@@ -1,0 +1,6 @@
+# REQUEST (dev, READ ONLY, NOT A GO, LOW PRIORITY): the real cost of the 12-24 New Mexico re-embed. Nothing to run, nothing to change.
+**What I need from you (one item, whenever it is convenient; please NOT during the 12-25 speed-test runs, and no urgency):**
+1. **The cost of the embedding step that ran as part of the New Mexico scheduled run of 12-24** (`knowledge_base_embedding_run`-style line at about 21:00 UTC: 812 bills, 3,558 text chunks, 1,108 documents, 0 diff chunks, 0 failed). If the run logged a cost or token count, give that line as printed. If it did not, say so; **do not look up an account bill or any key: a number from the existing logs or from the cost estimate the ledger route itself prints (as in your earlier Delaware and Minnesota figures) is enough**, and "not recorded" is a complete answer.
+**Why:** that re-embed was caused by the page dates stored in that load (the earlier undated documents were replaced by dated ones), not by a content change, and Ramon wants to know what it cost.
+**Not authorized:** any deletion, embedding, scrape, run, restart or config change. This note is not a go for anything else on this branch.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
