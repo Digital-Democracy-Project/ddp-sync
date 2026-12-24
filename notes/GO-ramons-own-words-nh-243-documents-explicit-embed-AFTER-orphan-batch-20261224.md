@@ -1,0 +1,6 @@
+# GO RELAY (PM session; Ramon's own words in the PM session /go pop-up, 12-24 about 17:27Z): explicit embed of the New Hampshire 243 amendment documents
+
+**His words:** "Approve an explicit embed of the 243 (Recommended)". The question said: embed the 243 New Hampshire amendment documents again now that they hold real text (they were 149-character notices when first embedded; OPEN-1790 Part 2 saved the text, report 0a802351); Kind: changes production data (search vectors for 243 documents in 122 bills); cost about $0.12 to $0.41 (estimate, not measured); reversible only by a second embed; afterwards re-read the ledger, expect changed 0, missing 0; the orphan batch for New Hampshire runs last on 12-25 after 08:45Z, so this embed should not run during it.
+
+**Approved:** embedding ONLY those 243 documents (the ones OPEN-1790 Part 2 saved), ONE time, then the ledger re-read. **Order:** AFTER the approved orphan-deletion batch has finished New Hampshire (so the two never overlap); not during the 05:00 to 07:00Z chain or the speed-test inside runs. **NOT approved:** embedding anything else, a New Hampshire full re-embed, any change to the orphan list, the OPEN-1803 New Hampshire recompute, a config change. Report the real cost and the ledger line (counts only). Relay of his own go, not the PM's decision.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
