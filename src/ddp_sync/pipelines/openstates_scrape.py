@@ -607,6 +607,9 @@ def _full_walk_eligible(jurisdiction: str, config: dict | None) -> tuple[bool, i
         return False, 0
     if not enrollment.is_enrolled("full_walk", jurisdiction, _get_root(config)):  # SYNC-157: the manifest's scrape.full_walk
         return False, 0
+    if hold := full_walk_hold_reason(config, jurisdiction):  # SYNC-294: both paths (Mac marker, cloud full=true)
+        logger.info("openstates_scrape: periodic full walk held on purpose", jurisdiction=jurisdiction, reason=hold)
+        return False, 0
 
     # Fail closed on a bad interval rather than trusting the YAML (pm-review round 1).
     # This is worth four lines because of what the blast radius actually is: a `0`, a `-1`
@@ -1854,6 +1857,83 @@ def scheduled_skip_reason(config: dict | None, jurisdiction: str) -> str | None:
     return f"{jurisdiction}: scheduled run skipped on purpose (openstates_scrape.timing.{jurisdiction}.scheduled_skip): {why}"
 
 
+def full_walk_hold_reason(config: dict | None, jurisdiction: str) -> str | None:
+    """SYNC-294: a person's on-purpose hold on one state's PERIODIC full walk (`openstates_scrape.timing.<state>.full_walk_hold`: a
+    non-empty reason string, or true; false, 0, empty or absent = no hold; any other value still holds), else None. Same shape
+    and same place as `scheduled_skip` (the one per-state timing map; the code names no state; the manifest is untouched). The
+    state keeps its ordinary incremental runs and stays enrolled; only the periodic walk is not started. A manual
+    `full=true` run never reads it. Remove the key to release (the running service re-reads the file)."""
+    entry = ((config or {}).get("timing") or {}).get(jurisdiction)
+    flag = entry.get("full_walk_hold") if isinstance(entry, dict) else None
+    if not flag:
+        return None
+    return (flag.strip() or "no reason given") if isinstance(flag, str) else (
+        "no reason given" if flag is True else f"unsupported value {flag!r}, treated as a hold")
+
+
+def _full_walk_spacing_s(config: dict | None) -> int | None:
+    """Seconds no two periodic walks may start within (`full_walk.min_hours_between_starts`, default 24); None on a bad value,
+    which means no walk starts (fail closed, like `interval_days`)."""
+    try:
+        hours = float((((config or {}).get("full_walk")) or {}).get("min_hours_between_starts", 24))
+    except (TypeError, ValueError):
+        return None
+    return int(hours * 3600) if hours > 0 else None
+
+
+async def _periodic_full_walk_due(jurisdiction: str, config: dict | None) -> bool:
+    """SYNC-294: should THIS scheduled run of a cloud-owned state be a full walk (`full=true`, no `start=` cutoff)?
+
+    The walk rides the state's own scheduled run, so it starts at that state's own timing slot and adds no start time of its own
+    (the quiet windows and nightly starts of `timing` already hold). Yes only when ALL hold, checked cheapest first:
+      1. `full_walk.enabled` and the manifest's `scrape.full_walk` (`_full_walk_eligible`, the same gate as the Mac path);
+      2. no `timing.<state>.full_walk_hold` (read inside `_full_walk_eligible`, so the Mac path honours it too);
+      3. the last finished walk (Redis stamp) is at least `interval_days` old, or there is none;
+      4. no LegBot session run holds a lock for this state (its own pipeline run is the caller's state lock);
+      5. this state wins the one walk-start slot: no other walk started in the last `min_hours_between_starts` hours.
+    That slot is the stagger: however many states are due on the same night, one starts and the others stay incremental and
+    are due again at their next scheduled run (a week later for a weekly state), so a fleet that is all due on the first night
+    spreads itself out, and so does any number of states added later. Every "no" is an ordinary incremental run, never a
+    failed one; Redis that cannot answer is a "no"."""
+    from ddp_sync.pipelines.scraper_triggered_legbot import legbot_session_run_in_flight
+    from ddp_sync.services.redis_store import get_redis_store
+
+    eligible, interval_days = _full_walk_eligible(jurisdiction, config)
+    if not eligible:
+        return False
+    spacing_s = _full_walk_spacing_s(config)
+    if spacing_s is None:
+        logger.warning("openstates_scrape: full_walk.min_hours_between_starts is not a positive number, "
+                       "not forcing a full walk", jurisdiction=jurisdiction)
+        return False
+    store = get_redis_store()
+    if not store.is_available:
+        logger.warning("openstates_scrape: no Redis, not forcing a full walk", jurisdiction=jurisdiction)
+        return False
+    last = await store.get_full_walk_done(jurisdiction)
+    if last:
+        try:
+            done = datetime.fromisoformat(last)
+            if done.tzinfo is None:
+                done = done.replace(tzinfo=timezone.utc)
+            if (datetime.now(timezone.utc) - done).total_seconds() < interval_days * 86400:
+                return False
+        except ValueError:
+            logger.warning("openstates_scrape: unreadable full walk stamp, treating the state as never walked",
+                           jurisdiction=jurisdiction, stamp=last[:40])
+    if await legbot_session_run_in_flight(jurisdiction):
+        logger.info("openstates_scrape: periodic full walk due but a LegBot session run is in flight, "
+                    "staying incremental", jurisdiction=jurisdiction)
+        return False
+    if not await store.claim_full_walk_slot(jurisdiction, spacing_s):
+        logger.info("openstates_scrape: periodic full walk due but another walk started in the last "
+                    f"{spacing_s // 3600} h, staying incremental until the next scheduled run", jurisdiction=jurisdiction)
+        return False
+    logger.info("openstates_scrape: periodic full walk starting (SYNC-294)", jurisdiction=jurisdiction,
+                interval_days=interval_days, last_full_walk=last or "never")
+    return True
+
+
 def scheduled_start_refusal(config: dict | None, jurisdiction: str) -> str | None:
     """Why the scheduler must not register this state's job yet, in plain words, else None. First, an on-purpose
     `scheduled_skip` (any status; `scheduled_skip_reason`). Then only a manifest status of
@@ -1873,6 +1953,15 @@ def scheduled_start_refusal(config: dict | None, jurisdiction: str) -> str | Non
         f"its first run needs an explicit approval (add a timing entry in sync_schedule.yaml when its first run is approved, "
         f"or trigger it by hand; SYNC-223)."
     )
+
+
+async def _record_periodic_full_walk(jurisdiction: str) -> None:
+    """SYNC-294: stamp a finished periodic full walk of a cloud-owned state (Redis; the Mac path's `.fullwalk` file stays its own)."""
+    from ddp_sync.services.redis_store import get_redis_store
+
+    if not await get_redis_store().set_full_walk_done(jurisdiction, datetime.now(timezone.utc).isoformat()):
+        logger.warning("openstates_scrape: periodic full walk finished but its stamp could not be written; the state "
+                       "stays due", jurisdiction=jurisdiction)
 
 
 async def _logged(step: str, jurisdiction: str, coro) -> None:
@@ -1946,6 +2035,7 @@ async def run_state_pipeline(
         body = asyncio.create_task(_run_state_pipeline_locked(
             jurisdiction, config, archive_config, skip_people_check=skip_people_check,
             people_checked=people_checked, sessions=sessions, prior_results=prior_results,
+            periodic_walk_allowed=not full and lock_token is None and sessions is None and not prior_results,
         ))
         run_kill.register(jurisdiction, body)
         try:
@@ -1986,10 +2076,13 @@ async def _keep_state_lock(jurisdiction: str, token: str, ttl_s: int) -> None:
 async def _run_state_pipeline_locked(
     jurisdiction: str, config: dict | None, archive_config: dict | None, *, skip_people_check: bool, people_checked: bool,
     sessions: list[str] | None = None, prior_results: list[dict[str, Any]] | None = None,
+    periodic_walk_allowed: bool = False,
 ) -> dict[str, Any]:
-    """`run_state_pipeline`'s body, run while the state's lock is held."""
+    """`run_state_pipeline`'s body, run while the state's lock is held. SYNC-294: `periodic_walk_allowed` is true only for a
+    scheduled run (no manual lock token, no named sessions, not a manual full run, not a resumed one); for a cloud-owned
+    state it asks `_periodic_full_walk_due` once, and a yes makes every session of this run a full collection."""
     from ddp_sync.pipelines import run_kill
-    from ddp_sync.pipelines.cloud_scrape_trigger import REMAINING_SESSIONS
+    from ddp_sync.pipelines.cloud_scrape_trigger import FULL_COLLECTION, REMAINING_SESSIONS
     from ddp_sync.pipelines.openstates_archive import archive_with_retry
     from ddp_sync.services import run_pause
 
@@ -2002,7 +2095,13 @@ async def _run_state_pipeline_locked(
     skip_token = _SKIP_PEOPLE_CHECK.set(bool(skip_people_check))
     checked_token = _PEOPLE_ALREADY_CHECKED.set(bool(people_checked))
     logger.info("openstates_pipeline: starting", jurisdiction=jurisdiction)
+    walk = False
+    walk_token = None
     try:
+        if periodic_walk_allowed and _cloud_path_owns(jurisdiction, config):
+            walk = await _periodic_full_walk_due(jurisdiction, config)
+            if walk:
+                walk_token = FULL_COLLECTION.set(True)
         # SYNC-181: a manual run may name its own sessions (same form as `timing.<state>.sessions`)
         run_sessions = (sessions if sessions is not None else state_timing(config, jurisdiction)["sessions"]) or (
             [] if prior_results else [None])  # SYNC-210: a resumed session already ran; none left is not "one more"
@@ -2020,6 +2119,10 @@ async def _run_state_pipeline_locked(
             finally:
                 REMAINING_SESSIONS.reset(ahead)
         await _logged("history", jurisdiction, _record_scrape_history(jurisdiction, results, config))
+        if walk and results and all(r.get("success") for r in results):
+            # stamped only when every session of the walk loaded, like the Mac path's `.fullwalk`: a failed walk leaves the
+            # state due, and its next scheduled run (after the walk-start spacing) tries again
+            await _logged("full_walk_stamp", jurisdiction, _record_periodic_full_walk(jurisdiction))
         if any(r.get("success") for r in results):
             await _logged("broker_signal", jurisdiction, _maybe_signal_broker_bill_events(jurisdiction, config))
             await _logged("broker_scorecard_signal", jurisdiction, _maybe_signal_broker_scorecard_refresh(jurisdiction, config))
@@ -2028,11 +2131,14 @@ async def _run_state_pipeline_locked(
         if not all(r.get("success") for r in results) or archived is False:
             raise PipelineFailed(jurisdiction, results, archived)
         outcome = "completed"
-        return {"success": True, "jurisdiction": jurisdiction, "results": results, "archived": archived}
+        return {"success": True, "jurisdiction": jurisdiction, "results": results, "archived": archived,
+                **({"periodic_full_walk": True} if walk else {})}
     except asyncio.CancelledError:  # SYNC-274: `ddp-sync kill` (or a shutdown): the record below says which
         outcome = "cancelled"
         raise
     finally:
+        if walk_token is not None:
+            FULL_COLLECTION.reset(walk_token)
         _PEOPLE_ALREADY_CHECKED.reset(checked_token)
         _SKIP_PEOPLE_CHECK.reset(skip_token)
         duration = round(time.monotonic() - t, 1)
@@ -2050,6 +2156,7 @@ async def _run_state_pipeline_locked(
             "results": results,
             "archived": archived,
             "duration_seconds": duration,
+            **({"periodic_full_walk": True} if walk else {}),
             **({"cancelled_by": killed["by"], "cancel_reason": killed["reason"], "cancelled_at": killed["at"]} if killed else {}),
         }))
 

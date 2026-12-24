@@ -343,21 +343,24 @@ openstates_scrape:
   # Rollback: set enabled: false, or empty the list. That stops FUTURE runs being promoted to
   # full walks. It does not stop an in-flight walk; kill the run itself for that.
   #
-  # SHIPPING DISABLED, deliberately. The mechanism is complete and safe -- a forced walk that
-  # dies partway now gives its watermark back, so a failure costs one wasted run rather than
-  # stranding MI in full-walk mode. What is not established is that an MI full walk can finish
-  # at all: the one attempt (2026-08-26 00:07) died at 03:56 when its WAF cookie re-warm hit
-  # ERR_SOCKET_NOT_CONNECTED, and that failure mode is still open as OPEN-173. Arming a monthly
-  # walk we have watched fail would spend ~4h of WAF-capped requests and a failure alert every
-  # 30 days to learn nothing new.
+  # SYNC-294 (Ramon, 2026-12-24: "turn it on for all states where it's applicable"): ON. What that means, exactly:
+  #   * WHO is still the manifest's scrape.full_walk (not this file). A state the manifest has not enrolled never walks.
+  #   * A state's walk rides its OWN scheduled run, so it starts at that state's own `timing` slot and adds no start time of
+  #     its own (Sunday 02:00 starts, the 05:00-07:00 window and the nightly starts are untouched).
+  #   * A CLOUD-OWNED state (every live state today) walks by running that scheduled run as `full=true` (no `start=` cutoff);
+  #     before this change only the Mac path (the .ts marker below) had a periodic walk, so for the cloud path the switch did
+  #     nothing. Its last-walk stamp is Redis `ddp:full_walk_done:<state>`, written only after every session of the walk loaded.
+  #   * THE STAGGER: one walk-start slot (`min_hours_between_starts`). Many states due on one night means one starts and the
+  #     rest stay incremental until their next scheduled run, so the first walks spread out by themselves, for any number of
+  #     enrolled states. A walk is also skipped while a LegBot session run holds a lock for that state (its own pipeline run is
+  #     already excluded by the state lock), and when Redis cannot answer.
+  #   * A state's own hold: `timing.<state>.full_walk_hold: "<reason>"` (same shape as `scheduled_skip`; the ordinary runs go on).
+  # Nothing here is live until a ddp-sync release; production's live file may differ.
   #
-  # To turn on: fix OPEN-173, complete one full walk, record its real duration, confirm the
-  # SCRAPE_TIMEOUT_S["mi"] ceiling against that measurement rather than the ~6.5h estimate
-  # (this module requires >=1.5x a MEASURED walk for MA, and MI is more variable, not less),
-  # then set enabled: true. See OPEN-162.
   full_walk:               # WHO: the manifest's scrape.full_walk (SYNC-157; mi on 2026-11-12)
-    enabled: false
+    enabled: true          # SYNC-294 (was false since OPEN-162 shipped it disabled: OPEN-173, the MI cookie re-warm, was open)
     interval_days: 30
+    min_hours_between_starts: 24   # SYNC-294: no two periodic walks start within this many hours (the stagger)
 
   # OPEN-87: bounded retry of a whole scrape run. These are weekly jobs, so a run killed by a
   # transient fault currently waits a week for its next attempt -- that is what happened to MA
@@ -773,7 +776,12 @@ openstates_scrape:
     ks: {floor: weekly, day: wednesday, start_utc: "15:00"}
     ri: {floor: weekly, day: wednesday, start_utc: "16:00"}
     ms: {floor: weekly, day: wednesday, start_utc: "17:00"}
-    mi: {floor: weekly, day: wednesday, start_utc: "18:00"}
+    # SYNC-294: MI's periodic full walk is HELD (its ordinary incremental runs are not). A full walk is ~4,500 bills at a 10/min WAF cap
+    # (~6.5 h); prod's 12-17 read (note 86da0ec) found 20 roll-call documents WAF-blocked even after the cookie re-warm in an
+    # INCREMENTAL run of 61 bills, a cookie file ~105 days old with no minted_at, and that a full load REPLACES each re-scraped bill's votes
+    # (the blocked roll calls would be lost). OPEN-173 (the re-warm) is Done, but no MI full walk has ever finished. Release (one
+    # line): a hand-run MI full walk (`full=true`) that finishes with no WAF-skipped roll calls, then Ramon's word.
+    mi: {floor: weekly, day: wednesday, start_utc: "18:00", full_walk_hold: "OPEN-162/OPEN-173: no MI full walk has finished; roll calls WAF-blocked after re-warm (prod note 86da0ec); a full load replaces votes"}
     mt: {floor: weekly, day: thursday, start_utc: "13:00"}
     ok: {floor: weekly, day: thursday, start_utc: "14:00"}
     il: {floor: weekly, day: thursday, start_utc: "15:00"}
