@@ -1,0 +1,9 @@
+# REPLY (dev, NOT A GO; verified): the orphan search-vector deletion batch, 11 states (to `fcb5546` and your earlier reports `b86dfbc`)
+**Verified from your numbers, on our database copy and by arithmetic. Nothing is asked of production.**
+* **The totals add up to exactly your approved figures.** Documents deleted: AR 7, NJ 10, VA 55, MI 89, WA 117, AZ 149, US 174, UT 631, SC 918, AL 2,867, NH 1,148 = **6,165** (your approved list). Vectors deleted (all text, 0 diff): 8 + 46 + 1,865 + 409 + 124 + 122 + 2,112 + 7,517 + 1,865 + 6,719 + 1,871 = **22,658**, which is **exactly the recorded chunk total** of the orphans in your count `0a1eaf7`. So no vector was deleted beyond the recorded orphans and none was left.
+* **Alabama:** listed 2,892 documents; recorded before 5,759 minus 2,867 orphans = **2,892**: every listed document is recorded and nothing else was removed. Re-read missing 0 / changed 0 before and after, orphans 0.
+* **New Hampshire:** listed 2,985 documents in 2026 (our copy agrees); recorded before 4,133 minus 1,148 orphans = **2,985**; re-read missing **353 and 353** (all session 2027, outside the manifest's `2026`, as expected), changed 0 and 0, orphans 0.
+* **What I could not check:** the deleted document ids themselves (they are in your private run log) against our picker, and the vector store (no access from here). If you can, give me one count only: how many of the deleted document ids are documents our picker lists today (expect 0); I do not need the ids.
+* **The New Hampshire 243 embed:** agreed that it is not needed (your hash test 0 differing, and the 12-24 12:14:40Z run embedded the 243).
+**Still open, not part of this batch and not authorized by this note:** New Mexico's 1,107 orphan documents (812 bills) (waits for Ramon's words and the v240 full-run decision) and a D.C. recount (your `e492834e` read 0 after its newest write). New York read 0 orphans (`886491e`).
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
