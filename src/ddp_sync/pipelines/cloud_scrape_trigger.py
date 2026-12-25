@@ -759,6 +759,18 @@ def loader_lock_key(jurisdiction: str, session_arg: str | None) -> str:
 _IMPORT_BILL_LINE = re.compile(r"^\s*bill:\s*(\d+) new (\d+) updated (\d+) noop")
 _COLLECTION_MODES = ("full", "incremental")
 
+# SYNC-296: openstates-core's vote importer (OPEN-1784, `importers/vote_events.py::postimport`) writes ONE warning per bill that
+# has fewer vote events after a load than it had stored: `vote_events_fewer_than_stored bill=<id> chambers=<cls>:<stored>/<emitted>[,...]`.
+# It streams unchanged through cloud_loader.py into the LOAD task's log, the same log the bill line is read from.
+_FEWER_VOTES_LINE = re.compile(r"vote_events_fewer_than_stored bill=(\S+) chambers=(\S+)")
+_FEWER_VOTES_CHAMBER = re.compile(r"[^,:]+:(\d+)/(\d+)")
+# One load that leaves this many vote events fewer in total (over every bill and chamber) is alerted; fewer is logged only,
+# so a source that removes one or two roll calls does not post. A constant, not a setting. NOT measured: the replica holds one
+# snapshot and no per-run history, so how often a normal load drops a vote event is unknown; 3 is a first guess to revisit
+# with the first real alerts (a blocked walk loses whole chambers, far above it).
+VOTE_DROP_ALERT_MIN_EVENTS = 3
+VOTE_DROP_ALERT_LISTED_BILLS = 5  # bill ids named in the alert text; the counts cover all
+
 
 def parse_load_counts(text: str) -> dict[str, int] | None:
     """The last `bill: N new N updated N noop` line of a load task's log, as `{bills_new, bills_updated, bills_noop}`;
@@ -773,6 +785,46 @@ def parse_load_counts(text: str) -> dict[str, int] | None:
     if found is None:
         return None
     return {"bills_new": int(found.group(1)), "bills_updated": int(found.group(2)), "bills_noop": int(found.group(3))}
+
+
+def parse_vote_event_drops(text: str) -> dict[str, Any]:
+    """SYNC-296: `{bills, events_lost, bill_ids}` from the load log's `vote_events_fewer_than_stored` lines. `events_lost` is
+    the sum of (stored - emitted) over every listed chamber (a chamber that is not lower than stored adds nothing); `bill_ids`
+    is the affected bills in log order, once each. No such line gives zeros, which is a measured "nothing dropped" only when
+    the log itself was read (the caller decides that)."""
+    lost: dict[str, int] = {}
+    for line in text.splitlines():
+        m = _FEWER_VOTES_LINE.search(line)
+        if not m:
+            continue
+        n = sum(max(0, int(stored) - int(emitted)) for stored, emitted in _FEWER_VOTES_CHAMBER.findall(m.group(2)))
+        lost[m.group(1)] = lost.get(m.group(1), 0) + n
+    lost = {bill: n for bill, n in lost.items() if n > 0}
+    return {"bills": len(lost), "events_lost": sum(lost.values()), "bill_ids": list(lost)}
+
+
+def _alert_vote_event_drops(label: str, run_id: str, drops: dict[str, Any]) -> bool:
+    """SYNC-296: ONE alert per load when its total of vote events lost reaches `VOTE_DROP_ALERT_MIN_EVENTS`; below that the
+    figures are only logged. Counts and bill ids only. Never raises. True when an alert was sent."""
+    if drops["events_lost"] <= 0:
+        return False
+    logger.info("cloud_scrape: vote events fewer than stored", label=label, run_id=run_id, **drops)
+    if drops["events_lost"] < VOTE_DROP_ALERT_MIN_EVENTS:
+        return False
+    listed = drops["bill_ids"][:VOTE_DROP_ALERT_LISTED_BILLS]
+    more = drops["bills"] - len(listed)
+    try:
+        return post_alert(
+            f":warning: *{label}: this load left fewer vote events than were stored* ({drops['events_lost']} fewer in "
+            f"{drops['bills']} bill(s); e.g. {', '.join(listed)}{f' and {more} more' if more > 0 else ''}). Run {run_id}. "
+            "The importer logged `vote_events_fewer_than_stored` for each bill (stored/emitted per chamber); the load task's "
+            "log has the full list. A source that removed a roll call does this too: check before re-running.",
+            source="openstates_load.vote_events_fewer",
+            dedupe_key=f"vote_events_fewer:{run_id}",
+        )
+    except Exception as e:  # noqa: BLE001 -- an alert about a finished load must never fail it
+        logger.warning("cloud_scrape: vote-drop alert failed", label=label, run_id=run_id, error=str(e))
+        return False
 
 
 def parse_collection_mode(text: str) -> str | None:
@@ -795,20 +847,27 @@ def parse_collection_mode(text: str) -> str | None:
 
 
 def _read_fargate_filing_figures(
-    load_task_arn: str | None, collection_task_arn: str, fargate_cfg: dict, logs_client
+    load_task_arn: str | None, collection_task_arn: str, fargate_cfg: dict, logs_client, drops_out: dict | None = None
 ) -> tuple[dict[str, Any] | None, str | None]:
     """SYNC-213: `(figures, None)` for a successful Fargate load, or `(None, why)` when they cannot be told. `figures`
     has the shape `openstates_scrape.read_filing_counts` returns for the marker (`bills_new`, `bills_updated`,
     `bills_noop`, `mode`); `mode` is None when the collection's record could not be read (the counts still stand).
     Best-effort and bounded (`_fetch_task_output`'s own retry limit); never raises, because a run whose load succeeded
-    must not fail over a bookkeeping read."""
+    must not fail over a bookkeeping read. SYNC-296: when `drops_out` is given it is filled from the SAME load-log read
+    (`parse_vote_event_drops`), so the log is fetched once; it stays empty when the log could not be read."""
     from ddp_sync.pipelines.openstates_backfill import _fetch_task_output
 
     if not load_task_arn:
         return None, "the load task's id was not available"
     try:
         client = logs_client or _logs_client()
-        counts = parse_load_counts(_fetch_task_output(load_task_arn, fargate_cfg, client))
+        load_log = _fetch_task_output(load_task_arn, fargate_cfg, client)
+        counts = parse_load_counts(load_log)
+        if drops_out is not None:
+            try:
+                drops_out.update(parse_vote_event_drops(load_log))
+            except Exception:  # noqa: BLE001 -- the filing figures must not depend on the vote-drop read
+                logger.warning("cloud_scrape: vote-drop read failed", load_task_arn=load_task_arn)
     except Exception as e:  # noqa: BLE001 -- see docstring
         return None, f"reading the load task's log failed: {e}"
     if counts is None:
@@ -1093,7 +1152,13 @@ def _finish_after_launch(
         # logs. `load_on_fargate` tells the history record NOT to fall back to the marker for this run: a state that
         # moved to the Fargate load can still have the last EC2-path run's marker on the host, and reading it would
         # record an old run's figures as this one's.
-        figures, why = _read_fargate_filing_figures(load_report.get("load_task_arn"), task_arn, fargate_cfg, logs_client)
+        drops: dict[str, Any] = {}
+        figures, why = _read_fargate_filing_figures(
+            load_report.get("load_task_arn"), task_arn, fargate_cfg, logs_client, drops_out=drops
+        )
+        if drops.get("events_lost"):
+            result["vote_event_drops"] = drops
+            _alert_vote_event_drops(label, run_id, drops)
         result["load_on_fargate"] = True
         if figures is not None:
             result["filing_figures"] = figures
