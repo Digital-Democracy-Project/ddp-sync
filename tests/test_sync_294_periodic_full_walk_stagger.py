@@ -230,7 +230,9 @@ def test_the_real_file_turns_it_on_with_the_thirty_day_interval_and_a_spacing():
 def test_the_real_file_holds_michigan_by_a_timing_key_and_the_gate_honours_it(monkeypatch):
     assert scrape.full_walk_hold_reason(REAL, "mi")
     assert scrape._full_walk_eligible("mi", REAL) == (False, 0)
-    assert scrape._full_walk_eligible(STATES[0], REAL) == (True, 30)  # an enrolled state with no hold
+    no_dates = {**REAL, "timing": {j: {k: v for k, v in t.items() if k != "full_walk_not_before"} if isinstance(t, dict) else t
+                                   for j, t in REAL["timing"].items()}}  # the follow-up's first-walk dates are pinned in its own file
+    assert scrape._full_walk_eligible(STATES[0], no_dates) == (True, 30)  # an enrolled state with no hold
     held = [j for j, t in REAL["timing"].items() if isinstance(t, dict) and t.get("full_walk_hold")]
     assert held == ["mi"]  # one hold today; every other state's walk is not held
 

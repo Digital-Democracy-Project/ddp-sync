@@ -610,6 +610,9 @@ def _full_walk_eligible(jurisdiction: str, config: dict | None) -> tuple[bool, i
     if hold := full_walk_hold_reason(config, jurisdiction):  # SYNC-294: both paths (Mac marker, cloud full=true)
         logger.info("openstates_scrape: periodic full walk held on purpose", jurisdiction=jurisdiction, reason=hold)
         return False, 0
+    if early := full_walk_not_before_reason(config, jurisdiction):  # SYNC-294 follow-up: this state's own first-walk date
+        logger.info("openstates_scrape: periodic full walk not yet allowed", jurisdiction=jurisdiction, reason=early)
+        return False, 0
 
     # Fail closed on a bad interval rather than trusting the YAML (pm-review round 1).
     # This is worth four lines because of what the blast radius actually is: a `0`, a `-1`
@@ -1869,6 +1872,27 @@ def full_walk_hold_reason(config: dict | None, jurisdiction: str) -> str | None:
         return None
     return (flag.strip() or "no reason given") if isinstance(flag, str) else (
         "no reason given" if flag is True else f"unsupported value {flag!r}, treated as a hold")
+
+
+def full_walk_not_before_reason(config: dict | None, jurisdiction: str, now: datetime | None = None) -> str | None:
+    """SYNC-294 follow-up (Ramon, 2026-12-24: "spread them around the month"): the earliest UTC date this state's periodic walk may
+    start (`openstates_scrape.timing.<state>.full_walk_not_before: "YYYY-MM-DD"`, read as midnight UTC), else None. A date still in the future, or a
+    value that is not a date, means "not yet" (fail closed). It is a floor, never a trigger: the walk still needs the state's own
+    scheduled run, the interval and the walk-start slot, and once the date has passed the key does nothing (a stale date is
+    harmless, and a state with no key is unaffected). Same shape and same place as `full_walk_hold`; the code names no state.
+    Why a date: the walk-start slot alone cannot spread 14 walks over the month (a weekly state that loses the slot waits a whole
+    week), so the first walks are placed by date in the per-state `timing` line, which is allowed config."""
+    entry = ((config or {}).get("timing") or {}).get(jurisdiction)
+    raw = entry.get("full_walk_not_before") if isinstance(entry, dict) else None
+    if raw is None or raw == "":
+        return None
+    try:
+        day = datetime.strptime(str(raw), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return f"{jurisdiction}: full_walk_not_before {str(raw)[:30]!r} is not a YYYY-MM-DD date, treated as not yet"
+    if (now or datetime.now(timezone.utc)) < day:
+        return f"{jurisdiction}: periodic full walk not before {day.date().isoformat()} (openstates_scrape.timing.{jurisdiction}.full_walk_not_before)"
+    return None
 
 
 def _full_walk_spacing_s(config: dict | None) -> int | None:
