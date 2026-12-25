@@ -366,7 +366,7 @@ openstates_scrape:
   #     ut Tue 01-12 12:00 (d8, 32 h)   ak Thu 01-14 16:00 (d10, 52 h)   wy Fri 01-15 18:00 (d11, 26 h)
   #     ma Mon 01-18 12:00 (d14)   az Wed 01-20 12:00 (d16)   ga Fri 01-22 12:00 (d18)   usa Mon 01-25 03:00 (d21)
   #     mn Tue 01-26 13:00 (d22)   mi Wed 01-27 18:00 (d23)   fl Fri 01-29 17:00 (d25)
-  #   ma, mn and mi are HELD (scheduled_skip / full_walk_hold): they walk at the first run after their hold is lifted and not before
+  #   ma, mn and mi are HELD by a full_walk_hold each (ma and mn also keep their scheduled_skip; releasing that alone does not release the walk): they walk at the first run after their hold is lifted and not before
   #   their date. Assumed lift order = date order (ma, mn, mi); a later lift only moves that state later. A later release moves
   #   every walk that is still in the future to its next run after the date, and the 24 h slot spreads any that pile up. Longest
   #   first walks (fl, usa) sit in the last third on purpose, so the shorter ones are read first.
@@ -736,7 +736,7 @@ openstates_scrape:
     # (start_filter true: only bills named in recent journals), and core #361 is not in the live image. REMOVAL CONDITION: the paper-handling
     # guard fix (OPEN-1753's fix, named by State Specific Handling) AND a clean read (State Specific Handling's per-bill diff clean). Remove the
     # key (one line); the running service re-reads this file (SYNC-232), so releasing needs no restart (about 60 s).
-    ma: {floor: weekly, day: monday, start_utc: "12:00", scheduled_skip: "OPEN-1753: a re-run can turn bills into amendment papers and lose votes (prod notes 8743560e, 5cacd83d)", full_walk_not_before: "2027-01-18"}
+    ma: {floor: weekly, day: monday, start_utc: "12:00", scheduled_skip: "OPEN-1753: a re-run can turn bills into amendment papers and lose votes (prod notes 8743560e, 5cacd83d)", full_walk_hold: "SYNC-285 releases the scheduled-run hold: lift this line only on Ramon's word at production when this state's full walk may start (first walk after its full_walk_not_before date); MA has its own 28-day walk of 10-14 hours", full_walk_not_before: "2027-01-18"}
     va: {floor: weekly, day: tuesday, start_utc: "12:00", full_walk_not_before: "2027-01-05"}
     ut: {floor: weekly, day: tuesday, start_utc: "12:00", full_walk_not_before: "2027-01-12"}
     az: {floor: weekly, day: wednesday, start_utc: "12:00", full_walk_not_before: "2027-01-20"}
@@ -784,7 +784,7 @@ openstates_scrape:
     # OPEN-1784. Remove the key (one line) when the OPEN-1784 core fix AND the Minnesota votes-scraper fix are live, or a
     # Minnesota-specific image is; the running service re-reads this file (SYNC-232), so releasing needs no restart.
     # The key works on any `timing` entry; the value is the reason (a non-empty string) or true.
-    mn: {floor: weekly, day: tuesday, start_utc: "13:00", scheduled_skip: "OPEN-1784: re-import deleted 199 Senate vote events (prod 66c6a0b1)", full_walk_not_before: "2027-01-26"}
+    mn: {floor: weekly, day: tuesday, start_utc: "13:00", scheduled_skip: "OPEN-1784: re-import deleted 199 Senate vote events (prod 66c6a0b1)", full_walk_hold: "SYNC-285 releases the scheduled-run hold: lift this line only on Ramon's word at production when this state's full walk may start (first walk after its full_walk_not_before date); MN first load about 3 days", full_walk_not_before: "2027-01-26"}
     hi: {floor: weekly, day: tuesday, start_utc: "14:00"}
     sd: {floor: weekly, day: tuesday, start_utc: "15:00"}
     vt: {floor: weekly, day: tuesday, start_utc: "16:00"}
