@@ -32,6 +32,18 @@ from ddp_sync.services.broker_client import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_waiting():
+    """SYNC-293: the transient-retry waits never really wait in tests; the list records them."""
+    waits: list[float] = []
+
+    async def _sleep(delay):
+        waits.append(delay)
+
+    with patch("ddp_sync.services.broker_client._retry_sleep", _sleep):
+        yield waits
+
+
 @dataclass
 class _FakeSettings:
     ddp_broker_api_base: str = "http://localhost:8080"
@@ -1613,3 +1625,126 @@ def test_artifact_counts_as_present_only_a_rejected_row_is_missing():
     assert artifact_counts_as_present({"status": "pending", "review_status": "pending_review"}) is True
     assert artifact_counts_as_present({"status": "failed", "review_status": "pending_review"}) is True
     assert artifact_counts_as_present({"status": "complete", "review_status": "rejected"}) is False
+
+
+# --- SYNC-293: a short broker blip is retried on the idempotent artifact write and the status read ---
+
+
+def _resp(status, body=None):
+    r = MagicMock()
+    r.status_code = status
+    r.text = "Bad Gateway"
+    r.json.return_value = body if body is not None else {}
+    return r
+
+
+_ARTIFACT_KW = {
+    "bill_openstates_id": "abc",
+    "jurisdiction": "FL",
+    "session_code": "2026",
+    "version_date": "2026-01-05",
+    "version_note": "Introduced",
+    "artifact_type": "bill_topics",
+    "content": "x",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [502, 503, 504])
+async def test_write_bill_artifact_retries_a_transient_5xx_then_succeeds(code, _no_retry_waiting):
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(side_effect=[_resp(code), _resp(201, {"id": 7, "created": True})])
+    with patch("ddp_sync.services.broker_client.get_settings", return_value=_FakeSettings()), _patch_async_client(
+        mock_client
+    ):
+        result = await write_bill_artifact(**_ARTIFACT_KW)
+    assert result == {"id": 7, "created": True}
+    assert mock_client.post.await_count == 2
+    assert _no_retry_waiting == [1.0]
+    # the same payload is sent again (an idempotent upsert, not a new write)
+    first, second = mock_client.post.await_args_list
+    assert first.kwargs["json"] == second.kwargs["json"]
+
+
+@pytest.mark.asyncio
+async def test_write_bill_artifact_retries_a_connection_error(_no_retry_waiting):
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(side_effect=[httpx.ConnectError("refused"), _resp(201, {"id": 8})])
+    with patch("ddp_sync.services.broker_client.get_settings", return_value=_FakeSettings()), _patch_async_client(
+        mock_client
+    ):
+        assert await write_bill_artifact(**_ARTIFACT_KW) == {"id": 8}
+    assert mock_client.post.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_write_bill_artifact_fails_as_before_after_three_tries(_no_retry_waiting):
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(side_effect=[_resp(502), _resp(502), _resp(502)])
+    with patch("ddp_sync.services.broker_client.get_settings", return_value=_FakeSettings()), _patch_async_client(
+        mock_client
+    ), pytest.raises(BrokerClientError, match=r"rejected the BillArtifact write \(502\)"):
+        await write_bill_artifact(**_ARTIFACT_KW)
+    assert mock_client.post.await_count == 3
+    assert _no_retry_waiting == [1.0, 3.0]
+
+
+@pytest.mark.asyncio
+async def test_write_bill_artifact_connection_error_every_time_still_says_unreachable(_no_retry_waiting):
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
+    with patch("ddp_sync.services.broker_client.get_settings", return_value=_FakeSettings()), _patch_async_client(
+        mock_client
+    ), pytest.raises(BrokerClientError, match="unreachable"):
+        await write_bill_artifact(**_ARTIFACT_KW)
+    assert mock_client.post.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [400, 401, 404, 409, 500])
+async def test_write_bill_artifact_never_retries_other_statuses(code, _no_retry_waiting):
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=_resp(code))
+    with patch("ddp_sync.services.broker_client.get_settings", return_value=_FakeSettings()), _patch_async_client(
+        mock_client
+    ), pytest.raises(BrokerClientError):
+        await write_bill_artifact(**_ARTIFACT_KW)
+    assert mock_client.post.await_count == 1
+    assert _no_retry_waiting == []
+
+
+@pytest.mark.asyncio
+async def test_concept_statement_status_read_retries_a_502(_no_retry_waiting):
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(
+        side_effect=[_resp(502), _resp(200, {"found": True, "statuses": ["published"]})]
+    )
+    with patch("ddp_sync.services.broker_client.get_settings", return_value=_FakeSettings()), _patch_async_client(
+        mock_client
+    ):
+        got = await get_concept_statement_statuses(gov_id="HB 1574", jurisdiction_iso2="TX", session_code="90R")
+    assert got == ["published"]
+    assert mock_client.get.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_concept_statement_status_read_never_retries_a_4xx(_no_retry_waiting):
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=_resp(403))
+    with patch("ddp_sync.services.broker_client.get_settings", return_value=_FakeSettings()), _patch_async_client(
+        mock_client
+    ), pytest.raises(BrokerClientError):
+        await get_concept_statement_statuses(gov_id="HB 1574", jurisdiction_iso2="TX", session_code="90R")
+    assert mock_client.get.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_concept_statement_status_read_retries_a_connection_error(_no_retry_waiting):
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=[httpx.ConnectError("refused"), _resp(200, {"found": False})])
+    with patch("ddp_sync.services.broker_client.get_settings", return_value=_FakeSettings()), _patch_async_client(
+        mock_client
+    ):
+        got = await get_concept_statement_statuses(gov_id="HB 1574", jurisdiction_iso2="TX", session_code="90R")
+    assert got == []
+    assert mock_client.get.await_count == 2

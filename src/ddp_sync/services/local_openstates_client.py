@@ -235,17 +235,33 @@ def _latest_raw_text(data: dict) -> str | None:
     return None
 
 
+def _version_has_text(version: dict) -> bool:
+    """True when a version of a bill detail carries readable text anywhere api-v3 puts it: a link's `raw_text` (a placed
+    version) or `archived_raw_text` (an unplaced one, which never gets link-level text)."""
+    return any(bill_text_is_readable(link.get("raw_text")) for link in version.get("links") or []) or bill_text_is_readable(
+        version.get("archived_raw_text")
+    )
+
+
 def empty_bill_reason(data: dict) -> str | None:
-    """Why a bill detail has no readable text for LegBot (SYNC-241), else None: "no_version", "no_text" (the latest version
-    has no archived text) or "text_too_short" (it has some, but under MIN_BILL_TEXT_CHARS once page markers are removed).
-    The latest version is the one LegBot is handed (`_latest_raw_text`), so it is the one judged."""
+    """Why a bill detail has no readable text for LegBot (SYNC-241), else None. The latest version is the one LegBot is
+    handed (`_latest_raw_text`), so it is the one judged. "no_version"; "text_too_short" (it has some, but under
+    MIN_BILL_TEXT_CHARS once page markers are removed); and, for a latest version with no link text at all (SYNC-289 splits
+    the old single "no_text" by what the rest of the same answer shows): "text_not_exposed" (the latest version's text is
+    stored but api-v3 gives it only as `archived_raw_text`, because it is unplaced), "newest_text_pending" (an older version
+    has text, the latest has none stored yet) or "no_text" (no version has text anywhere). Same answer, no extra read."""
     versions = data.get("versions") or []
     if not versions:
         return "no_version"
     if _latest_raw_text(data) is not None:
         return None
-    if any(link.get("raw_text") for link in versions[-1].get("links") or []):
+    latest = versions[-1]
+    if any(link.get("raw_text") for link in latest.get("links") or []):
         return "text_too_short"
+    if bill_text_is_readable(latest.get("archived_raw_text")):
+        return "text_not_exposed"
+    if any(_version_has_text(v) for v in versions[:-1]):
+        return "newest_text_pending"
     return "no_text"
 
 
@@ -370,7 +386,13 @@ async def get_bill_version_document_text(
     return None
 
 
-async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
+def _why(why: dict | None, reason: str) -> None:
+    """SYNC-288: tell a caller that asked (`why`) why a lookup came back empty."""
+    if why is not None:
+        why["reason"] = reason
+
+
+async def get_current_version_identity(bill_openstates_id: str, why: dict | None = None) -> dict | None:
     """Resolve a bill's current (latest) version_date/version_note plus its
     title, from the same single-bill detail endpoint get_archived_bill_text
     already reads -- ddp-infra's "Step 1, scoped version" (approved
@@ -388,6 +410,9 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
     logic a third time in this file, this is a small, separate function
     reusing the identical fetch, computing the same `latest` this module
     already computes twice elsewhere, just exposing different fields off it.
+
+    `why` (SYNC-288): an optional dict the caller passes to learn the reason for a None answer; it gets one key, "reason" (for example
+    "api-v3 status 404"). Nothing else changes: the return value, the logs and every other caller are as before.
 
     Returns:
         {"version_date": str, "version_note": str, "bill_title": str,
@@ -408,6 +433,7 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
     """
     route = _route()
     if route is None:
+        _why(why, "no api-v3 route on this host")
         return None
     api_base, api_key = route
 
@@ -425,6 +451,7 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
             bill_openstates_id=bill_openstates_id,
             error=str(exc),
         )
+        _why(why, "api-v3 unreachable")
         return None
 
     if resp.status_code >= 400:
@@ -434,6 +461,7 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
             bill_openstates_id=bill_openstates_id,
             status_code=resp.status_code,
         )
+        _why(why, f"api-v3 status {resp.status_code}")
         return None
 
     try:
@@ -444,10 +472,12 @@ async def get_current_version_identity(bill_openstates_id: str) -> dict | None:
             "current version identity",
             bill_openstates_id=bill_openstates_id,
         )
+        _why(why, "api-v3 sent a non-JSON answer")
         return None
 
     versions = data.get("versions") or []
     if not versions:
+        _why(why, "bill has no versions")
         return None
     # SYNC-16: api-v3 orders `versions` with the correctly-resolved latest entry last
     # (OPEN-92) -- take it directly rather than re-deriving order here.

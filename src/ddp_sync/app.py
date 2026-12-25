@@ -130,6 +130,10 @@ async def lifespan(app: FastAPI):
         # nothing new can start beside a task still being stopped; bounded, a hung AWS call must not hold start-up for ever.
         await asyncio.wait(reconciled, timeout=120)
 
+    # SYNC-286: if `ddp-sync restart` stopped the previous process, take its pause off and check that no run turned lost.
+    from ddp_sync.services import safe_restart
+    await safe_restart.finish_after_start()
+
     yield
 
     # Shutdown

@@ -91,6 +91,26 @@ logger = structlog.get_logger()
 _LOCK_KEY_PREFIX = "ddp_sync:scraper_triggered_legbot:lock:"
 
 
+async def legbot_session_run_in_flight(jurisdiction: str) -> bool:
+    """SYNC-294: is a LegBot session run holding a per-session lock for this state right now? The same locks
+    `trigger_scraper_session_pipeline` takes (one per state and session), read with a key scan. True when Redis cannot
+    answer: the caller (the periodic full walk) is optional and must not start on a guess."""
+    from ddp_sync.pipelines.openstates_archive import _archive_jurisdiction_code
+    from ddp_sync.services.redis_store import get_redis_store
+
+    client = get_redis_store()._client
+    if client is None:
+        return True
+    try:
+        code = _archive_jurisdiction_code(str(jurisdiction).strip().lower()).upper()
+        async for _ in client.scan_iter(match=f"{_LOCK_KEY_PREFIX}{code}:*", count=1000):
+            return True
+        return False
+    except Exception as e:  # noqa: BLE001
+        logger.warning("legbot_session_run_check_failed", jurisdiction=jurisdiction, error=str(e))
+        return True
+
+
 async def _renew_lock_if_owned(redis_store, lock_key: str, run_id: str, ttl: int) -> bool:
     """OPEN-292: one lease-renewal attempt. Re-checks ownership (same GET-and-
     compare pattern the fenced release below already uses) before extending the

@@ -577,8 +577,72 @@ async def test_an_unreachable_mac_alerts_once_with_a_readable_error():
     _sleep, alert, log = await _trigger(client)
     assert alert.call_count == 1
     failed = [c for c in log.error.call_args_list if c.args[0] == "archiver_triggered_legbot_wireguard_trigger_failed"]
-    assert len(failed) == 1 and failed[0].kwargs["error"] == "ConnectTimeout"   # never an empty error= again
+    assert len(failed) == 1 and failed[0].kwargs["error"] == "ConnectTimeout (tried 3 times)"   # never an empty error= again
     client.get.assert_not_awaited()
+
+
+class _FlakyMac:
+    """SYNC-292: a Mac whose ddp-sync is restarting: the POST is refused `refusals` times, then answers like `_mac`."""
+
+    def __init__(self, refusals, exc=None):
+        import httpx
+
+        self.refusals = refusals
+        self.exc = exc or httpx.ConnectError("All connection attempts failed")
+        self.client = _mac((202, {"run_id": "r"}), [(200, {"status": "completed", "result": {}})])
+        ok = self.client.post.side_effect
+
+        async def post(*a, **k):
+            if self.refusals:
+                self.refusals -= 1
+                raise self.exc
+            return ok(*a, **k)
+        self.client.post = AsyncMock(side_effect=post)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_connection_is_tried_again_and_a_restarting_mac_loses_nothing():
+    mac = _FlakyMac(refusals=2)
+    sleep, alert, log = await _trigger(mac.client)
+    assert mac.client.post.await_count == 3
+    assert [c.args[0] for c in sleep.await_args_list][:2] == [30, 90]   # the real waits, faked: nothing slept for real
+    assert "archiver_triggered_legbot_wireguard_result" in _events(log, "info")
+    alert.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_mac_that_stays_unreachable_is_tried_three_times_then_alerts_once_saying_so():
+    import httpx
+
+    mac = _FlakyMac(refusals=99, exc=httpx.ConnectTimeout(""))
+    _sleep, alert, _log = await _trigger(mac.client)
+    assert mac.client.post.await_count == 3
+    assert alert.call_count == 1 and "tried 3 times" in alert.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_one_connect_attempt_is_bounded_while_the_run_may_still_take_an_hour_to_answer():
+    import httpx
+
+    mac = _FlakyMac(refusals=0)
+    from ddp_sync.pipelines import openstates_archive as oa
+
+    with patch("httpx.AsyncClient", return_value=mac.client) as ctor, patch.object(oa.asyncio, "sleep", new=AsyncMock()), \
+            patch.object(oa, "post_alert"):
+        await oa._trigger_legbot_session_via_mac_wireguard("MA", "194th", _enabled_ec2_settings())
+    timeout = ctor.call_args.kwargs["timeout"]
+    assert isinstance(timeout, httpx.Timeout)
+    assert timeout.connect <= 15 and timeout.read == 3600.0
+
+
+@pytest.mark.asyncio
+async def test_a_failure_that_is_not_a_connection_error_is_not_retried():
+    import httpx
+
+    mac = _FlakyMac(refusals=99, exc=httpx.ReadTimeout("slow"))
+    _sleep, alert, _log = await _trigger(mac.client)
+    assert mac.client.post.await_count == 1
+    assert alert.call_count == 1 and "tried" not in alert.call_args.args[0]
 
 
 @pytest.mark.asyncio

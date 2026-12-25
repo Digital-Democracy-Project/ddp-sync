@@ -726,6 +726,9 @@ class LegBotRedo(BaseModel):
     note: str | None = Field(None, max_length=500, description="Optional free text, at most 500 characters.")
 
 
+OCD_BILL_PREFIX = "ocd-bill/"  # SYNC-288: the form api-v3 returns a bill id in
+
+
 class LegBotAnalyzeBillFullRequest(BaseModel):
     """Request body for POST /trigger/legbot-analyze-bill-full (SYNC-15).
 
@@ -741,7 +744,12 @@ class LegBotAnalyzeBillFullRequest(BaseModel):
     since that's this endpoint's whole reason to exist.
     """
 
-    bill_openstates_id: str = Field(..., description="OpenStates bill ID.")
+    bill_openstates_id: str = Field(
+        ...,
+        description=(
+            "OpenStates bill ID: the bare uuid. A leading `ocd-bill/` (api-v3's own form of the id) is removed here (SYNC-288)."
+        ),
+    )
     jurisdiction: str = Field(..., description="Two-letter state code, e.g. 'FL'.")
     session_code: str = Field(..., description="Legislative session identifier, e.g. '2026F'.")
     gov_id: str = Field(..., description="Bill's gov_id, e.g. 'SB2B' -- required for the broker coverage check.")
@@ -885,8 +893,15 @@ async def trigger_legbot_analyze_bill_full(
 
     from ddp_sync.pipelines.session_pipeline_runner import run_single_bill_full
 
+    # SYNC-288: api-v3 returns a bill's id as `ocd-bill/<uuid>`; the lookups here add that prefix themselves, so a caller that holds
+    # the api-v3 form is answered as if it sent the bare uuid (the session walk strips it the same way)
+    bill_openstates_id = body.bill_openstates_id
+    if bill_openstates_id.startswith(OCD_BILL_PREFIX):
+        bill_openstates_id = bill_openstates_id[len(OCD_BILL_PREFIX):]
+        logger.info("bill_openstates_id_prefix_stripped gov_id=%s jurisdiction=%s", body.gov_id, body.jurisdiction)
+
     run_kwargs = dict(
-        bill_openstates_id=body.bill_openstates_id,
+        bill_openstates_id=bill_openstates_id,
         jurisdiction_iso2=body.jurisdiction,
         session_code=body.session_code,
         gov_id=body.gov_id,
@@ -920,7 +935,7 @@ async def trigger_legbot_analyze_bill_full(
         if not store.is_available:
             raise HTTPException(status_code=503, detail="Redis is not available: a background run needs its record (retry shortly).")
         run_id = body.run_id or f"bill-{uuid.uuid4().hex[:16]}"
-        request_facts = {"bill_openstates_id": body.bill_openstates_id, "jurisdiction": body.jurisdiction, "session_code": body.session_code,
+        request_facts = {"bill_openstates_id": bill_openstates_id, "jurisdiction": body.jurisdiction, "session_code": body.session_code,
                          "gov_id": body.gov_id, "include_org_research": body.include_org_research,
                          "include_concept_statements": body.include_concept_statements,
                          "include_policy_statement": body.include_policy_statement, "environment": x_ddp_environment}
@@ -2097,6 +2112,106 @@ async def trigger_knowledge_base_reconcile_plan(
                               use_ledger=ledger, delete_orphans=_delete_orphans(config),
                               allowed_sessions=session_scope(jurisdiction.lower(), _get_root(config)))
     return {"status": "started", "run_id": run_id, "jurisdiction": jurisdiction, "dry_run": True, "ledger": ledger}
+
+
+@router.post("/trigger/knowledge-base-ledger-embed/{jurisdiction}", status_code=202)
+async def trigger_knowledge_base_ledger_embed(
+    jurisdiction: str,
+    background_tasks: BackgroundTasks,
+    max_usd: float = Query(...),
+    execute: bool = False,
+    token: str = Depends(api_key_auth),
+):
+    """SYNC-287: re-embed one state's missing and changed knowledge-base documents NOW, without a re-archive, with a dollar
+    cap. It runs `_reconcile_from_ledger`, the same code as the post-archive hook, with orphan deletion forced OFF and only
+    the sessions the manifest's `enrollment.embedding_sessions` allows (none listed = every stored session).
+
+    `max_usd` is required and positive (422 otherwise). It is checked twice against the ESTIMATE formula (tokens x $0.13 per
+    million, 4 characters per token, as the dry run), never a billed amount: the plan's `estimate.usd` above it refuses the
+    run, and the running estimated spend stops the run cleanly BEFORE the next bill that would pass it.
+
+    Answers 202 at once with a `run_id`; everything slow (the plan of a big state reads every ledger page and a sample of bills,
+    with no overall limit) happens afterwards, like SYNC-280's background run. Read the outcome with
+    GET /trigger/knowledge-base-ledger-embed/{run_id}: status queued / running / completed / partial / failed / lost, `error`
+    (`estimate_over_cap`, `plan_error:<why>`, `state_busy`, `pipeline_error`, or the stop reason of a partial run) and `result`
+    (`plan`, `would_embed`, and `run`: the summary of the execute run). The plan is also the log line `knowledge_base_reconcile_plan`
+    and a run ends with `knowledge_base_ledger_embed_done` (stopped_reason `done` | `cap_reached` | `failed_bills_limit` | `error`).
+
+    Dry run by default: without `execute=true` it only plans and writes nothing. With `execute=true` it takes the state's pipeline
+    lock before answering (409 while a scrape, an archive or another run of this route holds it) and holds it to the end; after the
+    plan it refuses (`estimate_over_cap`, `plan_error`) or embeds. A stopped or crashed run is continued by calling again: the
+    documents already embedded are in the version records and are skipped.
+
+    404 for a jurisdiction not enrolled in the manifest's `enrollment.embedding`; 503 when `KNOWLEDGE_BASE_INDEX_NAME`, the read
+    api or Redis (the record) is not available on this host."""
+    import math
+
+    from ddp_sync.config import get_settings, knowledge_base_settings
+    from ddp_sync.pipelines.knowledge_base_embedding import read_target, session_scope
+    from ddp_sync.pipelines.knowledge_base_ledger_background import (
+        new_run_record,
+        run_ledger_embed_in_background,
+        storage_id,
+    )
+    from ddp_sync.pipelines.openstates_archive import _mac_capable
+    from ddp_sync.pipelines.openstates_scrape import _get_root
+    from ddp_sync.scheduler import get_scheduler
+    from ddp_sync.services.jurisdiction_enrollment import enrolled as _enrolled
+    from ddp_sync.services.redis_store import get_redis_store, release_state_lock
+
+    if not math.isfinite(max_usd) or max_usd <= 0:
+        raise HTTPException(status_code=422, detail="max_usd must be a positive number (the most this run may spend, estimated)")
+    scheduler = get_scheduler()
+    config = scheduler._sync_config.get("openstates_archive", {}) if scheduler else {}
+    enrolled = {str(j).lower() for j in (_enrolled("embedding", None, _get_root(config)) or [])}
+    if jurisdiction.lower() not in enrolled:
+        raise HTTPException(
+            status_code=404,
+            detail=f"'{jurisdiction}' is not enrolled in the manifest's enrollment.embedding: {sorted(enrolled)}",
+        )
+    settings = get_settings()
+    if not settings.knowledge_base_index_name:
+        raise HTTPException(status_code=503, detail="KNOWLEDGE_BASE_INDEX_NAME is not set on this host")
+    try:
+        knowledge_base_settings(settings)  # refuses the legacy index here, not silently in the background
+    except ValueError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    api_base, api_key = read_target(settings, mac_capable=_mac_capable())
+    if not api_base:
+        raise HTTPException(status_code=503, detail="no api-v3 read path is configured on this host")
+    store = get_redis_store()
+    if not store.is_available:
+        raise HTTPException(status_code=503, detail="Redis is not available: the run's record needs it (retry shortly).")
+
+    import uuid
+
+    j = jurisdiction.lower()
+    sessions = session_scope(j, _get_root(config))
+    run_id = f"{j}-kb-ledger-embed-{'run' if execute else 'dry'}-{uuid.uuid4().hex[:12]}"
+    lock = await _take_state_lock(j) if execute else None  # 409 now, not after a long plan; the run keeps it to the end
+    record = new_run_record(run_id, {"jurisdiction": j, "execute": execute, "max_usd": max_usd, "sessions": sessions})
+    if not await store.create_legbot_session_run(storage_id(run_id), record):
+        await release_state_lock(j, lock)
+        raise HTTPException(status_code=503, detail="The run record could not be written: retry shortly.")
+    background_tasks.add_task(
+        run_ledger_embed_in_background, run_id, record, jurisdiction=j, execute=execute, max_usd=max_usd, config=config,
+        lock_token=lock, settings=settings, api_base=api_base, api_key=api_key, allowed_sessions=sessions,
+    )
+    return {"status": "accepted", "run_id": run_id, "jurisdiction": j, "execute": execute, "max_usd": max_usd}
+
+
+@router.get("/trigger/knowledge-base-ledger-embed/{run_id}")
+async def get_knowledge_base_ledger_embed_run(run_id: str, token: str = Depends(api_key_auth)):
+    """A ledger embed run's record (SYNC-287): status queued / running / completed / partial / failed / lost, `error`, `result`
+    (`plan`, `would_embed`, `run`). 404 for a run id it has no record of (never accepted here, or older than 7 days)."""
+    from ddp_sync.pipelines.knowledge_base_ledger_background import storage_id
+    from ddp_sync.pipelines.scraper_triggered_legbot import session_run_as_read
+    from ddp_sync.services.redis_store import get_redis_store
+
+    record = await get_redis_store().get_legbot_session_run(storage_id(run_id))
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"No ledger embed run {run_id}.")
+    return session_run_as_read(record)
 
 
 @router.post("/trigger/knowledge-base-draft-cleanup/{jurisdiction}", status_code=202)

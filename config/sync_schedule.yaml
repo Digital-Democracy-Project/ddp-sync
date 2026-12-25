@@ -343,21 +343,42 @@ openstates_scrape:
   # Rollback: set enabled: false, or empty the list. That stops FUTURE runs being promoted to
   # full walks. It does not stop an in-flight walk; kill the run itself for that.
   #
-  # SHIPPING DISABLED, deliberately. The mechanism is complete and safe -- a forced walk that
-  # dies partway now gives its watermark back, so a failure costs one wasted run rather than
-  # stranding MI in full-walk mode. What is not established is that an MI full walk can finish
-  # at all: the one attempt (2026-08-26 00:07) died at 03:56 when its WAF cookie re-warm hit
-  # ERR_SOCKET_NOT_CONNECTED, and that failure mode is still open as OPEN-173. Arming a monthly
-  # walk we have watched fail would spend ~4h of WAF-capped requests and a failure alert every
-  # 30 days to learn nothing new.
+  # SYNC-294 (Ramon, 2026-12-24: "turn it on for all states where it's applicable"): ON. What that means, exactly:
+  #   * WHO is still the manifest's scrape.full_walk (not this file). A state the manifest has not enrolled never walks.
+  #   * A state's walk rides its OWN scheduled run, so it starts at that state's own `timing` slot and adds no start time of
+  #     its own (Sunday 02:00 starts, the 05:00-07:00 window and the nightly starts are untouched).
+  #   * A CLOUD-OWNED state (every live state today) walks by running that scheduled run as `full=true` (no `start=` cutoff);
+  #     before this change only the Mac path (the .ts marker below) had a periodic walk, so for the cloud path the switch did
+  #     nothing. Its last-walk stamp is Redis `ddp:full_walk_done:<state>`, written only after every session of the walk loaded.
+  #   * THE STAGGER: one walk-start slot (`min_hours_between_starts`). Many states due on one night means one starts and the
+  #     rest stay incremental until their next scheduled run, so the first walks spread out by themselves, for any number of
+  #     enrolled states. A walk is also skipped while a LegBot session run holds a lock for that state (its own pipeline run is
+  #     already excluded by the state lock), and when Redis cannot answer.
+  #   * A state's own hold: `timing.<state>.full_walk_hold: "<reason>"` (same shape as `scheduled_skip`; the ordinary runs go on).
+  # SYNC-294 follow-up (Ramon, 2026-12-24 16:30 EST: "All 14 but spread them around the month"): THE FIRST WALKS ARE PLACED BY DATE.
+  #   Raising `min_hours_between_starts` cannot spread them: a weekly state runs once a week, so one that loses the slot waits a
+  #   whole week. Simulated on this file's own timing, every spacing above 24 h pushes the last of the 14 first walks past day 30
+  #   for some release weekday (24 h: day 20-23; 26 h: 28-35; 30 h: 30-41; 48 h: 36-40). So the spacing stays 24 h (the safety:
+  #   no two starts within a day) and `timing.<state>.full_walk_not_before: "YYYY-MM-DD"` is each state's earliest first-walk date
+  #   (a floor, never a trigger; once the date has passed it does nothing). Table, assuming the release is done by Mon 2027-01-04
+  #   00:00 UTC and each walk starts at its state's own run time (UTC; day = days after Mon 01-04; gap = hours after the previous):
+  #     va Tue 01-05 12:00 (d1)   nm Thu 01-07 17:00 (d3, 53 h)   wa Sat 01-09 02:30 (d5, 34 h)   pa Mon 01-11 04:00 (d7, 50 h)
+  #     ut Tue 01-12 12:00 (d8, 32 h)   ak Thu 01-14 16:00 (d10, 52 h)   wy Fri 01-15 18:00 (d11, 26 h)
+  #     ma Mon 01-18 12:00 (d14)   az Wed 01-20 12:00 (d16)   ga Fri 01-22 12:00 (d18)   usa Mon 01-25 03:00 (d21)
+  #     mn Tue 01-26 13:00 (d22)   mi Wed 01-27 18:00 (d23)   fl Fri 01-29 17:00 (d25)
+  #   ma, mn and mi are HELD by a full_walk_hold each (SYNC-285 releases the ma and mn scheduled-run holds, their scheduled_skip lines, and the full_walk_hold keeps their walks held): they walk at the first run after their hold is lifted and not before
+  #   their date. Assumed lift order = date order (ma, mn, mi); a later lift only moves that state later. A later release moves
+  #   every walk that is still in the future to its next run after the date, and the 24 h slot spreads any that pile up. Longest
+  #   first walks (fl, usa) sit in the last third on purpose, so the shorter ones are read first.
+  #   Dates are midnight UTC and the 30 days are counted from the release. The spread is exact only for a release by Mon 01-04; for a
+  #   release up to 13 days later the test still keeps all 14 inside 30 days of that release (floors already passed do nothing, the
+  #   24 h slot spaces the rest). After 2027-01-29 every floor has passed, so the dates no longer shape anything: re-date them first.
+  # Nothing here is live until a ddp-sync release; production's live file may differ.
   #
-  # To turn on: fix OPEN-173, complete one full walk, record its real duration, confirm the
-  # SCRAPE_TIMEOUT_S["mi"] ceiling against that measurement rather than the ~6.5h estimate
-  # (this module requires >=1.5x a MEASURED walk for MA, and MI is more variable, not less),
-  # then set enabled: true. See OPEN-162.
   full_walk:               # WHO: the manifest's scrape.full_walk (SYNC-157; mi on 2026-11-12)
-    enabled: false
+    enabled: true          # SYNC-294 (was false since OPEN-162 shipped it disabled: OPEN-173, the MI cookie re-warm, was open)
     interval_days: 30
+    min_hours_between_starts: 24   # SYNC-294: no two periodic walks start within this many hours (the stagger)
 
   # OPEN-87: bounded retry of a whole scrape run. These are weekly jobs, so a run killed by a
   # transient fault currently waits a week for its next attempt -- that is what happened to MA
@@ -684,15 +705,22 @@ openstates_scrape:
     # FL (now Friday 17:00 UTC, see the SYNC-172 follow-up below): weekly floor while out of session; OPEN-140's dynamic_cadence raises it to nightly once
     # its run history shows new bills. No session list (SYNC-130): one run scrapes every session the
     # scrapers image marks "active", so a new session needs no edit here.
-    wa: {floor: nightly, start_utc: "02:30"}
+    wa: {floor: nightly, start_utc: "02:30", full_walk_not_before: "2027-01-09"}
     usa:
       floor: nightly
       start_utc: "03:00"
-      # SYNC-172 (held): the 120th Congress starts 2027-01-03; the scrape covers both Congresses. Needs scrapers image v214.
-      sessions: ["119 chamber=lower", "119 chamber=upper", "120 chamber=lower", "120 chamber=upper"]
+      full_walk_not_before: "2027-01-25"   # SYNC-294 follow-up: first periodic walk (the table in the comment above full_walk:)
+      # SYNC-290: the 120th Congress starts 2027-01-03 (it convenes at noon ET, 17:00 UTC). Until then an explicit
+      # `120 chamber=...` run exits 1 (two operator alerts and a failed run every night), so the two 120 entries are OUT of
+      # this list (scrapers image v233 is live, so SYNC-172's image prerequisite is met). RE-ADD `"120 chamber=lower",
+      # "120 chamber=upper"` after the two 119 entries so the change is live between 17:00 UTC on 2027-01-03 and the 03:00 UTC
+      # run of 2027-01-04 (the 01-03 03:00 UTC run is still before the start). Owner: named on the SYNC-290 ticket (Ramon
+      # assigns the re-add ticket; reminder dated 2027-01-03). The usa lists in tests/test_sync_172_staggered_weekly_scrapes.py
+      # and tests/test_sync_153_archive_after_scrape_only.py (4 sessions = 95.5 h) change with it.
+      sessions: ["119 chamber=lower", "119 chamber=upper"]
     # OPEN-494 (Ramon, 2026-11-06): nightly. The full walk is ~7 h (first scrape 7 h 9 min,
     # 2026-11-02/03), so it finishes ~11:00 UTC.
-    pa: {floor: nightly, start_utc: "04:00"}
+    pa: {floor: nightly, start_utc: "04:00", full_walk_not_before: "2027-01-11"}
     # SYNC-172 (Ramon, 2026-11-17: "Build it now"): the weekly states spread across the week instead of all
     # starting Sunday 02:00, so the EC2 import, the S3 archive relay and the Mac's LegBot pool get one or two
     # states a day. 12:00 UTC is after the nightly window (wa 02:30, usa 03:00, pa 04:00, all done by ~11:00).
@@ -700,15 +728,15 @@ openstates_scrape:
     # which runs alone, so it ends Monday night or early Tuesday. Measured times: the SYNC-172 PR.
     # SYNC-285 (Ramon at prod, 2026-12-21 16:39:56 UTC, "Release both"): the scheduled_skip hold on ma (SYNC-172, OPEN-1753) is removed (deploy only after the core move). The weekly
     # floor below is its slot; a stored nightly override (Redis ddp:scrape_cadence:ma) is re-applied by the next cadence review, as for any state.
-    ma: {floor: weekly, day: monday, start_utc: "12:00"}
-    va: {floor: weekly, day: tuesday, start_utc: "12:00"}
-    ut: {floor: weekly, day: tuesday, start_utc: "12:00"}
-    az: {floor: weekly, day: wednesday, start_utc: "12:00"}
+    ma: {floor: weekly, day: monday, start_utc: "12:00", full_walk_hold: "SYNC-285 releases the scheduled-run hold: lift this line only on Ramon's word at production when this state's full walk may start (first walk after its full_walk_not_before date); MA has its own 28-day walk of 10-14 hours", full_walk_not_before: "2027-01-18"}
+    va: {floor: weekly, day: tuesday, start_utc: "12:00", full_walk_not_before: "2027-01-05"}
+    ut: {floor: weekly, day: tuesday, start_utc: "12:00", full_walk_not_before: "2027-01-12"}
+    az: {floor: weekly, day: wednesday, start_utc: "12:00", full_walk_not_before: "2027-01-20"}
     nc: {floor: weekly, day: wednesday, start_utc: "12:00"}
     la: {floor: weekly, day: thursday, start_utc: "12:00"}
     ne: {floor: weekly, day: thursday, start_utc: "12:00"}
     al: {floor: weekly, day: friday, start_utc: "12:00"}
-    ga: {floor: weekly, day: friday, start_utc: "12:00"}
+    ga: {floor: weekly, day: friday, start_utc: "12:00", full_walk_not_before: "2027-01-22"}
     nv: {floor: weekly, day: saturday, start_utc: "12:00"}
     or: {floor: weekly, day: saturday, start_utc: "12:00"}
     # MI left Sunday in the SYNC-172 follow-up (Wednesday 18:00 UTC, below). Nothing ties it to Sunday: mi_cookie_publish is monthly (day 1,
@@ -743,7 +771,7 @@ openstates_scrape:
     # Heavy first walks (ia ~11 h measured, me ~6 h, mn first load ~3 days) are one per day and never on the day of ma, la or sc. Hours per state and the
     # table: the PR. KEPT on Sunday 02:00 (below): ny, oh, dc; nj is Monday 13:00 (decided).
     # SYNC-285 (Ramon at prod, 2026-12-21 16:39:56 UTC, "Release both"): the scheduled_skip hold on mn (SYNC-172, OPEN-1784) is removed (deploy only after the core move).
-    mn: {floor: weekly, day: tuesday, start_utc: "13:00"}
+    mn: {floor: weekly, day: tuesday, start_utc: "13:00", full_walk_hold: "SYNC-285 releases the scheduled-run hold: lift this line only on Ramon's word at production when this state's full walk may start (first walk after its full_walk_not_before date); MN first load about 3 days", full_walk_not_before: "2027-01-26"}
     hi: {floor: weekly, day: tuesday, start_utc: "14:00"}
     sd: {floor: weekly, day: tuesday, start_utc: "15:00"}
     vt: {floor: weekly, day: tuesday, start_utc: "16:00"}
@@ -754,19 +782,24 @@ openstates_scrape:
     ks: {floor: weekly, day: wednesday, start_utc: "15:00"}
     ri: {floor: weekly, day: wednesday, start_utc: "16:00"}
     ms: {floor: weekly, day: wednesday, start_utc: "17:00"}
-    mi: {floor: weekly, day: wednesday, start_utc: "18:00"}
+    # SYNC-294: MI's periodic full walk is HELD (its ordinary incremental runs are not). A full walk is ~4,500 bills at a 10/min WAF cap
+    # (~6.5 h); prod's 12-17 read (note 86da0ec) found 20 roll-call documents WAF-blocked even after the cookie re-warm in an
+    # INCREMENTAL run of 61 bills, a cookie file ~105 days old with no minted_at, and that a full load REPLACES each re-scraped bill's votes
+    # (the blocked roll calls would be lost). OPEN-173 (the re-warm) is Done, but no MI full walk has ever finished. Release (one
+    # line): a hand-run MI full walk (`full=true`) that finishes with no WAF-skipped roll calls, then Ramon's word.
+    mi: {floor: weekly, day: wednesday, start_utc: "18:00", full_walk_hold: "OPEN-162/OPEN-173: no MI full walk has finished; roll calls WAF-blocked after re-warm (prod note 86da0ec); a full load replaces votes", full_walk_not_before: "2027-01-27"}
     mt: {floor: weekly, day: thursday, start_utc: "13:00"}
     ok: {floor: weekly, day: thursday, start_utc: "14:00"}
     il: {floor: weekly, day: thursday, start_utc: "15:00"}
-    ak: {floor: weekly, day: thursday, start_utc: "16:00"}
-    nm: {floor: weekly, day: thursday, start_utc: "17:00"}
+    ak: {floor: weekly, day: thursday, start_utc: "16:00", full_walk_not_before: "2027-01-14"}
+    nm: {floor: weekly, day: thursday, start_utc: "17:00", full_walk_not_before: "2027-01-07"}
     de: {floor: weekly, day: thursday, start_utc: "18:00"}   # Thursday as Ramon chose 2026-12-15 ("NH Wednesday, DE Thursday", PR #395)
     md: {floor: weekly, day: friday, start_utc: "13:00"}
     ky: {floor: weekly, day: friday, start_utc: "14:00"}
     ct: {floor: weekly, day: friday, start_utc: "15:00"}
     co: {floor: weekly, day: friday, start_utc: "16:00"}
-    fl: {floor: weekly, day: friday, start_utc: "17:00"}
-    wy: {floor: weekly, day: friday, start_utc: "18:00"}
+    fl: {floor: weekly, day: friday, start_utc: "17:00", full_walk_not_before: "2027-01-29"}
+    wy: {floor: weekly, day: friday, start_utc: "18:00", full_walk_not_before: "2027-01-15"}
     ia: {floor: weekly, day: saturday, start_utc: "13:00"}
     wv: {floor: weekly, day: saturday, start_utc: "14:00"}
     tx: {floor: weekly, day: saturday, start_utc: "16:00"}

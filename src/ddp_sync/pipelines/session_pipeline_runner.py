@@ -747,7 +747,12 @@ async def _process_bill_inner(
     include_policy_statement: bool = False,
     force_org_research: bool = False,
     bill_slot: _BillSlot | None = None,
+    report_unresolved_version: bool = False,
 ) -> dict:
+    """`report_unresolved_version` (SYNC-288): set only by the staff one-bill run (`run_single_bill_full`). A bill whose current
+    version identity cannot be read is then reported as unresolved (`artifacts_unresolved`, `error` "no_version_identity: ...") for
+    a real run and a dry run alike, instead of every requested type landing in `artifacts_failed` with no error. The session walk
+    never sets it, so its counts, its log lines and `artifacts_failed` are exactly as before."""
     gov_id = candidate["gov_id"]
     bill_openstates_id = candidate["bill_openstates_id"]
     bill_started = time.monotonic()
@@ -759,6 +764,7 @@ async def _process_bill_inner(
         "artifacts_declined": [],  # SYNC-248: LegBot read the text and declined (decline_kind=model_decline); not a failure
         "artifacts_skipped_failed_previously": [],
         "artifacts_not_applicable": [],
+        **({"artifacts_unresolved": []} if report_unresolved_version else {}),  # SYNC-288: one-bill run only
         "artifact_durations_seconds": {},
         "org_research_dispatched": False,
         "org_research_skipped_reason": None,
@@ -784,7 +790,7 @@ async def _process_bill_inner(
         "policy_statement_shortlisted": 0,  # SYNC-218: drafts narrowed by LegBot's policy_concepts, and drafts that fell back to the whole list
         "policy_statement_shortlist_fallback": 0,
         "changelog_not_possible": False,  # SYNC-273: True when bill_changelog was left out because no changelog can be made (no slot taken)
-        "skipped_empty_bill": None,  # SYNC-241: "no_version", "no_text" or "text_too_short" when the bill was skipped as an empty shell
+        "skipped_empty_bill": None,  # SYNC-241/289: "no_version", "no_text", "newest_text_pending", "text_not_exposed" or "text_too_short" when the bill was skipped as an empty shell
         "dependency_failure": None,  # SYNC-196: "jev", "broker", "legbot" or "other" when a dependency failed this bill
         "duration_seconds": None,
         "error": None,
@@ -966,9 +972,15 @@ async def _process_bill_inner(
     # this extra lookup.
     version = None
     if needs_dispatch or include_org_research:
-        version = await get_current_version_identity(bill_openstates_id)
+        why: dict = {}
+        version = await (get_current_version_identity(bill_openstates_id, why=why) if report_unresolved_version
+                         else get_current_version_identity(bill_openstates_id))
         if version is None:
             _log_bill_skipped(run_id, gov_id, "no_version_identity")  # the per-piece warning below stays, once per type
+            if report_unresolved_version:
+                # SYNC-288: a bill with no readable version is a problem the caller must see, in a preview as in a real run: an
+                # error (not only a per-type warning) and its own field, never mixed into artifacts_failed (real dispatch failures)
+                result["error"] = f"no_version_identity: {why.get('reason') or 'version identity not resolved'}"
 
     # SYNC-21 (PLAN-local-openstates-migration.md §3.6): make sure a Bill row
     # exists in ddp-broker-py before dispatching any real LegBot analysis for
@@ -1051,7 +1063,9 @@ async def _process_bill_inner(
             await bill_slot.hold()
 
     org_task: asyncio.Task | None = None
-    if include_org_research:
+    if include_org_research and report_unresolved_version and version is None:
+        result["org_research_skipped_reason"] = "no_current_version_resolved"  # SYNC-288: a dry run said "dispatched" here
+    elif include_org_research:
         org_task = asyncio.create_task(_run_org_research(
             bill_openstates_id=bill_openstates_id,
             gov_id=gov_id,
@@ -1077,6 +1091,9 @@ async def _process_bill_inner(
     # next artifact_type', which per-artifact is the same thing.
     async def _dispatch_artifact(artifact_type: str) -> None:
         nonlocal text_seen
+        if report_unresolved_version and version is None:
+            result["artifacts_unresolved"].append(artifact_type)  # SYNC-288: dry run and real run agree; `error` is already set
+            return
         if dry_run:
             result["artifacts_generated"].append(artifact_type)
             return  # next artifact_type
@@ -1786,6 +1803,10 @@ async def run_legbot_pipeline(
         "artifacts_failed": sum(len(r.get("artifacts_failed") or []) for r in results),
         "results": results,
     }
+    skipped_by_reason, skipped_bills, skipped_more = _empty_skip_report(results)
+    if skipped_by_reason:  # SYNC-289: a run that skipped no empty bill keeps its summary exactly as before
+        summary.update(skipped_empty_by_reason=skipped_by_reason, skipped_empty_bills=skipped_bills,
+                       skipped_empty_more=skipped_more)
     # SYNC-259: a bill that failed because api-v3 did not answer, or got nothing though its text exists, is counted and
     # makes the run "partial" (every bill: "failed"); a run without such bills keeps its summary exactly as before.
     # AGENTS-355: the Claude retries of locally timed-out pieces; a run with none keeps its summary exactly as before
@@ -1827,13 +1848,71 @@ async def run_legbot_pipeline(
         bills_changelog_not_possible=summary["bills_changelog_not_possible"],
         artifacts_declined=summary["artifacts_declined"],
         artifacts_failed=summary["artifacts_failed"],
-        **{k: v for k, v in summary.items() if k.startswith("claude_fallback")},
+        **{k: v for k, v in summary.items() if k.startswith("claude_fallback") or k.startswith("skipped_empty_")},
     )
+    if not dry_run:
+        await _alert_empty_skips(run_id, jurisdiction_iso2, session_code, bills_considered, skipped_by_reason, skipped_bills)
     _warn_if_listing_short(run_id, jurisdiction_iso2, session_code, candidate_stats, limit)
     if include_policy_statement:
         logger.info("session_pipeline_policy_statement_run_status", run_id=run_id, status=status, bills_failed=failed_bills,
                     bills_not_started=not_started, stopped_early=breaker.reason, first_failure=breaker.first_failure)
     return summary
+
+
+# SYNC-289: a walk that skips many bills as empty looks like a normal run (a whole New York session would skip 99.9% and say
+# only "bills_skipped_empty"). The run summary names up to 50 gov_ids per reason, and one alert goes out when the skipped share
+# of the bills considered is ABOVE 10%; a run of fewer than 20 bills never alerts. Constants, as SYNC-241's limit is.
+EMPTY_SKIP_LISTED_PER_REASON = 50
+EMPTY_SKIP_ALERT_SHARE = 0.10
+EMPTY_SKIP_ALERT_MIN_BILLS = 20
+EMPTY_SKIP_ALERT_LISTED = 10
+NO_TEXT_YET_REASON = "no_version"  # a shell with no stored version: shown on its own line, never counted toward the alert
+
+
+def _empty_skip_report(results: list[dict]) -> tuple[dict, dict, int]:
+    """(count per reason, reason -> up to 50 gov_ids in walk order, how many ids were left out) over the bills a run skipped
+    as empty (`skipped_empty_bill`). Pure; the skip itself is decided in `_process_bill_inner`."""
+    by_reason: dict[str, int] = {}
+    bills: dict[str, list[str]] = {}
+    more = 0
+    for r in results:
+        reason = r.get("skipped_empty_bill")
+        if not reason:
+            continue
+        by_reason[reason] = by_reason.get(reason, 0) + 1
+        listed = bills.setdefault(reason, [])
+        if len(listed) < EMPTY_SKIP_LISTED_PER_REASON:
+            listed.append(r.get("gov_id"))
+        else:
+            more += 1
+    return by_reason, bills, more
+
+
+async def _alert_empty_skips(run_id: str, jurisdiction_iso2: str, session_code: str, bills_considered: int,
+                             by_reason: dict, bills: dict) -> None:
+    """SYNC-289: one alert for a run whose REAL skipped-empty bills (every reason except `no_version`) are more than
+    EMPTY_SKIP_ALERT_SHARE of `bills_considered`, when at least EMPTY_SKIP_ALERT_MIN_BILLS were considered. `no_version` shells
+    (no stored version yet; Ramon 2026-12-23: a US bulk walk was 74% of them and alerted falsely every night) are not counted
+    toward the share, only shown on their own "no text yet" line. The denominator stays `bills_considered`: the share answers
+    "how much of this walk had a real problem". Alert only: what is skipped is unchanged. `post_alert` blocks, so it goes off
+    the event loop; it must never fail the run."""
+    no_text_yet = by_reason.get(NO_TEXT_YET_REASON, 0)
+    real = {r: n for r, n in by_reason.items() if r != NO_TEXT_YET_REASON}
+    skipped = sum(real.values())
+    if bills_considered < EMPTY_SKIP_ALERT_MIN_BILLS or skipped <= EMPTY_SKIP_ALERT_SHARE * bills_considered:
+        return
+    first = [g for reason in real for g in bills[reason]][:EMPTY_SKIP_ALERT_LISTED]
+    counts = ", ".join(f"{reason} {n}" for reason, n in sorted(real.items()))
+    text = (f"LegBot run {run_id} for {jurisdiction_iso2.upper()} {session_code} skipped {skipped} of {bills_considered} bills "
+            f"as empty ({skipped / bills_considered:.0%}): {counts}. First bills: {', '.join(first)}. Nothing was generated "
+            f"for them: newest_text_pending = the newest version's text is not stored yet; text_not_exposed = the text is "
+            f"stored but api-v3 does not show it (versions not placed); no_text = nothing to read. "
+            f"No text yet (no stored version, not counted above): {no_text_yet}. The full "
+            f"lists (up to 50 per reason) are in the run summary and the session_pipeline_run_end log line.")
+    try:
+        await asyncio.to_thread(post_alert, text, source="legbot.empty_skips", dedupe_key=f"legbot_empty_skips:{run_id}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("session_pipeline_empty_skips_alert_failed", run_id=run_id, error=str(exc))
 
 
 def _warn_if_listing_short(run_id: str, jurisdiction_iso2: str, session_code: str, candidate_stats: dict,
@@ -2078,6 +2157,7 @@ async def run_single_bill_full(
             broker_api_base=broker_api_base,
             broker_api_token=broker_api_token,
             force_org_research=force_org_research,
+            report_unresolved_version=True,  # SYNC-288
             requested_via="staff single-bill run",
             **({"request_id": request_id, "redo": redo} if request_id is not None else {}),
         )

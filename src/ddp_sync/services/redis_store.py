@@ -37,6 +37,11 @@ KB_BACKFILL_CHECKPOINT_TTL = 86400 * 90  # 90 days
 # purpose: an expiry shorter than the sweep interval would read as "never swept" and make every run a sweep, and the
 # interval itself is a setting (`bill_artifact_full_sweep_days`); the key is a few bytes per session.
 LEGBOT_FULL_SWEEP_PREFIX = "ddp:legbot_full_sweep:"
+# SYNC-294: the periodic full walk of a cloud-owned state. `ddp:full_walk_done:<state>` holds the ISO time of the last walk that
+# finished (no expiry, like the LegBot sweep key: an expiry shorter than the interval would read as "never walked");
+# `ddp:full_walk_slot` is one short-lived marker, set when any state's walk starts, so two walks never start within the spacing.
+FULL_WALK_DONE_PREFIX = "ddp:full_walk_done:"
+FULL_WALK_SLOT_KEY = "ddp:full_walk_slot"
 BILL_STATUS_PREFIX = "ddp:bill_status:"
 BILL_STATUS_TTL = 86400 * 90  # 90 days
 FLOW_STATUS_PREFIX = "ddp:flow:"
@@ -546,6 +551,40 @@ class RedisStore:
             return True
         except Exception as e:
             logger.error("Redis: failed to set legbot full sweep", jurisdiction=jurisdiction, session=session, error=str(e))
+            return False
+
+    # -- Periodic full walk (SYNC-294) --
+
+    async def get_full_walk_done(self, jurisdiction: str) -> str | None:
+        """ISO time of the last finished periodic full walk of this state, or None (never, or Redis could not be read)."""
+        if not self._client:
+            return None
+        try:
+            value = await self._client.get(f"{FULL_WALK_DONE_PREFIX}{jurisdiction.lower()}")
+            return value.decode() if isinstance(value, bytes) else value
+        except Exception as e:
+            logger.error("Redis: failed to get full walk stamp", jurisdiction=jurisdiction, error=str(e))
+            return None
+
+    async def set_full_walk_done(self, jurisdiction: str, iso_timestamp: str) -> bool:
+        if not self._client:
+            return False
+        try:
+            await self._client.set(f"{FULL_WALK_DONE_PREFIX}{jurisdiction.lower()}", iso_timestamp)
+            return True
+        except Exception as e:
+            logger.error("Redis: failed to set full walk stamp", jurisdiction=jurisdiction, error=str(e))
+            return False
+
+    async def claim_full_walk_slot(self, jurisdiction: str, spacing_s: int) -> bool:
+        """Take the one walk-start slot for `spacing_s` seconds (SET NX EX). False when another walk started inside the window,
+        and False when Redis cannot answer: a walk is optional, so it fails closed."""
+        if not self._client:
+            return False
+        try:
+            return bool(await self._client.set(FULL_WALK_SLOT_KEY, jurisdiction.lower(), nx=True, ex=max(int(spacing_s), 1)))
+        except Exception as e:
+            logger.error("Redis: failed to claim the full walk slot", jurisdiction=jurisdiction, error=str(e))
             return False
 
     # -- Knowledge-base embedding watermark (SYNC-83) --
