@@ -1,0 +1,2 @@
+# GO, Ramon's own words in THIS session, /go pop-up, 12-25 18:46:57 UTC (recorded BEFORE acting)
+Answer "**Both, new rule, NH embed after (Recommended)**": delete the listed orphan vectors for **Alabama (2,867 documents)** then **New Hampshire (1,148)**, exact ids only, with the dev's rule (missing and changed must equal the same-moment read taken just before the deletion), then New Hampshire's **243-document embed** (stop if the cost passes about 1 US dollar), then a quiet re-read. Stop and report on any mismatch; no retry; no automatic rollback.
