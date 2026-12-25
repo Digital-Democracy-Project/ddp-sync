@@ -122,6 +122,16 @@ def test_the_gate_honours_the_floor(monkeypatch):
 
 
 def test_the_held_states_keep_their_existing_hold_lines():
-    """Kept exactly as merged in #437 and earlier: mi's full_walk_hold, ma's and mn's scheduled_skip."""
+    """mi keeps its full_walk_hold; ma and mn keep their scheduled_skip (and now also carry a full_walk_hold)."""
     assert scrape.full_walk_hold_reason(REAL, "mi")
     assert scrape.scheduled_skip_reason(REAL, "ma") and scrape.scheduled_skip_reason(REAL, "mn")
+
+
+def test_ma_and_mn_stay_held_when_only_their_scheduled_skip_is_lifted():
+    """SYNC-285 (#428) removes ma's and mn's scheduled_skip; the walk holds must keep them out of the forced full walks."""
+    for j in ("ma", "mn"):
+        assert scrape.full_walk_hold_reason(REAL, j)
+        lifted = {**REAL, "timing": {**REAL["timing"], j: {k: v for k, v in REAL["timing"][j].items() if k != "scheduled_skip"}}}
+        assert scrape.scheduled_skip_reason(lifted, j) is None
+        assert scrape.full_walk_hold_reason(lifted, j)
+        assert scrape._full_walk_eligible(j, lifted) == (False, 0)

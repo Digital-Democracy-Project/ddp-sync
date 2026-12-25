@@ -234,7 +234,7 @@ def test_the_real_file_holds_michigan_by_a_timing_key_and_the_gate_honours_it(mo
                                    for j, t in REAL["timing"].items()}}  # the follow-up's first-walk dates are pinned in its own file
     assert scrape._full_walk_eligible(STATES[0], no_dates) == (True, 30)  # an enrolled state with no hold
     held = [j for j, t in REAL["timing"].items() if isinstance(t, dict) and t.get("full_walk_hold")]
-    assert held == ["mi"]  # one hold today; every other state's walk is not held
+    assert sorted(held) == ["ma", "mi", "mn"]  # three holds today; every other state's walk is not held
 
 
 def test_the_hold_value_shapes_match_scheduled_skip():
