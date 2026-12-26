@@ -933,6 +933,10 @@ openstates_scrape:
     enabled: true
     day_of_month: 1
     sync_time_utc: "08:00"
+    # OPEN-188: a failed or missed publish is retried every day at this time until it succeeds, for at most 7 days after the
+    # fire (monthly_catch_up.CATCH_UP_WINDOW_DAYS). Remove the key for no daily retry. Covers every manifest state the cookie age alert
+    # checks (waf.profile cookie_provider and fargate_safe false: today only mi); each is retried on its own published file.
+    daily_retry_utc: "10:00"
 
   # SYNC-261: daily read-only age alert for every published WAF cookie (the manifest states with waf.profile cookie_provider and
   # fargate_safe false). One alert per stale or missing state per day once the file in the scraper-memory store is older than
