@@ -1021,13 +1021,14 @@ _BROKER_SIGNAL_DEBOUNCE_TTL_SECONDS = 900
 
 async def _send_broker_signal(name: str, code: str, send) -> None:
     """Send one after-scrape signal to ddp-broker-py, the way every such signal is sent (SYNC-128): skipped loudly when
-    the broker base or token is unset, debounced 15 minutes per jurisdiction (`ddp:<name>:<code>`, SET NX EX; the
+    the broker base or the signal-only token is unset (SYNC-298: `ddp_broker_signal_token`, never the global
+    `ddp_broker_api_token`), debounced 15 minutes per jurisdiction (`ddp:<name>:<code>`, SET NX EX; the
     debounce fails open, a duplicate signal is harmless), then `await send(code)`. Logs `<name>_sent`; raises what
     `send` raises (the caller's catch-all turns it into a WARNING)."""
     from ddp_sync.config import get_settings
 
     settings = get_settings()
-    if not settings.ddp_broker_api_base or not settings.ddp_broker_api_token:
+    if not settings.ddp_broker_api_base or not settings.ddp_broker_signal_token:
         logger.warning(f"{name}_not_configured", jurisdiction=code)
         return
 

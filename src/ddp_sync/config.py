@@ -229,6 +229,10 @@ class SyncSettings:
     # the real broker host/token via env.
     ddp_broker_api_base: str = "http://localhost:8080"
     ddp_broker_api_token: str = ""
+    # SYNC-298: the token ONLY the after-scrape signals to the broker present (bill-event check, scorecard refresh).
+    # Separate from ddp_broker_api_token so a host whose global token is a placeholder can send the signals without
+    # giving every other broker caller the real key. Empty = the signals are skipped, never sent with the global token.
+    ddp_broker_signal_token: str = ""
 
     # On-demand single-bill dispatch dev/prod broker routing (SYNC-10).
     # Distinct from ddp_broker_api_base above -- every other caller in this
@@ -902,6 +906,7 @@ def _load_from_env() -> dict:
         ),
         "ddp_broker_api_base": os.getenv("DDP_BROKER_API_BASE", "http://localhost:8080"),
         "ddp_broker_api_token": os.getenv("DDP_BROKER_API_TOKEN", ""),
+        "ddp_broker_signal_token": os.getenv("DDP_BROKER_SIGNAL_TOKEN", ""),  # SYNC-298
         "ondemand_broker_api_base_dev": os.getenv("ONDEMAND_BROKER_API_BASE_DEV", "http://localhost:8080"),
         "ondemand_broker_api_token_dev": os.getenv("ONDEMAND_BROKER_API_TOKEN_DEV", ""),
         "ondemand_broker_api_base_prod": os.getenv("ONDEMAND_BROKER_API_BASE_PROD", ""),
@@ -1192,6 +1197,10 @@ def get_settings() -> SyncSettings:
     env_ddp_broker_api_token = os.getenv("DDP_BROKER_API_TOKEN")
     if env_ddp_broker_api_token is not None:
         filtered["ddp_broker_api_token"] = env_ddp_broker_api_token
+    # SYNC-298: same rule for the signal-only token, so a secret-JSON value can never shadow the container's env.
+    env_ddp_broker_signal_token = os.getenv("DDP_BROKER_SIGNAL_TOKEN")
+    if env_ddp_broker_signal_token is not None:
+        filtered["ddp_broker_signal_token"] = env_ddp_broker_signal_token
 
     return SyncSettings(**filtered)
 

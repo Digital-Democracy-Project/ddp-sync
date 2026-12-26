@@ -797,18 +797,19 @@ async def write_organization_logo(
 
 
 async def _post_jurisdiction_signal(path: str, jurisdiction: str, what: str) -> None:
-    """POST `{"jurisdiction": ...}` to one of the broker's after-scrape signal routes with the service token. The broker
-    only queues its work and answers at once. Raises `BrokerClientError` on an unset base/token, an unreachable broker,
+    """POST `{"jurisdiction": ...}` to one of the broker's after-scrape signal routes with the signal-only token
+    (SYNC-298: `ddp_broker_signal_token`; this is the one broker call that never reads the global `ddp_broker_api_token`).
+    The broker only queues its work and answers at once. Raises `BrokerClientError` on an unset base/token, an unreachable broker,
     or any non-2xx, a redirect included (pm-review, SYNC-128)."""
     settings = get_settings()
-    if not settings.ddp_broker_api_base or not settings.ddp_broker_api_token:
-        raise BrokerClientError("DDP_BROKER_API_BASE/DDP_BROKER_API_TOKEN not configured")
+    if not settings.ddp_broker_api_base or not settings.ddp_broker_signal_token:
+        raise BrokerClientError("DDP_BROKER_API_BASE/DDP_BROKER_SIGNAL_TOKEN not configured")
 
     async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
         try:
             resp = await client.post(
                 f"{settings.ddp_broker_api_base}{path}",
-                headers={"Authorization": f"Bearer {settings.ddp_broker_api_token}"},
+                headers={"Authorization": f"Bearer {settings.ddp_broker_signal_token}"},
                 json={"jurisdiction": jurisdiction},
             )
         except httpx.RequestError as exc:
@@ -825,7 +826,7 @@ async def request_bill_event_check(jurisdiction: str) -> None:
     queued. Used by the post-scrape signal in `openstates_scrape._maybe_signal_broker_bill_events`.
 
     Raises:
-        BrokerClientError: DDP_BROKER_API_BASE/TOKEN unset, the broker unreachable, or any non-2xx,
+        BrokerClientError: DDP_BROKER_API_BASE/DDP_BROKER_SIGNAL_TOKEN unset, the broker unreachable, or any non-2xx,
             a redirect included (400 = a jurisdiction the broker does not check, 401 = bad token,
             503 = its queue is down).
     """
@@ -840,7 +841,7 @@ async def request_scorecard_refresh(jurisdiction: str) -> None:
     success here. Used by the post-scrape signal in `openstates_scrape._maybe_signal_broker_scorecard_refresh`.
 
     Raises:
-        BrokerClientError: DDP_BROKER_API_BASE/TOKEN unset, the broker unreachable, or any non-2xx, a redirect included
+        BrokerClientError: DDP_BROKER_API_BASE/DDP_BROKER_SIGNAL_TOKEN unset, the broker unreachable, or any non-2xx, a redirect included
             (400 = a code the broker does not know, 401 = bad token, 404 = a broker without BROKER-537,
             503 = its queue is down).
     """
