@@ -343,7 +343,8 @@ openstates_scrape:
   # Rollback: set enabled: false, or empty the list. That stops FUTURE runs being promoted to
   # full walks. It does not stop an in-flight walk; kill the run itself for that.
   #
-  # SYNC-294 (Ramon, 2026-12-24: "turn it on for all states where it's applicable"): ON. What that means, exactly:
+  # SYNC-299: the switch below is OFF on main until Ramon says the walks may start; what follows is what the walks do once it is on.
+  # SYNC-294 (Ramon, 2026-12-24: "turn it on for all states where it's applicable"): ON (until SYNC-299). What that means, exactly:
   #   * WHO is still the manifest's scrape.full_walk (not this file). A state the manifest has not enrolled never walks.
   #   * A state's walk rides its OWN scheduled run, so it starts at that state's own `timing` slot and adds no start time of
   #     its own (Sunday 02:00 starts, the 05:00-07:00 window and the nightly starts are untouched).
@@ -376,7 +377,12 @@ openstates_scrape:
   # Nothing here is live until a ddp-sync release; production's live file may differ.
   #
   full_walk:               # WHO: the manifest's scrape.full_walk (SYNC-157; mi on 2026-11-12)
-    enabled: true          # SYNC-294 (was false since OPEN-162 shipped it disabled: OPEN-173, the MI cookie re-warm, was open)
+    # SYNC-299: OFF until Ramon says the walks may start (SYNC-294 had switched it on). Flip this one word to true then; the
+    # interval, the 24 h spacing and every state's `full_walk_not_before` / `full_walk_hold` below and in `timing` are kept, so
+    # nothing else changes. The openstates_scrape block is hot-reloaded (scheduler `_RELOADED_BLOCKS`): a live-file edit applies
+    # without a restart. The date table above assumes a release by Mon 2027-01-04 with the switch already on; a later flip
+    # starts the walks from the flip, and the dates then only hold back states whose date is still in the future.
+    enabled: false
     interval_days: 30
     min_hours_between_starts: 24   # SYNC-294: no two periodic walks start within this many hours (the stagger)
 
