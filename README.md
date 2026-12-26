@@ -970,6 +970,11 @@ sudo systemctl enable ddp-sync
 sudo systemctl start ddp-sync
 ```
 
+The unit only starts the existing `ddp-sync:prod` image (`up -d --no-build`); it fails with a plain message if the image is
+missing (SYNC-300). Build the image first, as its own step, with `scripts/ddp-sync-build`: it reads the two build pins
+(`DDP_CORE_SHA`, `DDP_SCRAPERS_SHA`) from `/etc/ddp-sync/build-pins.env` (format: `infrastructure/build-pins.env.sample`) and
+never touches the running container. Then `sudo systemctl restart ddp-sync`.
+
 ## Local Development
 
 ```bash

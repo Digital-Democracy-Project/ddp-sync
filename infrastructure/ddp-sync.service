@@ -24,7 +24,12 @@ WorkingDirectory=/opt/ddp-sync
 # possibly-stale .env -- cheap (two GetSecretValue calls) and means a rotated credential takes
 # effect on the next restart with no separate step to remember.
 ExecStartPre=/opt/ddp-sync/infrastructure/render-env.sh
-ExecStart=/usr/bin/docker compose -p ddp-sync -f /opt/ddp-sync/infrastructure/docker-compose.prod.yml up -d --build
+# SYNC-300: the image is built by a separate explicit step (scripts/ddp-sync-build, which reads the two build pins from
+# /etc/ddp-sync/build-pins.env) BEFORE any restart. The unit never builds: `systemctl restart` runs ExecStop first, so a build
+# failing here left the old container stopped (down ~9 minutes on 2026-12-26). If the image is missing, fail with a plain
+# message instead of building with empty pins.
+ExecStartPre=/bin/sh -c '/usr/bin/docker image inspect ddp-sync:prod >/dev/null 2>&1 || { echo "ddp-sync: image ddp-sync:prod does not exist; run /opt/ddp-sync/scripts/ddp-sync-build first" >&2; exit 1; }'
+ExecStart=/usr/bin/docker compose -p ddp-sync -f /opt/ddp-sync/infrastructure/docker-compose.prod.yml up -d --no-build
 ExecStop=/usr/bin/docker compose -p ddp-sync -f /opt/ddp-sync/infrastructure/docker-compose.prod.yml stop
 TimeoutStartSec=600
 
