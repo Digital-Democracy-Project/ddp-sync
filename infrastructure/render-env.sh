@@ -102,6 +102,12 @@ KEY_MAP = {
     # same token already loaded into that api-v3's own profiles_profile for ddp-broker
     # (BROKER-41), not a new one.
     "rds_openstates_api_key": "RDS_OPENSTATES_API_KEY",
+    # SYNC-298: the token the after-scrape broker signals (bill-event check, scorecard refresh) present, and nothing
+    # else does: ddp_broker_api_token stays a placeholder on this host so the other broker callers never hold the real
+    # key. Deliberately NOT stored under `ddp_broker_signal_token`: get_settings() copies every secret key that matches
+    # a SyncSettings field, and the Mac reads this same secret (it has its own broker token), so the field's own name
+    # would reach it. `signal_token_ec2` is not a SyncSettings field; it only arrives here, as DDP_BROKER_SIGNAL_TOKEN.
+    "signal_token_ec2": "DDP_BROKER_SIGNAL_TOKEN",
     # "redis_url" deliberately NOT mapped -- docker-compose.prod.yml's own `environment:`
     # block sets REDIS_URL explicitly (DB 3, avoiding ddp-broker's DB 0/1/2) and Compose gives
     # `environment:` precedence over `env_file:` for the same name, so this would be shadowed
