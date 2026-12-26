@@ -545,8 +545,7 @@ still sized from these numbers (53.5 h or more), so ddp-sync never starts a seco
 `cloud_scrape_trigger.py` runs `cloud_loader.py` (ddp-open-states) inside this container, and its import (`os-update`)
 uses the copy of openstates-core built into **this** image, not the Fargate image's. So the build fetches core at
 `DDP_CORE_SHA`, the live scrapers image's core commit (its `/opt/openstates-core/DDP_CORE_COMMIT`), with no default, and
-writes the same record. On EC2: `DDP_CORE_SHA=<full sha> docker-compose -f infrastructure/docker-compose.prod.yml build
-ddp-sync`, at every scrapers image release that changes core. ddp-open-states' `check-core-pin-drift.py
+writes the same record. On EC2: `scripts/ddp-sync-build` (SYNC-300, below), at every scrapers image release that changes core. ddp-open-states' `check-core-pin-drift.py
 --sync-container <name>` compares it with the image's (do not add a second comparison here). Found 2026-11-18: the live
 copy was v62's `44c3b8dc` while v65 ran, so newer state rules did not apply on load. Lasting fix: OPEN-633 (the load
 moves into the Fargate task). Guard: `tests/test_sync_180_core_at_image_commit.py`.
@@ -560,6 +559,14 @@ ddp-open-states' `check-scraper-imports.sh` (OPEN-125; reached through the `open
 import check) on the installed pair, so a scrapers commit that needs a newer core than `DDP_CORE_SHA` fails the build
 instead of every load (found 2026-11-23: scrapers main at `a121b5dd` needed `openstates.utils.tls`, core `58205e01`+,
 while the pin was `9157b6b5`; 52 of 56 states failed to import). Guard: `tests/test_sync_188_scrapers_at_commit.py`.
+
+**Build is its own step; the unit never builds (SYNC-300).** `infrastructure/ddp-sync.service` runs `up -d --no-build`, and
+an `ExecStartPre` fails with a plain message if `ddp-sync:prod` does not exist. `scripts/ddp-sync-build` is the only build: it
+reads `DDP_CORE_SHA` and `DDP_SCRAPERS_SHA` from `/etc/ddp-sync/build-pins.env` (override `DDP_SYNC_PINS_FILE`; two
+`KEY=<40 hex>` lines, parsed not sourced; sample `infrastructure/build-pins.env.sample`, real values never committed), refuses an
+empty or malformed pin before any docker call, runs only `docker compose build ddp-sync` (never stop, down, rm or up), and so a
+failed build cannot take the running container down. Order on EC2: update the pins file, `scripts/ddp-sync-build`, then
+`systemctl restart ddp-sync`. Do not add `--build` back to the unit. The unit's `ExecStartPre` image check runs after `ExecStop`, so a restart with the `ddp-sync:prod` tag missing still stops the container before it refuses: keep that tag (never `docker rmi` it; an image in use is not removed by a prune). Guard: `tests/test_sync_300_unit_never_builds.py`.
 
 **OCR program in the image (SYNC-284).** openstates-core's text step runs `tesseract` as a subprocess to read scanned,
 image-only PDFs (`openstates/fulltext/ocr.py`, `-l eng`), so the final stage's apt layer installs `tesseract-ocr` and
