@@ -1,0 +1,3 @@
+# GO, Ramon's own words in THIS session, /go pop-up, host clock 12-26 00:57:41 UTC (recorded BEFORE acting)
+Answer "**Delete all 1,107 now (Recommended)**": delete the listed orphan vectors for **New Mexico (1,107 documents, 3,557 text vectors, 812 bills)**, exact ids only, with the same rule as the batch of 12-25 (re-read orphans 0; missing and changed equal to the same-moment read just before). Trial at 00:56 UTC (nothing deleted): findings 1,107 = my plan = the approved figure, missing 0, changed 0, listing complete. Stop and report on any mismatch or if a New Mexico job starts; no retry; no automatic rollback. Not covered: anything else.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
