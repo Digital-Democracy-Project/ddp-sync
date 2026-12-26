@@ -6,7 +6,8 @@ What is pinned (the real `config/sync_schedule.yaml` is read where the file's ow
   * a manual run (lock token, named sessions, `full`), a resumed run and a state the cloud does not own never ask;
   * the stamp is written only when every session loaded, and a young stamp means "not due";
   * a LegBot session lock, no Redis, a bad spacing value, a missing enrolment or a `full_walk_hold` each mean "no walk";
-  * the real file: switch on, 30 days, 24 h spacing, and the Michigan hold is a timing key (no state code in the code).
+  * the real file: 30 days, 24 h spacing, and the Michigan hold is a timing key (no state code in the code); the switch is OFF on main
+    (SYNC-299) and a copy of the file with it flipped on still has the dates, holds and stagger (the later flip is tested now).
 """
 
 from __future__ import annotations
@@ -221,8 +222,8 @@ async def test_a_state_the_cloud_does_not_own_keeps_the_old_marker_path(client, 
 
 # --- the real file ---------------------------------------------------------------------------
 
-def test_the_real_file_turns_it_on_with_the_thirty_day_interval_and_a_spacing():
-    assert REAL["full_walk"]["enabled"] is True
+def test_the_real_file_ships_the_switch_off_with_the_thirty_day_interval_and_a_spacing():
+    assert REAL["full_walk"]["enabled"] is False  # SYNC-299: off until Ramon says the walks may start
     assert REAL["full_walk"]["interval_days"] == 30
     assert scrape._full_walk_spacing_s(REAL) == 24 * 3600
 
@@ -232,7 +233,9 @@ def test_the_real_file_holds_michigan_by_a_timing_key_and_the_gate_honours_it(mo
     assert scrape._full_walk_eligible("mi", REAL) == (False, 0)
     no_dates = {**REAL, "timing": {j: {k: v for k, v in t.items() if k != "full_walk_not_before"} if isinstance(t, dict) else t
                                    for j, t in REAL["timing"].items()}}  # the follow-up's first-walk dates are pinned in its own file
-    assert scrape._full_walk_eligible(STATES[0], no_dates) == (True, 30)  # an enrolled state with no hold
+    on = {**no_dates, "full_walk": {**REAL["full_walk"], "enabled": True}}  # the real file's numbers with the switch on (SYNC-299: it ships off)
+    assert scrape._full_walk_eligible(STATES[0], no_dates) == (False, 0)  # switch off: nobody
+    assert scrape._full_walk_eligible(STATES[0], on) == (True, 30)  # an enrolled state with no hold
     held = [j for j, t in REAL["timing"].items() if isinstance(t, dict) and t.get("full_walk_hold")]
     assert sorted(held) == ["ma", "mi", "mn"]  # three holds today; every other state's walk is not held
 
@@ -245,3 +248,62 @@ def test_the_hold_value_shapes_match_scheduled_skip():
     assert "treated as a hold" in scrape.full_walk_hold_reason(cfg, "c")
     assert scrape.full_walk_hold_reason(cfg, "d") is None and scrape.full_walk_hold_reason(cfg, "e") is None
     assert scrape.full_walk_hold_reason(cfg, "zz") is None
+
+
+# --- SYNC-299: off by default, and the later flip ---------------------------------------------
+
+def _flipped_real(monkeypatch=None):
+    """The real file's text with the one word flipped, parsed from a temp copy (what a hot edit of the live file does)."""
+    text = DEFAULT_CONFIG_PATH.read_text()
+    assert text.count("    enabled: false\n") >= 1
+    start = text.index("  full_walk:")
+    head, tail = text[:start], text[start:]
+    tail = tail.replace("    enabled: false\n", "    enabled: true\n", 1)
+    assert "    enabled: true\n" in tail.split("min_hours_between_starts")[0]
+    return yaml.safe_load(head + tail)["openstates_scrape"]
+
+
+@pytest.mark.asyncio
+async def test_with_the_real_files_switch_off_no_state_is_a_candidate_for_a_periodic_full_walk(client):
+    bare = {**REAL, "timing": {}, "cloud_path": {"enabled": True}}  # no holds, no dates: the switch is the only thing that says no
+    assert bare["full_walk"]["enabled"] is False
+    assert await _due_states(STATES, bare) == []
+    assert await _due_states(STATES, {**bare, "full_walk": {**bare["full_walk"], "enabled": True}}) == [STATES[0]]  # the same file, on
+
+
+@pytest.mark.asyncio
+async def test_the_flipped_copy_keeps_every_interval_date_and_hold_so_the_flip_is_one_word(client):
+    flipped = _flipped_real()
+    assert flipped["full_walk"] == {**REAL["full_walk"], "enabled": True}  # only the switch differs
+    assert {k: v for k, v in flipped.items() if k != "full_walk"} == {k: v for k, v in REAL.items() if k != "full_walk"}
+    assert flipped["full_walk"]["interval_days"] == 30 and scrape._full_walk_spacing_s(flipped) == 24 * 3600
+    dated = {j: t["full_walk_not_before"] for j, t in flipped["timing"].items() if isinstance(t, dict) and t.get("full_walk_not_before")}
+    assert len(dated) == 14
+    for j, d in dated.items():
+        datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=timezone.utc)  # a real date
+        before = scrape.full_walk_not_before_reason(flipped, j, datetime(2000, 1, 1, tzinfo=timezone.utc))
+        assert before and d in before  # a future date holds the walk back, whatever the switch
+    held = sorted(j for j, t in flipped["timing"].items() if isinstance(t, dict) and t.get("full_walk_hold"))
+    assert held == ["ma", "mi", "mn"]
+    for j in held:
+        assert scrape._full_walk_eligible(j, flipped) == (False, 0)
+
+
+@pytest.mark.asyncio
+async def test_the_flipped_copy_walks_nobody_before_the_dates_and_staggers_after_them(client, tmp_path_factory, monkeypatch):
+    flipped = _flipped_real()
+    sync157_manifest.use(tmp_path_factory.mktemp("m4"), monkeypatch, **sync157_manifest.only("scrape", "full_walk", ["va", "wa", "pa"]),
+                         **{f"{c}.enrollment.cloud_path": True for c in ("va", "wa", "pa")})
+    def clock(now):
+        class Clock(scrape.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now if tz else now.replace(tzinfo=None)
+        return Clock
+
+    real_dt = scrape.datetime
+    for now, expected in ((datetime(2026, 12, 26, tzinfo=timezone.utc), []), (datetime(2027, 3, 1, tzinfo=timezone.utc), ["va"])):
+        monkeypatch.setattr(scrape, "datetime", clock(now))
+        client.data.pop(redis_store.FULL_WALK_SLOT_KEY, None)
+        assert await _due_states(["va", "wa", "pa"], flipped) == expected  # before every date: none; after: the one slot
+    monkeypatch.setattr(scrape, "datetime", real_dt)
