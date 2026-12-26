@@ -22,7 +22,7 @@ from ddp_sync.services.broker_client import BrokerClientError, request_scorecard
 from tests import sync157_manifest
 
 CFG = {"broker_scorecard_signal": {"enabled": True}}
-SETTINGS = SimpleNamespace(ddp_broker_api_base="https://broker.test", ddp_broker_api_token="tok")
+SETTINGS = SimpleNamespace(ddp_broker_api_base="https://broker.test", ddp_broker_api_token="global-tok", ddp_broker_signal_token="tok")
 
 
 @pytest.fixture(autouse=True)
@@ -189,7 +189,7 @@ async def test_usa_is_sent_as_the_brokers_us(settings, redis, send):
 
 @pytest.mark.asyncio
 async def test_unset_token_skips_loudly(redis, send):
-    unset = SimpleNamespace(ddp_broker_api_base="https://broker.test", ddp_broker_api_token="")
+    unset = SimpleNamespace(ddp_broker_api_base="https://broker.test", ddp_broker_api_token="global-tok", ddp_broker_signal_token="")
     with patch("ddp_sync.config.get_settings", return_value=unset), patch(
         "ddp_sync.pipelines.openstates_scrape.logger"
     ) as log:
