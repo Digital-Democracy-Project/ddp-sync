@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# SYNC-300: build the production ddp-sync image as its OWN step, before anything is stopped.
+#
+# Why: the unit used to run `up -d --build`. systemctl restart runs ExecStop (compose stop) BEFORE ExecStart, and the
+# build needs DDP_CORE_SHA and DDP_SCRAPERS_SHA (SYNC-180/SYNC-188: empty fails the build by design), which the unit
+# never supplied, so on 2026-12-26 the build failed after the old container was already stopped (down about 9 minutes).
+# Now the unit only starts the existing image (`up -d --no-build`); this script is the only place that builds.
+#
+#   order on the host:  scripts/ddp-sync-build        (builds and tags ddp-sync:prod; the running container is untouched)
+#                       systemctl restart ddp-sync  (starts that image)
+#
+# The two pins come from a small host-side file (commit shas are not secrets, but real values are never committed):
+#   path   $DDP_SYNC_PINS_FILE, default /etc/ddp-sync/build-pins.env   (sample: infrastructure/build-pins.env.sample)
+#   format two lines, KEY=<full 40-hex commit>, nothing else is read (the file is parsed, never sourced)
+#            DDP_CORE_SHA=...
+#            DDP_SCRAPERS_SHA=...
+# The GitHub token the build's secret needs (GITHUB_PERSONAL_ACCESS_TOKEN) comes from the environment, else from the
+# .env next to the checkout; it is never printed. Refuses, before any docker call, on a missing/empty/malformed pin or token.
+#
+# This script only runs `docker compose build`. It never runs stop, down, rm, kill or up.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PINS_FILE="${DDP_SYNC_PINS_FILE:-/etc/ddp-sync/build-pins.env}"
+ENV_FILE="${DDP_SYNC_ENV_FILE:-$HERE/.env}"
+COMPOSE_FILE="${DDP_SYNC_COMPOSE_FILE:-$HERE/infrastructure/docker-compose.prod.yml}"
+DOCKER="${DOCKER_BIN:-docker}"
+
+die() { echo "[ddp-sync-build] $*" >&2; exit 1; }
+
+[ -r "$PINS_FILE" ] || die "pins file $PINS_FILE is missing or unreadable (format: DDP_CORE_SHA=<40 hex> and DDP_SCRAPERS_SHA=<40 hex>, one per line; see infrastructure/build-pins.env.sample)"
+
+pin() {  # pin NAME: the last NAME=value line, which must be a full 40-hex commit (value never echoed)
+  local v
+  v="$(grep -E "^$1=" "$PINS_FILE" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" || true)"
+  [ -n "$v" ] || die "$1 is missing or empty in $PINS_FILE; refusing to build with an empty pin"
+  printf '%s' "$v" | grep -Eq '^[0-9a-f]{40}$' || die "$1 in $PINS_FILE is not a full 40-hex commit"
+  printf '%s' "$v"
+}
+DDP_CORE_SHA="$(pin DDP_CORE_SHA)"
+DDP_SCRAPERS_SHA="$(pin DDP_SCRAPERS_SHA)"
+
+if [ -z "${GITHUB_PERSONAL_ACCESS_TOKEN:-}" ] && [ -f "$ENV_FILE" ]; then
+  GITHUB_PERSONAL_ACCESS_TOKEN="$(grep -m1 '^GITHUB_PERSONAL_ACCESS_TOKEN=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' || true)"
+fi
+[ -n "${GITHUB_PERSONAL_ACCESS_TOKEN:-}" ] || die "GITHUB_PERSONAL_ACCESS_TOKEN is not set (environment or $ENV_FILE); the build's github_token secret needs it"
+
+export DDP_CORE_SHA DDP_SCRAPERS_SHA GITHUB_PERSONAL_ACCESS_TOKEN
+echo "[ddp-sync-build] pins read from $PINS_FILE (core and scrapers set); building ddp-sync:prod. The running container is not touched."
+"$DOCKER" compose -p ddp-sync -f "$COMPOSE_FILE" build ddp-sync
+echo "[ddp-sync-build] built ddp-sync:prod. Restart through the unit to run it: systemctl restart ddp-sync"

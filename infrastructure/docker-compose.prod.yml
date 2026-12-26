@@ -35,6 +35,8 @@ services:
       secrets:
         - github_token
       args:
+        # SYNC-300: only scripts/ddp-sync-build builds this image (it reads both pins from /etc/ddp-sync/build-pins.env and
+        # refuses an empty one); the systemd unit starts the existing image with `up -d --no-build`.
         # SYNC-180: the live scrapers image's core commit (set DDP_CORE_SHA; empty fails the build), so
         # cloud loads import with the same openstates-core the image scraped with.
         DDP_CORE_SHA: ${DDP_CORE_SHA:-}
