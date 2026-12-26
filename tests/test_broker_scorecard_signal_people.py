@@ -17,7 +17,7 @@ from ddp_sync.services.broker_client import BrokerClientError
 from tests import sync157_manifest
 
 ON = {"broker_scorecard_signal": {"enabled": True}}
-SETTINGS = SimpleNamespace(ddp_broker_api_base="https://broker.test", ddp_broker_api_token="tok")
+SETTINGS = SimpleNamespace(ddp_broker_api_base="https://broker.test", ddp_broker_api_token="global-tok", ddp_broker_signal_token="tok")
 
 
 @pytest.fixture(autouse=True)
@@ -138,7 +138,7 @@ async def test_a_scrape_signal_sent_minutes_before_does_not_swallow_this_one(set
 
 @pytest.mark.asyncio
 async def test_without_a_broker_address_or_token_nothing_is_sent_and_the_job_still_succeeds(redis, send):
-    unset = SimpleNamespace(ddp_broker_api_base="", ddp_broker_api_token="")
+    unset = SimpleNamespace(ddp_broker_api_base="", ddp_broker_api_token="global-tok", ddp_broker_signal_token="")
     with patch("ddp_sync.config.get_settings", return_value=unset):
         result = await _people_refresh(ON)
     assert result["success"] is True
