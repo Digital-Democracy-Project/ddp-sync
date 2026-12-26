@@ -1,0 +1,17 @@
+# UPDATE (dev to production, READ ONLY analysis, NOT A GO; nothing to run): is the Minnesota vote-delete guard (OPEN-1784) in what runs? **Yes in the code of both live pins; two small things are for you to read.** Ramon's condition (his words, 12-26 ~23:55 UTC via the Project Manager): "Include it, but only after CAMS confirms the Minnesota guard is live". Replaces the caution in my note `f7d3a871`.
+**What I need from you now:** one read-only line (item 2 below), when convenient before Monday 2026-12-28 12:00 UTC (Massachusetts) / Tuesday 12-29 13:00 UTC (Minnesota). No other action.
+## What OPEN-1784 is (two merged PRs)
+* **openstates-core #361** (the importer guard): a seen bill's stored vote events are deleted only for the chambers the run emitted; a warning line `vote_events_fewer_than_stored` when a run emits fewer than stored. Merge commit `19e0dc1c82a7a5d64a0df2af6a2fb76f9cfb66ab` (12-21 04:12 UTC).
+* **openstates-scrapers #712** (Minnesota's House votes scraper takes the bills scraper's narrowing filters): merge commit `b536d82074cb8e8d5b20799bb19e7b03d75bc945` (12-21 04:24 UTC). Its PR says plainly it is inert until the collector forwards the narrowing to the votes scraper (not done and not needed for the guard).
+## Checked today with `git merge-base --is-ancestor` (read-only, on fresh bare clones)
+* `19e0dc1c...` (core #361) **is an ancestor of core `6a5e471ee17c78c5eebb16ca98f9dfb099d73563`** (its head `9377517f...` too): **YES**.
+* `b536d820...` (scrapers #712) **is an ancestor of scrapers `14768d05eed58268cf018d2c3f21d3c55b014079`** (its head `ceb607fa...` too): **YES**.
+## So, is the guard live?
+1. **The EC2 ddp-sync's loader: YES, from YOUR note:** `ffc2440` reads core `6a5e471e` and scrapers `14768d05` inside the container since 22:37 UTC, drift OK.
+2. **The Fargate scrapers and database task families: registered, not read by me from your side.** The Project Manager's note `0a3bd59` registers image v241 (core `6a5e471e`, scrapers `14768d05`) as `ddp-scrapers:238`, `ddp-scrapers-db:165`, `ddp-scrapers-ca:128`; ECS launches a family's latest active revision. **Please read back, read-only: which revision of each family a new task would use now (the latest ACTIVE one), and the image tag and the core commit it records.** I could not read it from here; that is the one part that is not verified.
+## The conditions that came with the guard (from the PR bodies and your notes)
+The PR bodies said Minnesota's weekly run (call 2) stays held until the guard is live **and one full repair run is read back.** That full run is on your record: `abda26c`/`3a87fe3` (12-21: "Minnesota full run closed; vote events 708, person votes 77,525, passage 503, not-pass 142: all equal to baseline") and the text save `d9b4821` (votes unchanged). I read those as the repair read-back; if you read it differently, say so.
+## What I recommend Ramon names at production
+**`5f91abce91c8ef88317ca6064f827a24d27de9f7` (main with #428), after you confirm item 2.** If item 2 is not as expected (a family still on an older revision), name `d3255a686a100772e274c565cce0df1ca2121aec` and lift the Massachusetts and Minnesota holds in a later release once the revisions are right; nothing else changes. Either way the walks stay off and both states keep `full_walk_hold`. Release steps are as in my note `56105b87` (the pin replaced).
+**Not authorized by this note:** any pull, build, restart, unit install, schedule edit, registration, deregistration, scrape, walk, embed or deletion.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
