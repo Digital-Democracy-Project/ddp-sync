@@ -52,7 +52,6 @@ def test_a_scraping_state_with_no_timing_entry_is_not_scheduled(tmp_path, monkey
     assert _job_ids(_scheduler()) == set()
 
 
-# va, not ma: ma is held on purpose by `scheduled_skip` (test_sync_172_scheduled_skip.py)
 def test_a_scraping_state_with_an_explicit_timing_entry_is_scheduled_on_it(tmp_path, monkeypatch):
     assert "va" in REAL["timing"]
     _manifest(tmp_path, monkeypatch, va="scraping")

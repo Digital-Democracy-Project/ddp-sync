@@ -225,15 +225,19 @@ def test_a_manual_trigger_of_a_skipped_state_still_runs_it(env):
     pipeline.assert_awaited_once()
 
 
-def test_the_real_file_skips_minnesota_and_massachusetts_with_their_reasons_and_schedules_every_other_timed_state(tmp_path, monkeypatch):
-    skipped = {j for j, e in REAL["timing"].items() if isinstance(e, dict) and e.get("scheduled_skip")}
-    assert skipped == {"mn", "ma"}  # remove an entry to release that state (see the YAML comments)
-    assert "OPEN-1753" in REAL["timing"]["ma"]["scheduled_skip"] and "8743560e" in REAL["timing"]["ma"]["scheduled_skip"]
-    assert "OPEN-1784" in REAL["timing"]["mn"]["scheduled_skip"] and "66c6a0b1" in REAL["timing"]["mn"]["scheduled_skip"]
+def test_the_real_file_holds_no_state_and_schedules_every_timed_state_including_massachusetts_and_minnesota(tmp_path, monkeypatch):
+    """SYNC-285 (Ramon at prod, 2026-12-21: "Release both"): the ma and mn holds are gone; the mechanism (tests above) is not."""
+    assert {j for j, e in REAL["timing"].items() if isinstance(e, dict) and e.get("scheduled_skip")} == set()
     _manifest(tmp_path, monkeypatch, **{("us" if j == "usa" else j): "live" for j in REAL["timing"]})
     settings = MagicMock()
     settings.sync_interval_minutes = 30
     sched = UpdateScheduler(settings=settings, config_path=DEFAULT_CONFIG_PATH)
     sched._register_openstates_scrape_jobs(None)
-    assert _ids(sched) == {f"openstates_scrape_{j}" for j in REAL["timing"] if j not in {"mn", "ma"}}
-    assert sched._scheduled_skipped.keys() == {"mn", "ma"}
+    assert _ids(sched) == {f"openstates_scrape_{j}" for j in REAL["timing"]}
+    assert sched._scheduled_skipped == {}
+    # the scheduled set grew by exactly ma and mn: 52 timed states, 50 of them scheduled on main before this change
+    assert len(_ids(sched)) == 52 and len(_ids(sched) - {"openstates_scrape_ma", "openstates_scrape_mn"}) == 50
+    # the slots the file gives them: ma Monday 12:00 UTC (weekly floor), mn Tuesday 13:00 UTC (weekly floor)
+    for j, dow, hour in (("ma", "mon", "12"), ("mn", "tue", "13")):
+        f = {x.name: str(x) for x in sched.scheduler.get_job(f"openstates_scrape_{j}").trigger.fields}
+        assert (f["day_of_week"], f["hour"], f["minute"]) == (dow, hour, "0")
