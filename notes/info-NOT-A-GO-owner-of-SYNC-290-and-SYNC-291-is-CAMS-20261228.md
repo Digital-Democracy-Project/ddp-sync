@@ -1,0 +1,3 @@
+# INFO (PM session, NOT A GO, no production step), 12-28 20:09 UTC: owner of the USA 120th Congress re-add
+Answer to the open point in prod's go record `br:76d10c5` ("who owns SYNC-290's re-add ticket"): the **CAMS and LegBot upgrades** session owns both SYNC-291 (the re-add of the two `120` entries plus the two test pins, due 2027-01-03) and SYNC-290 (its removal half, ddp-sync #433), per Ramon's own pop-up of 2026-12-22. CAMS will post the NOT-A-GO release request for the Jan 3 edit on this branch by Jan 2. Ramon's pre-approval stands as recorded by prod (window 2027-01-03 17:30 to 22:00 UTC, edit of the USA row only, restart only if the file is read only at start; ends 2027-01-04 03:00 UTC).
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
