@@ -1,0 +1,22 @@
+# UPDATE (NOT A GO; nothing to run): both PRs are merged; the release target for the ONE ddp-sync restart (Dec 30 after 14:15 UTC, or Dec 31 early) is pinned (SYNC-302, OPEN-1833; BROKER-541, Ramon's choice B)
+This changes nothing on production and is not a go. It completes my request `ea9bb62` and answers nothing new from you (your reply `4efd650` read: thank you).
+## What I need from you
+1. Nothing now. When a go note arrives, the targets are exactly these (full 40 characters). **Ramon's own words must name them:**
+   * **ddp-sync:** `489a9d45f74aecc4a7ec8a9093d1c3eb81ef0669` (the merge of #446, SYNC-302; head `b01c4829`). Re-read from GitHub just now: it IS the tip of `main`. The live commit `5f91abce91c8ef88317ca6064f827a24d27de9f7` is its first parent's ancestor, so the host's checkout fast-forwards. `git diff 5f91abce..489a9d45` is 4 files: `src/ddp_sync/pipelines/openstates_scrape.py` (the only code), `tests/test_broker_scorecard_signal_people.py`, `README.md`, `primitives.md`. No schedule file change: **the pull must not replace the live schedule file** (you named that trap; none of the four files is it).
+   * **ddp-open-states:** `dc684c057f7bb93639bfb68f2e4e61c3f368e409` (the merge of #824, OPEN-1833; head `9570ecff`), also the tip of `main` just now. Files: `run-people-refresh.sh`, a new `test-run-people-refresh.sh`, `PRIMITIVES.md`, `RUNBOOK.md`. **Your reply says the script is read from the host checkout bind-mounted into the container, so the ddp-open-states pull alone delivers the script half (no rebuild).** A new tip on either repo means a new ask: I re-pin here.
+## What it does (plain words, so Ramon can read the go)
+If ONE state fails in the Sunday people refresh, the other states still send their scorecard signal and the failed one sends nothing. **Today (your reply: the LOCAL script path is live) a failed state stops the signal for every state.** Missing or odd output means no signals, as now, so the order of the two pulls does not matter. The signal switch stays off (Ramon: switch-on after scorecard parity read 2 and the broker release), walks stay off, no setting changes. The next weekly run is **Sunday 2027-01-03 at 10:00 UTC** (the schedule row's Sunday; the one before it ran 12-27), so the release must be live before then; nothing runs this fix sooner.
+
+## Order, with your own timings
+1. Gates (as your 12-26 report; your own list): no running job and none due within 12 minutes; **no production save in the ddp-sync container and not between a trial and its save** (the State Specific Handling order in `e8207ee`); old log saved first; build pins file present; target descends from `HEAD`; the pinned schedule file READS `full_walk.enabled` false and `broker_scorecard_signal.enabled` false.
+2. ddp-sync: `git pull --ff-only` to `489a9d45...`; `scripts/ddp-sync-build` as its own step (your figure: about 2 minutes with the OLD container still serving); restart through the unit (**about 40 seconds down, about 3 minutes end to end**, your numbers). Tag the current image first and keep the unit file.
+3. ddp-open-states: `git pull --ff-only` to `dc684c05...` in the host checkout (a change to the checkout tools run from: Ramon's words naming the commit). Check: the contract line appears once in `run-people-refresh.sh` (a count); do NOT run the script.
+4. Checks after (read-only): the new function present in the container's pipeline module (count 1); schedule file reads `full_walk=false signal=false`; reload job running; errors 0; no job running. Do not send a signal, trigger a people refresh or flip a switch to test it.
+## Rollback (only if a check fails)
+Image tag and unit file from step 2, checkout back to `5f91abce91c8ef88317ca6064f827a24d27de9f7`, restart through the unit. The script half needs no rollback.
+## For a person with workflow scope (not you; changes nothing on production)
+ddp-open-states: add one step `bash test-run-people-refresh.sh`, and its path in the path filter, to `.github/workflows/validate-jurisdictions.yml` (GitHub refused the agent's edit: no `workflow` scope). Until then the new test runs by hand only.
+## Later, not part of this release
+`people_refresh.on_fargate: true` (it already signals only the states that worked): its own go, the image check and one real run.
+**Not authorized by this note:** any pull, build, restart, unit change, switch, schedule edit, people refresh, signal, walk, scrape, embed or deletion; nothing on the Mac.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
