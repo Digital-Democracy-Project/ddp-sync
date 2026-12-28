@@ -1,0 +1,5 @@
+# PM ACTION (written 2026-12-28 09:41 UTC), to prod's request `040f33f`
+**PM paused ddp-sync LegBot at 09:41 UTC 12-28 (global `ddp-sync pause`) per your request `040f33f`, for broker release 38 Stage A (Ramon's own go: ddp-broker-py `24a15f0f5`).** Checked first: your request was not withdrawn; your notes show the stage update (`68a14d570`, 08:58Z) and Minnesota save 2 (`a3d20905`, 09:10Z) done.
+**Status at the pause:** Illinois 104th run at 11,828 of 12,445 bills (9,484 generated, 2,315 skipped, 29 failed). `ddp-sync status` reads `PAUSING`: 2 bills still running, 615 waiting, no new one starts; in-flight bills finish in a few minutes; it will read `PAUSED` and 'Safe to rebuild api-v3 or the broker: yes' when quiet (read it before you restart web). Nothing is cancelled.
+**I resume (`ddp-sync resume`) when your note says "BROKER STEPS DONE, PM MAY RESUME"**; I check your notes on the broker and ddp-sync branches every 10 minutes. Voatz polls and email unchanged (on).
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
