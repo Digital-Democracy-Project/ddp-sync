@@ -42,6 +42,7 @@ SUMMARY_URL = "https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
 _UA_NAME = "DDPSync/1.0"
 _UA_URL = "https://digitaldemocracyproject.org"
 USER_AGENT = f"{_UA_NAME} (Digital Democracy Project; {_UA_URL}) httpx"  # no contact set: the web address only
+CHECK_TITLE = "Wikipedia"  # SYNC-305: the fixed article the connectivity check asks for
 MAX_LENGTH = 1000  # the broker's limit for a stored paragraph (StaffDescription.MAX_LENGTH)
 REQUESTS_PER_SECOND = 4
 TIMEOUT_SECONDS = 10.0
@@ -153,16 +154,46 @@ async def fetch_summary(client: httpx.AsyncClient, title: str, sleep=asyncio.sle
 
 
 def _payload(result: str, text: str, summary: dict, title: str, fetched_at: str) -> dict:
-    """The body the broker's route takes (BROKER-411)."""
+    """The body the broker's route takes (BROKER-411). `adapted: true` (SYNC-305) only when the paragraph was cut to MAX_LENGTH
+    (CC BY-SA asks that a change be indicated); left out otherwise, so an uncut paragraph posts exactly as before."""
     if result != "found":
         return {"status": "skipped", "skip_reason": result, "fetched_at": fetched_at}
     page = ((summary.get("content_urls") or {}).get("desktop") or {}).get("page") or ""
-    return {
+    payload = {
         "fetched_at": fetched_at,
         "text": text,
         "article_url": page or f"https://en.wikipedia.org/wiki/{quote(title, safe='/:()_,-')}",
         "article_title": str(summary.get("title") or title)[:300],
     }
+    if len(" ".join(str(summary.get("extract") or "").split())) > MAX_LENGTH:
+        payload["adapted"] = True
+    return payload
+
+
+async def check_connectivity(http_client: httpx.AsyncClient | None = None, contact: str | None = None) -> dict:
+    """SYNC-305: a read-only check that this host can reach Wikipedia. ONE GET of the summary service for a fixed well-known
+    article with the job's own user agent; returns `{ok, status, latency_ms, error}`. Writes nothing, calls no broker, sends no alert,
+    never retries, never raises (a failure is `ok: false` with the exception class). `ok` means HTTP 200."""
+    client = http_client
+    started = time.monotonic()
+    result: dict = {"ok": False, "status": None, "latency_ms": None, "error": None}
+    try:
+        user_agent = build_user_agent(get_settings().wikipedia_contact if contact is None else contact)
+        client = client or httpx.AsyncClient(timeout=TIMEOUT_SECONDS)
+        response = await client.get(SUMMARY_URL.format(title=CHECK_TITLE), headers={"User-Agent": user_agent, "Accept": "application/json"})
+        result.update(status=response.status_code, ok=response.status_code == 200)
+        if not result["ok"]:
+            result["error"] = f"HTTP {response.status_code}"
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        result["error"] = type(exc).__name__
+    result["latency_ms"] = round((time.monotonic() - started) * 1000)
+    if client is not None and client is not http_client:
+        try:
+            await client.aclose()
+        except Exception:  # noqa: BLE001 - closing our own client never changes the answer
+            pass
+    logger.info("wikipedia_descriptions: connectivity check", **result)
+    return result
 
 
 def _now_iso() -> str:
@@ -192,7 +223,7 @@ def _alert_text(summary: dict) -> str | None:
     counts = ", ".join(f"{k} {summary['counts'][k]}" for k in _RESULT_KEYS)
     return (f":warning: ddp-sync Wikipedia descriptions (SYNC-144): {'; '.join(problems)}. "
             f"Looked at {summary['looked_at']} of {summary['people']} legislators ({counts}); "
-            f"{summary['post_failed']} sends failed, {summary['left']} not reached. The next monthly run starts over.")
+            f"{summary['post_failed']} sends failed, {summary['left']} not reached. The next scheduled run starts over.")
 
 
 async def run_wikipedia_descriptions_job(

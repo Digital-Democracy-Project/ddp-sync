@@ -1768,11 +1768,12 @@ class UpdateScheduler:
         )
 
     def _register_wikipedia_descriptions_job(self) -> None:
-        """Register the monthly Wikipedia paragraph job (SYNC-144, with BROKER-411).
+        """Register the Wikipedia paragraph job (SYNC-144, with BROKER-411).
 
         Two gates, both needed: the shared yaml `wikipedia_descriptions.enabled` and this host's
-        WIKIPEDIA_DESCRIPTIONS_ENABLED (default off), so only the host that is told to runs it. Monthly on a
-        fixed day (`day_of_month`, `sync_time_utc`), one run at a time.
+        WIKIPEDIA_DESCRIPTIONS_ENABLED (default off), so only the host that is told to runs it. On a fixed day
+        (`day_of_month`, `sync_time_utc`), one run at a time. SYNC-305: the optional yaml `months` list (the same key
+        `grantbot_similarity_refresh` already reads) limits it to those months; absent, it runs every month as before.
         """
         from ddp_sync.pipelines.wikipedia_descriptions import run_wikipedia_descriptions_job
 
@@ -1783,21 +1784,23 @@ class UpdateScheduler:
 
         hour, minute = map(int, config.get("sync_time_utc", "05:00").split(":"))
         day_of_month = int(config.get("day_of_month", 3))
+        months = ",".join(str(m) for m in config["months"]) if config.get("months") else None  # None = every month
 
         async def _wikipedia_descriptions_wrapper():
             return await run_wikipedia_descriptions_job(config, trigger="scheduled")
 
         self._add_job_replacing(
             _wikipedia_descriptions_wrapper,
-            trigger=CronTrigger(day=day_of_month, hour=hour, minute=minute, timezone=_UTC),
+            trigger=CronTrigger(month=months, day=day_of_month, hour=hour, minute=minute, timezone=_UTC),
             id="wikipedia_descriptions",
-            name="Wikipedia paragraph for each sitting legislator (monthly)",
+            name="Wikipedia paragraph for each sitting legislator",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
             misfire_grace_time=3600,
         )
-        logger.info("wikipedia_descriptions: registered", day_of_month=day_of_month, sync_time_utc=f"{hour:02d}:{minute:02d}")
+        logger.info("wikipedia_descriptions: registered", months=months or "every", day_of_month=day_of_month,
+                    sync_time_utc=f"{hour:02d}:{minute:02d}")
 
     def _register_slack_citations_job(self) -> None:
         """Register the nightly Slack #legislation citation pull (SYNC-127).
