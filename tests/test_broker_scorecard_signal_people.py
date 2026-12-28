@@ -58,10 +58,10 @@ def send():
         yield mock
 
 
-async def _people_refresh(config, returncode=0, timed_out=False):
+async def _people_refresh(config, returncode=0, timed_out=False, stdout=b""):
     with patch(
         "ddp_sync.pipelines.openstates_scrape._run_with_group_kill",
-        return_value=(returncode, b"", b"boom" if returncode else b"", timed_out, False),
+        return_value=(returncode, stdout, b"boom" if returncode else b"", timed_out, False),
     ), patch(
         "ddp_sync.pipelines.openstates_scrape.resolve_rds_database_url",
         return_value=("postgresql://rds/openstates", ""),
@@ -93,7 +93,7 @@ async def test_with_the_switch_off_nothing_is_sent(settings, redis, send, config
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("returncode,timed_out", [(1, False), (-9, True)])
-async def test_a_failed_or_timed_out_refresh_sends_nothing(settings, redis, send, returncode, timed_out):
+async def test_a_failed_or_timed_out_refresh_with_no_failed_states_line_sends_nothing(settings, redis, send, returncode, timed_out):
     result = await _people_refresh(ON, returncode=returncode, timed_out=timed_out)
     assert result["success"] is False
     send.assert_not_awaited()
@@ -150,3 +150,83 @@ async def test_a_state_not_enrolled_for_the_people_refresh_is_not_signalled(tmp_
     sync157_manifest.use(tmp_path, monkeypatch, **sync157_manifest.only("enrollment", "people_refresh", ["ut"]))
     await _people_refresh(ON)
     assert _sent(send) == ["ut"]
+
+
+# SYNC-302: exit 1 with the script's `PEOPLE_REFRESH_FAILED_STATES: <codes>` line signals the states that worked.
+LINE = b"PEOPLE_REFRESH_FAILED_STATES: "
+
+
+def _out(codes):
+    return b"importing...\n" + LINE + codes + b"\ndone\n"
+
+
+@pytest.mark.asyncio
+async def test_exit_1_with_one_failed_state_signals_the_others_and_never_the_failed_one(settings, redis, send):
+    result = await _people_refresh(ON, returncode=1, stdout=_out(b"fl"))
+    assert result == {"success": False, "error": "exit_code_1", "duration_seconds": result["duration_seconds"]}
+    assert _sent(send) == ["us", "ut"]
+
+
+@pytest.mark.asyncio
+async def test_exit_1_with_two_failed_states_signals_the_remaining_one(settings, redis, send):
+    await _people_refresh(ON, returncode=1, stdout=_out(b"fl,us"))
+    assert _sent(send) == ["ut"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stdout", [
+    b"",
+    b"just logs\n",
+    LINE + b"\n",  # empty list
+    LINE + b"fl, ut\n",  # a space
+    LINE + b"fl,,ut\n",  # an empty code
+    LINE + b"zz\n",  # not in the manifest list
+    LINE + b"fl,zz\n",  # one unknown code spoils the line
+    LINE + b"us,fl,ut\n",  # every state failed
+    LINE + b"fl\n" + LINE + b"ut\n",  # not exactly one line
+    b"x " + LINE + b"fl\n",  # not at the start of a line
+])
+async def test_exit_1_without_a_usable_line_signals_nothing(settings, redis, send, stdout):
+    result = await _people_refresh(ON, returncode=1, stdout=stdout)
+    assert result["success"] is False
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_failed_states_line_is_ignored_on_exit_0_and_on_a_timeout(settings, redis, send):
+    await _people_refresh(ON, returncode=0, stdout=_out(b"fl"))
+    assert _sent(send) == ["fl", "us", "ut"]
+    send.reset_mock()
+    await _people_refresh(ON, returncode=-9, timed_out=True, stdout=_out(b"fl"))
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exit_1_with_the_switch_off_sends_nothing(settings, redis, send):
+    await _people_refresh({"broker_scorecard_signal": {"enabled": False}}, returncode=1, stdout=_out(b"fl"))
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_signal_failure_after_exit_1_does_not_change_the_job_result_status_or_alert(settings, redis, send):
+    send.side_effect = BrokerClientError("broker down")
+    with patch("ddp_sync.pipelines.openstates_scrape._write_flow_status", new=AsyncMock()) as status, patch(
+        "ddp_sync.pipelines.openstates_scrape._alert_scrape_failure"
+    ) as alert, patch(
+        "ddp_sync.pipelines.openstates_scrape._run_with_group_kill", return_value=(1, _out(b"fl"), b"boom", False, False)
+    ), patch(
+        "ddp_sync.pipelines.openstates_scrape.resolve_rds_database_url", return_value=("postgresql://rds/openstates", "")
+    ):
+        result = await run_people_refresh_job(ON)
+    assert result == {"success": False, "error": "exit_code_1", "duration_seconds": result["duration_seconds"]}
+    assert status.await_args.args[1]["status"] == "failed" and status.await_args.args[1]["error"] == "exit_code_1"
+    assert alert.call_args.args[:2] == ("people refresh", "exited 1: boom")
+    assert _sent(send) == ["us", "ut"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returncode", [2, 127, 255])
+async def test_a_valid_line_with_an_exit_code_other_than_1_signals_nothing(settings, redis, send, returncode):
+    result = await _people_refresh(ON, returncode=returncode, stdout=_out(b"fl"))
+    assert result == {"success": False, "error": f"exit_code_{returncode}", "duration_seconds": result["duration_seconds"]}
+    send.assert_not_awaited()

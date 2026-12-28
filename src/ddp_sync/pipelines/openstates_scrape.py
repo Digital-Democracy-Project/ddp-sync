@@ -2195,10 +2195,10 @@ async def _maybe_signal_broker_scorecard_refresh_after_people(config: dict | Non
     The states are the manifest's `enrollment.people_refresh`, the same field run-people-refresh.sh imports. Same switch
     as the after-scrape signal (`openstates_scrape.broker_scorecard_signal.enabled`, default off) and the same sending
     rules (`_send_broker_signal`), under its own debounce name: a scrape signal sent minutes before the import finished
-    must not swallow this one. The local script path calls it only when the script exited 0 (it exits 1 when any state
-    failed, without saying which). OPEN-882: the Fargate task names each state's result, so `people_refresh_task.finish`
-    passes `states`, the ones that worked, and only those are signalled (even when others failed). One state's failure
-    never stops the others; nothing here raises or changes the job's result.
+    must not swallow this one. The local script path calls it when the script exited 0, or (SYNC-302) after an exit 1 with
+    the states that worked, read from the script's one `PEOPLE_REFRESH_FAILED_STATES:` stdout line. OPEN-882: the
+    Fargate task names each state's result, so `people_refresh_task.finish` passes `states`, the ones that worked, and
+    only those are signalled (even when others failed). One state's failure never stops the others; nothing here raises or changes the job's result.
     """
     try:
         block = (config or {}).get("broker_scorecard_signal") or {}
@@ -2219,6 +2219,26 @@ async def _maybe_signal_broker_scorecard_refresh_after_people(config: dict | Non
                 logger.warning("broker_scorecard_signal_people_failed", jurisdiction=code, error=str(e))
     except Exception as e:  # noqa: BLE001 -- must never affect the people refresh's own result
         logger.warning("broker_scorecard_signal_people_failed", error=str(e))
+
+
+_PEOPLE_REFRESH_FAILED_PREFIX = "PEOPLE_REFRESH_FAILED_STATES: "
+
+
+def _people_refresh_failed_states(stdout: bytes | None, manifest_codes: list[str]) -> list[str] | None:
+    """SYNC-302: the states run-people-refresh.sh named as failed, from its one stdout line
+    `PEOPLE_REFRESH_FAILED_STATES: <code>,<code>` (manifest codes, comma separated, no spaces; OPEN-1833).
+
+    None when the answer cannot be trusted (no such line, more than one, an empty or malformed list, a code that is not
+    in `manifest_codes`): the caller then signals nothing, as before this ticket.
+    """
+    lines = [ln.rstrip("\r") for ln in (stdout or b"").decode(errors="replace").split("\n")
+             if ln.startswith(_PEOPLE_REFRESH_FAILED_PREFIX)]
+    if len(lines) != 1:
+        return None
+    codes = lines[0][len(_PEOPLE_REFRESH_FAILED_PREFIX):].split(",")
+    if any(c not in manifest_codes for c in codes):
+        return None
+    return list(dict.fromkeys(codes))
 
 
 async def run_people_refresh_job(config: dict | None = None) -> dict[str, Any]:
@@ -2274,7 +2294,7 @@ async def run_people_refresh_job(config: dict | None = None) -> dict[str, Any]:
         # resolved RDS URL injected. DATABASE_URL_OVERRIDE is the variable activate.sh actually
         # honors; setting DATABASE_URL too costs nothing and documents intent for a reader who
         # hasn't memorized activate.sh's own precedence.
-        returncode, _stdout, stderr_bytes, timed_out, _stalled = await asyncio.to_thread(
+        returncode, stdout_bytes, stderr_bytes, timed_out, _stalled = await asyncio.to_thread(
             _run_with_group_kill,
             ["/bin/bash", script],
             {**os.environ, "DATABASE_URL": rds_url, "DATABASE_URL_OVERRIDE": rds_url},
@@ -2312,6 +2332,15 @@ async def run_people_refresh_job(config: dict | None = None) -> dict[str, Any]:
                 "duration_seconds": duration,
             })
             await asyncio.to_thread(_alert_scrape_failure, "people refresh", f"exited {returncode}: {stderr_tail[-200:]}", duration)
+            # SYNC-302: the script continues past a failed state and names the failed ones on one stdout line; the
+            # states that worked still get their scorecard signal. No usable line = nothing signalled (as before).
+            # Only exit 1 carries the line's meaning (any other code is an unexpected failure: nothing is signalled).
+            manifest_codes = enrollment.manifest_codes("people_refresh", _get_root(config)) or []
+            failed_states = _people_refresh_failed_states(stdout_bytes, manifest_codes) if returncode == 1 else None
+            if failed_states is not None:
+                await _maybe_signal_broker_scorecard_refresh_after_people(
+                    config, states=[c for c in manifest_codes if c not in failed_states]
+                )
             return {"success": False, "error": f"exit_code_{returncode}", "duration_seconds": duration}
 
         logger.info("openstates_people_refresh: done", duration_seconds=duration)
