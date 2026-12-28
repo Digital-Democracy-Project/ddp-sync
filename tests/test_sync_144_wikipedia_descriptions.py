@@ -544,7 +544,7 @@ def test_the_host_flag_is_off_unless_the_environment_says_true(monkeypatch):
     assert _load_from_env()["wikipedia_descriptions_enabled"] is True
 
 
-def _scheduler(enabled_on_host: bool, yaml_enabled: bool) -> UpdateScheduler:
+def _scheduler(enabled_on_host: bool, yaml_enabled: bool, months: str = "") -> UpdateScheduler:
     with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
         f.write(textwrap.dedent(f"""
             bill_sync:
@@ -553,6 +553,7 @@ def _scheduler(enabled_on_host: bool, yaml_enabled: bool) -> UpdateScheduler:
               enabled: {str(yaml_enabled).lower()}
               day_of_month: 3
               sync_time_utc: "05:00"
+              {months}
             """))
         path = Path(f.name)
     settings = MagicMock(sync_interval_minutes=30, wikipedia_descriptions_enabled=enabled_on_host)
@@ -573,15 +574,65 @@ async def test_the_job_is_registered_only_when_the_host_and_the_yaml_both_say_so
             assert job.max_instances == 1
             fields = {f.name: str(f) for f in job.trigger.fields}
             assert fields["day"] == "3" and fields["hour"] == "5" and fields["minute"] == "0"  # monthly, not every N hours
+            assert fields["month"] == "*"  # SYNC-305: no `months` key = every month, as before
     finally:
         sched.stop()
 
 
-def test_the_shipped_yaml_block_is_monthly_and_bounded():
+def _fire_months(job, year: int = 2027) -> list[int]:
+    """The months of `year` in which the job's trigger fires (walks the trigger from 1 Jan)."""
+    from datetime import UTC, datetime, timedelta
+
+    now, months = datetime(year, 1, 1, tzinfo=UTC), []
+    while (fire := job.trigger.get_next_fire_time(None, now)) is not None and fire.year == year:
+        months.append(fire.month)
+        now = fire + timedelta(minutes=1)
+    return months
+
+
+@pytest.mark.asyncio
+async def test_with_a_months_list_the_job_fires_only_in_those_months():
+    """SYNC-305: January, April, July and October, on the chosen day and time; nothing in the other eight months."""
+    sched = _scheduler(True, True, months="months: [1, 4, 7, 10]")
+    sched.start()
+    try:
+        job = {j.id: j for j in sched.scheduler.get_jobs()}["wikipedia_descriptions"]
+        assert _fire_months(job) == [1, 4, 7, 10]
+        assert {f.name: str(f) for f in job.trigger.fields}["month"] == "1,4,7,10"
+    finally:
+        sched.stop()
+
+
+@pytest.mark.asyncio
+async def test_without_a_months_list_the_job_still_fires_every_month():
+    sched = _scheduler(True, True)
+    sched.start()
+    try:
+        assert _fire_months({j.id: j for j in sched.scheduler.get_jobs()}["wikipedia_descriptions"]) == list(range(1, 13))
+    finally:
+        sched.stop()
+
+
+@pytest.mark.asyncio
+async def test_other_monthly_jobs_are_untouched_by_the_months_option():
+    """The `months` key changes only blocks that carry it: the funder scrape (monthly, no key) still fires every month."""
+    import yaml
+
+    shipped = yaml.safe_load((Path(__file__).parents[1] / "config" / "sync_schedule.yaml").read_text())
+    assert "months" not in shipped["grantbot_scrape"]
+    assert shipped["grantbot_similarity_refresh"]["months"] == [3, 9]  # the other user of the key, unchanged
+
+
+def test_the_shipped_yaml_block_is_quarterly_and_bounded():
     import yaml
 
     block = yaml.safe_load((Path(__file__).parents[1] / "config" / "sync_schedule.yaml").read_text())["wikipedia_descriptions"]
     assert block["enabled"] is True and 1 <= block["day_of_month"] <= 28  # the host flag, not this, turns it on
+    # SYNC-305: once a quarter, on a day that is a weekday in every one of those months of 2027 (Wed, Tue, Tue, Wed), mid-morning UTC
+    from datetime import date
+
+    assert block["months"] == [1, 4, 7, 10] and block["day_of_month"] == 6 and block["sync_time_utc"] == "11:15"
+    assert all(date(2027, m, block["day_of_month"]).weekday() < 5 for m in block["months"])
     assert block["max_runtime_seconds"] > 0 and block["max_consecutive_failures"] > 0 and block["requests_per_second"] <= 4
 
 
@@ -666,3 +717,95 @@ def test_no_email_address_is_hard_coded_in_the_job_or_its_broker_call():
     }
     for name, text in sources.items():
         assert not pattern.search(text), f"{name} holds something that looks like an email address"
+
+
+# ── SYNC-305: a cut paragraph is marked adapted ────────────────────────────────────────────────────────────────────────
+
+
+def _long_summary() -> dict:
+    sentence = "Ada Lovelace served in the legislature and wrote many bills. "
+    return {"type": "standard", "title": "Ada Lovelace", "extract": sentence * 30,  # about 1,800 characters
+            "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Ada_Lovelace"}}}
+
+
+@pytest.mark.asyncio
+async def test_a_paragraph_cut_at_1000_characters_is_sent_adapted_and_an_uncut_one_is_not():
+    people = [_person("ocd-person/LONG-1", "Ada Lovelace", wiki="Ada_Lovelace"),
+              _person("ocd-person/AAAA-1", "Elizabeth Warren", wiki="Elizabeth_Warren")]
+    answers = {**_answers(), "Ada_Lovelace": (200, _long_summary(), None)}
+    _, sent, _, _ = await _run(people, wikipedia=_Wikipedia(answers))
+    posts = dict(sent.posts)
+    assert len(posts["long-1"]["text"]) <= 1000 and posts["long-1"]["adapted"] is True
+    assert "adapted" not in posts["aaaa-1"]  # an uncut paragraph posts exactly as before
+    people = [_person("ocd-person/LONG-1", "Nobody Atall", wiki="Ada_Lovelace")]  # name missing -> skipped, never adapted
+    _, sent, _, _ = await _run(people, wikipedia=_Wikipedia(answers))
+    assert "adapted" not in sent.posts[0][1]
+
+
+# ── SYNC-305: the read-only connectivity check ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_the_connectivity_check_makes_one_get_and_reports_status_and_latency():
+    wiki = _Wikipedia(default=(200, {"type": "standard"}, None))
+    with patch(f"{_P}.broker_client") as broker, patch(f"{_P}.post_alert") as alert:
+        result = await wd.check_connectivity(http_client=wiki.client())
+    assert result["ok"] is True and result["status"] == 200 and result["error"] is None and result["latency_ms"] >= 0
+    assert len(wiki.requests) == 1 and wiki.requests[0].method == "GET"
+    assert wiki.requests[0].url.path.endswith("/page/summary/" + wd.CHECK_TITLE)
+    assert wiki.requests[0].headers["User-Agent"] == USER_AGENT
+    assert broker.mock_calls == [] and alert.mock_calls == []  # nothing is written, nobody is called or alerted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "error"), [(403, "HTTP 403"), (429, "HTTP 429"), (500, "HTTP 500")])
+async def test_the_connectivity_check_fails_soft_on_a_bad_status_without_retrying(status, error):
+    wiki = _Wikipedia(default=(status, {}, {"Retry-After": "1"}))
+    result = await wd.check_connectivity(http_client=wiki.client())
+    assert result["ok"] is False and result["status"] == status and result["error"] == error
+    assert len(wiki.requests) == 1  # no retry, even on a 429
+
+
+@pytest.mark.asyncio
+async def test_the_connectivity_check_fails_soft_when_the_host_cannot_connect():
+    def boom(request):
+        raise httpx.ConnectError("no route")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(boom))
+    result = await wd.check_connectivity(http_client=client)
+    assert result == {"ok": False, "status": None, "latency_ms": result["latency_ms"], "error": "ConnectError"}
+
+
+def test_the_trigger_connectivity_check_answers_200_and_never_starts_the_job_even_with_the_host_flag_off():
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[api_key_auth] = lambda: "test-token"
+    answer = {"ok": True, "status": 200, "latency_ms": 12, "error": None}
+    with patch("ddp_sync.api.routes.triggers.get_settings", return_value=MagicMock(wikipedia_descriptions_enabled=False)), \
+            patch(f"{_P}.check_connectivity", new=AsyncMock(return_value=answer)) as check, \
+            patch(f"{_P}.run_wikipedia_descriptions_job", new=AsyncMock()) as job:
+        resp = TestClient(app).post("/trigger/wikipedia-descriptions?connectivity_check=true&dry_run=false")
+    assert resp.status_code == 200 and resp.json() == answer
+    check.assert_awaited_once()
+    job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_connectivity_check_still_answers_when_setup_or_closing_its_own_client_fails():
+    with patch(f"{_P}.get_settings", side_effect=RuntimeError("settings broken")):
+        result = await wd.check_connectivity()
+    assert result["ok"] is False and result["error"] == "RuntimeError" and result["status"] is None
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def get(self, *a, **k):
+            return httpx.Response(200, json={})
+
+        async def aclose(self):
+            raise RuntimeError("close failed")
+
+    with patch(f"{_P}.httpx.AsyncClient", _Client):
+        result = await wd.check_connectivity()
+    assert result["ok"] is True and result["status"] == 200  # a failed close does not change a good answer

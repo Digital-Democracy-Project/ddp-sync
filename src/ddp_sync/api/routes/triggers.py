@@ -8,6 +8,7 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ddp_sync.api.auth import api_key_auth
@@ -1257,18 +1258,25 @@ async def trigger_wikipedia_descriptions(
     dry_run: bool = True,
     jurisdictions: str | None = None,
     limit: int | None = None,
+    connectivity_check: bool = False,
     token: str = Depends(api_key_auth),
 ):
-    """Run the monthly Wikipedia paragraph job once, now (SYNC-144), in the background (202).
+    """Run the Wikipedia paragraph job once, now (SYNC-144), in the background (202).
+
+    **`connectivity_check=true` (SYNC-305)** does NOT run the job: it makes ONE read-only GET to Wikipedia's summary service for a
+    fixed article and answers 200 `{ok, status, latency_ms, error}` (a failure is `ok: false`, still 200). It writes nothing, calls no
+    broker, and works whether or not WIKIPEDIA_DESCRIPTIONS_ENABLED is on (so it can be run before the host is switched on).
 
     **`dry_run` is true unless the call says `dry_run=false`:** it fetches from Wikipedia and counts (found, no article,
     skipped) and sends nothing to the broker. Narrow a rehearsal with `jurisdictions=wa,ut` and/or `limit=20`. The summary
     is logged as `wikipedia_descriptions_summary`. Refused (409) on a host whose WIKIPEDIA_DESCRIPTIONS_ENABLED is off,
     so a manual call cannot make a second host post to a broker.
     """
-    from ddp_sync.pipelines.wikipedia_descriptions import run_wikipedia_descriptions_job
+    from ddp_sync.pipelines.wikipedia_descriptions import check_connectivity, run_wikipedia_descriptions_job
     from ddp_sync.scheduler import get_scheduler
 
+    if connectivity_check:
+        return JSONResponse(await check_connectivity(), status_code=200)
     if not get_settings().wikipedia_descriptions_enabled:
         raise HTTPException(status_code=409, detail="WIKIPEDIA_DESCRIPTIONS_ENABLED is off on this host")
     if limit is not None and limit < 1:
