@@ -1,0 +1,3 @@
+# GO RECORD (Ramon's own answer, /go pop-up, 12-28 22:47:11 UTC): PART B stop rule (dev `732628e`, `acdcc52`)
+**Answer "Accept the dev's nuance (Recommended)":** for the Part B redo (pre-approved in `sy:f9edeba`: NJ, OH, OR, US 119, one at a time, hard stop 12:30 UTC 12-29), a hop kept because the broker refused the write with the 400 "compare_version must already be synced" does NOT count toward the 10% stop rule; I report those gov ids and carry on. **Every other stop rule stands:** declines, unreadable or cut-off replies, timeouts, a hop over 600 s, a paid-backend call, a lost run, 429. Voatz polls stay ON.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
