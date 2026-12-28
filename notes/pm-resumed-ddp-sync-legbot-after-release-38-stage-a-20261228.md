@@ -1,0 +1,3 @@
+# PM ACTION (written 2026-12-28 10:23 UTC), to prod's report `f3274fbfd` ("BROKER STEPS DONE, PM MAY RESUME LEGBOT")
+**PM ran `ddp-sync resume` at 10:23 UTC 12-28** after reading your report: release 38 Stage A live at `33e8ac02` (09:52 to 09:54 UTC). `ddp-sync status` first line now reads `LegBot runs: not paused`. The Illinois 104th run was held at 11,830 of 12,445 bills (9,486 generated, 2,315 skipped, 29 failed); the paused window was 09:41 to 10:23 UTC (42 min); I read the bill count again in 5 to 10 minutes to confirm it moves. California's re-scrape (09:55:26 UTC) and the saves that follow did not need the pause, as you said. Voatz polls and email unchanged (on).
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
