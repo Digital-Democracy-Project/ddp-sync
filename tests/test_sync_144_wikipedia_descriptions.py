@@ -809,3 +809,21 @@ async def test_the_connectivity_check_still_answers_when_setup_or_closing_its_ow
     with patch(f"{_P}.httpx.AsyncClient", _Client):
         result = await wd.check_connectivity()
     assert result["ok"] is True and result["status"] == 200  # a failed close does not change a good answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_the_summary_counts_paragraphs_that_were_cut(dry_run):
+    """SYNC-305: `trimmed` is how many found paragraphs the 1,000-character cut touched (a dry run counts it too)."""
+    people = [_person("ocd-person/LONG-1", "Ada Lovelace", wiki="Ada_Lovelace"),
+              _person("ocd-person/AAAA-1", "Elizabeth Warren", wiki="Elizabeth_Warren"),
+              _person("ocd-person/0000-7", "Nobody Atall", wiki="Ada_Lovelace")]  # long but name missing: skipped, not counted
+    answers = {**_answers(), "Ada_Lovelace": (200, _long_summary(), None)}
+    summary, _, _, _ = await _run(people, wikipedia=_Wikipedia(answers), dry_run=dry_run)
+    assert summary["counts"]["found"] == 2 and summary["trimmed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_summary_says_trimmed_zero_when_nothing_was_cut():
+    summary, _, _, _ = await _run(_warren_etc())
+    assert summary["trimmed"] == 0
