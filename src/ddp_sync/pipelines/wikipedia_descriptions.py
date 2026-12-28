@@ -153,6 +153,11 @@ async def fetch_summary(client: httpx.AsyncClient, title: str, sleep=asyncio.sle
     raise WikipediaUnavailable("unreachable")  # pragma: no cover - the loop always returns or raises above
 
 
+def _was_cut(summary: dict) -> bool:
+    """True when the article's opening paragraph is longer than MAX_LENGTH, so `trim` cut it."""
+    return len(" ".join(str(summary.get("extract") or "").split())) > MAX_LENGTH
+
+
 def _payload(result: str, text: str, summary: dict, title: str, fetched_at: str) -> dict:
     """The body the broker's route takes (BROKER-411). `adapted: true` (SYNC-305) only when the paragraph was cut to MAX_LENGTH
     (CC BY-SA asks that a change be indicated); left out otherwise, so an uncut paragraph posts exactly as before."""
@@ -165,7 +170,7 @@ def _payload(result: str, text: str, summary: dict, title: str, fetched_at: str)
         "article_url": page or f"https://en.wikipedia.org/wiki/{quote(title, safe='/:()_,-')}",
         "article_title": str(summary.get("title") or title)[:300],
     }
-    if len(" ".join(str(summary.get("extract") or "").split())) > MAX_LENGTH:
+    if _was_cut(summary):
         payload["adapted"] = True
     return payload
 
@@ -246,7 +251,7 @@ async def run_wikipedia_descriptions_job(
     send = send or broker_client.write_legislator_wikipedia_description
     summary: dict = {
         "trigger": trigger, "dry_run": dry_run, "people": 0, "looked_at": 0, "left": 0,
-        "counts": {key: 0 for key in _RESULT_KEYS}, "skipped": 0,
+        "counts": {key: 0 for key in _RESULT_KEYS}, "skipped": 0, "trimmed": 0,
         "sent": {"changed": 0, "unchanged": 0}, "not_known_to_broker": 0, "post_failed": 0,
         "states_failed": [], "stopped": None,
     }
@@ -320,6 +325,8 @@ async def _run(summary, dry_run, jurisdictions, limit, http_client, people_clien
                     result = "unreachable"
                     logger.warning("wikipedia_descriptions: article did not answer", title=title, error=str(exc))
             summary["counts"][result] += 1
+            if result == "found" and _was_cut(wiki_summary):  # SYNC-305: how many paragraphs the 1,000-character cut touched
+                summary["trimmed"] += 1
             if dry_run or not openstates_id:
                 continue
             try:
