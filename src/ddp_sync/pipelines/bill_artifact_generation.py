@@ -663,6 +663,7 @@ async def _write_changelog_answer(
     broker_api_base: str | None,
     broker_api_token: str | None,
     write_failed_row: bool = True,
+    complete_only: bool = False,
 ) -> dict:
     """Turn an already-obtained LegBot bill_changelog answer into a written
     BillArtifact -- the processing/write half of _dispatch_and_write_
@@ -693,6 +694,12 @@ async def _write_changelog_answer(
         logger.info("bill_text_empty_declined_by_legbot_nothing_written", bill_openstates_id=bill_openstates_id,
                     artifact_type="bill_changelog", version_note=version_note)
         return {"status": "not_applicable"}
+    if complete_only and answer.get("insufficient_information"):
+        # SYNC-304: the regeneration of a complete changelog writes only an answer LegBot gives without the flag: not a failed
+        # row (write_failed_row), and not SYNC-47's flagged-but-populated row below either. The old row stays.
+        logger.info("bill_changelog_regeneration_declined_old_row_kept", bill_openstates_id=bill_openstates_id,
+                    version_note=version_note, reason=answer.get("reason"))
+        return {"status": "failed", "kept_existing_row": True, **_decline_fields(answer)}
     if answer.get("insufficient_information"):
         # SYNC-47: a flagged answer that still carries real structural
         # content is published, not discarded -- see
@@ -855,6 +862,7 @@ async def _dispatch_and_write_changelog(
     broker_api_base: str | None,
     broker_api_token: str | None,
     write_failed_row: bool = True,
+    complete_only: bool = False,
     fallback_events: list | None = None,
 ) -> dict:
     """Dispatch one already-resolved version transition to LegBot and persist
@@ -914,6 +922,7 @@ async def _dispatch_and_write_changelog(
                 "old_version_note": old_version_note,
                 "target_artifact_id": target_artifact_id,
                 "write_failed_row": write_failed_row,  # SYNC-206: the recovery sweep honours a redo's "keep the old row"
+                "complete_only": complete_only,  # SYNC-304: and a regeneration's "write only a clean answer"
                 # SYNC-61 /pm-review: broker_api_base is just a URL, but
                 # broker_api_token can be a real secret (session_pipeline_
                 # runner.py's batch caller resolves one per dev/prod target)
@@ -981,6 +990,7 @@ async def _dispatch_and_write_changelog(
                 broker_api_base=broker_api_base,
                 broker_api_token=broker_api_token,
                 write_failed_row=write_failed_row,
+                complete_only=complete_only,
             )
         except BrokerClientError:
             # SYNC-61 /pm-review: CAMS already finished this task for real --
@@ -1151,6 +1161,7 @@ async def recover_stale_legbot_dispatches(
                         broker_api_base=record.get("broker_api_base"),
                         broker_api_token=_broker_api_token_for_base(record.get("broker_api_base")),
                         write_failed_row=record.get("write_failed_row", True),
+                        complete_only=record.get("complete_only", False),
                     )
                 except LegBotDispatchError as exc:
                     # The stored answer itself is unusable (e.g. a
@@ -1250,6 +1261,11 @@ async def _mark_stale_legbot_task_failed(record: dict, *, reason: str) -> bool:
         would lose the only trace of this stale dispatch, since nothing
         else remembers it once it's gone.
     """
+    if not record.get("write_failed_row", True):
+        # SYNC-206/SYNC-304: this dispatch was a redo over a row that may hold a good answer: it never gets a failed row
+        logger.info("recover_stale_legbot_dispatches: a redo's dispatch did not finish -- old row kept, no failed row written",
+                    bill_openstates_id=record.get("bill_openstates_id"), reason=reason)
+        return True
     try:
         await write_bill_artifact(
             bill_openstates_id=record["bill_openstates_id"],
@@ -1802,6 +1818,88 @@ async def generate_and_store_bill_changelog(
     # every pre-existing caller/test asserting an exact result dict is
     # unaffected.
     return {**result, "requested_version_written": False}
+
+
+# SYNC-304: a diff longer than this goes to the paid Claude backend inside LegBot (ddp-agents `changelog_mlx_max_diff_tokens`
+# 9,500 estimated tokens at `chars_per_token` 3.6 = 34,200 characters, SYNC-120). The regeneration of a complete changelog skips
+# such a hop in its first pass, so it makes no paid call. A constant, not a setting; it mirrors the LegBot value and must follow it.
+CHANGELOG_REDO_MAX_DIFF_CHARS = 34_200
+
+
+async def regenerate_complete_changelogs(
+    *,
+    bill_openstates_id: str,
+    jurisdiction: str,
+    session_code: str,
+    gov_id: str,
+    dry_run: bool,
+    hold=None,
+    broker_api_base: str | None = None,
+    broker_api_token: str | None = None,
+) -> dict:
+    """SYNC-304: ask LegBot again for every hop of one bill whose stored bill_changelog is COMPLETE, and replace the row only
+    with a clean new answer. The normal walk never does this (BROKER-130 never-regenerate); the caller opts in per bill.
+
+    Returns {"planned": [version notes], "regenerated": [...], "kept_after_failure": [...], "skipped_for_size": [...]} (a hop
+    is named by the version note it is written against). A hop is planned when api-v3 has a computed comparison for it and the
+    broker holds a `complete`, not rejected, changelog on that version; a hop with no row, a failed or pending row is left to
+    the normal walk. A hop whose diff is over CHANGELOG_REDO_MAX_DIFF_CHARS is `skipped_for_size`, never asked.
+    `dry_run`: nothing is asked or written. `hold`: awaited once before the first model call (the bill's LegBot slot).
+
+    Writes ONLY a complete result: `write_failed_row=False` and `complete_only=True` (a decline, an unreadable answer or a
+    flagged-but-populated answer writes nothing), and no Claude retry on a local timeout (no `fallback_events`, so no paid
+    call). A LegBot or broker error on a hop is caught, logged and counted `kept_after_failure`; the old row stays.
+    Raises TextSourceUnreachable / BrokerClientError when the planning reads fail (nothing asked, nothing written)."""
+    out: dict = {"planned": [], "regenerated": [], "kept_after_failure": [], "skipped_for_size": []}
+    resolved = await get_archived_version_transitions(bill_openstates_id, raise_if_unreachable=True)
+    if resolved is None:
+        return out
+    coverage = await get_bill_artifact_coverage_all_versions(
+        jurisdiction=jurisdiction, session_code=session_code, gov_id=gov_id,
+        broker_api_base=broker_api_base, broker_api_token=broker_api_token)
+    if coverage is None:
+        return out
+    complete_notes = set()
+    for entry in (coverage.get("versions") or []) + (coverage.get("unclassified_versions") or []):
+        row = (entry.get("artifacts") or {}).get("bill_changelog")
+        if row is not None and row.get("status") == "complete" and artifact_counts_as_present(row):
+            complete_notes.add(entry.get("version_note"))
+    todo = []
+    for transition in resolved["transitions"]:
+        note = transition["new_version_note"]
+        if note not in complete_notes:
+            continue
+        if len(transition["diff_source"]) > CHANGELOG_REDO_MAX_DIFF_CHARS:
+            out["skipped_for_size"].append(note)
+            continue
+        todo.append(transition)
+        out["planned"].append(note)
+    if dry_run or not todo:
+        return out
+    if hold is not None:
+        await hold()
+    for transition in todo:
+        note = transition["new_version_note"]
+        try:
+            result = await _dispatch_and_write_changelog(
+                bill_openstates_id=bill_openstates_id, jurisdiction=jurisdiction, session_code=session_code,
+                version_date=transition["new_version_date"], version_note=note,
+                old_bill_source=transition["old_bill_source"], diff_source=transition["diff_source"],
+                old_version_date=transition["old_version_date"], old_version_note=transition["old_version_note"],
+                broker_api_base=broker_api_base, broker_api_token=broker_api_token,
+                write_failed_row=False, complete_only=True)
+        except (LegBotDispatchError, BrokerClientError) as exc:
+            logger.warning("bill_changelog_regeneration_error_old_row_kept", bill_openstates_id=bill_openstates_id,
+                           version_note=note, error=str(exc))
+            out["kept_after_failure"].append(note)
+            continue
+        if result.get("status") == "complete":
+            out["regenerated"].append(note)
+        else:  # a decline, an unreadable answer, or "nothing to write": the old row is still there
+            logger.info("bill_changelog_regeneration_old_row_kept", bill_openstates_id=bill_openstates_id, version_note=note,
+                        status=result.get("status"))
+            out["kept_after_failure"].append(note)
+    return out
 
 
 async def dispatch_and_record_bill_artifact(

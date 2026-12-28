@@ -239,6 +239,20 @@ class BillArtifactGenerationRequest(BaseModel):
             "the per-bill count; with `dry_run` the same line is printed for a full sweep too."
         ),
     )
+    regenerate_changelog: bool = Field(
+        default=False,
+        description=(
+            "SYNC-304, opt-in. True: instead of filling what is missing, ask LegBot again for every hop of each LISTED bill whose "
+            "bill_changelog is already complete, and replace a row only with a clean new answer: a decline, an insufficient-"
+            "information, cut-off or unreadable answer, a timeout or an error keeps the old row (logged, counted "
+            "`changelog_hops_kept_after_failure`); no Claude retry; a hop whose diff is over the paid-backend size "
+            "(`CHANGELOG_REDO_MAX_DIFF_CHARS`) is skipped and counted (`changelog_hops_skipped_for_size`). Needs "
+            "artifact_types ['bill_changelog'], include_* false, a non-empty `bill_candidates` list (ddp-sync cannot read when a "
+            "comparison changed, so the caller names the bills) and a session api-v3 flags current: else 400 before anything "
+            "is read. One jurisdiction per run. `dry_run` lists the hops (`changelog_hops_planned`) and asks LegBot nothing. A "
+            "background run of this is never resumed after a restart."
+        ),
+    )
     background: bool = Field(
         default=False,
         description=(
@@ -400,6 +414,7 @@ async def trigger_bill_artifact_generation(
         bill_candidates=bill_candidates,
         require_trigger_enabled=x_ddp_automated_trigger,
         full_sweep=body.full_sweep,
+        **({"regenerate_changelog": True} if body.regenerate_changelog else {}),  # SYNC-304: absent unless asked
     )
 
     if body.background:
