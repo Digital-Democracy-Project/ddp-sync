@@ -226,6 +226,7 @@ async def trigger_scraper_session_pipeline(
     bill_candidates: list[dict] | None = None,
     require_trigger_enabled: bool = True,
     full_sweep: bool = False,
+    regenerate_changelog: bool = False,
 ) -> dict[str, Any]:
     """Overlap-safe entry point for both an automated scraper/archive-
     completion caller AND (OPEN-290) a manual dispatch via
@@ -248,6 +249,9 @@ async def trigger_scraper_session_pipeline(
     full_sweep (SYNC-281): force this run to be a full sweep (every bill of the session checked one by one) instead of
     working only on the broker's bulk list. Without it a run is a sweep only when the session's last finished sweep is
     older than `bill_artifact_full_sweep_days` (see `_candidate_mode`); the result's `candidate_mode` says which it was.
+
+    regenerate_changelog (SYNC-304): the opt-in regeneration of complete bill_changelog rows for the listed bills; passed to
+    run_legbot_pipeline unchanged (its docstring has the rules; a request it refuses comes back as `invalid_request`).
 
     Never raises: mirrors run_votebot_eval's own "always return a dict,
     caller decides what to do with success=False" convention, since this is
@@ -367,6 +371,7 @@ async def trigger_scraper_session_pipeline(
             # SYNC-178: require_trigger_enabled is the automated caller's flag (the archive hook, EC2's call)
             started_by="automated, after an archive" if require_trigger_enabled else "manual trigger",
             candidate_mode=candidate_mode,
+            **({"regenerate_changelog": True} if regenerate_changelog else {}),
         )
         await _record_full_sweep(redis_store, jurisdiction_iso2, session_code, result, limit=limit, dry_run=dry_run)
         logger.info(
@@ -450,7 +455,8 @@ RESUME_MAX_BILL_CANDIDATES = 2000  # a caller-supplied bill list is kept in the 
 def session_run_request(*, artifact_types: list[str], include_org_research: bool, limit: int | None,
                         include_concept_statements: bool, include_policy_statement: bool, retry_failed: bool, dry_run: bool,
                         bill_candidates: list[dict] | None, require_trigger_enabled: bool,
-                        environment: str | None, full_sweep: bool = False) -> dict[str, Any]:
+                        environment: str | None, full_sweep: bool = False,
+                        regenerate_changelog: bool = False) -> dict[str, Any]:
     """What a background run was asked to do, as saved in its record (SYNC-211). `resumable` is False, with the reason, for a
     dry run (it writes nothing, so there is nothing to bring back) and for a bill list over RESUME_MAX_BILL_CANDIDATES."""
     request: dict[str, Any] = {
@@ -462,7 +468,9 @@ def session_run_request(*, artifact_types: list[str], include_org_research: bool
         "full_sweep": full_sweep,  # SYNC-281: the request, never the bulk list: a resumed run works its list out again
         "resumable": True, "not_resumable_because": None,
     }
-    if dry_run:
+    if regenerate_changelog:  # SYNC-304: a restart must never start a regeneration again by itself (a person's go each time)
+        request.update(resumable=False, not_resumable_because="a changelog regeneration is never resumed")
+    elif dry_run:
         request.update(resumable=False, not_resumable_because="a dry run is never resumed")
     elif bill_candidates is not None and len(bill_candidates) > RESUME_MAX_BILL_CANDIDATES:
         request.update(bill_candidates=None, resumable=False,

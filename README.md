@@ -288,6 +288,18 @@ The `/sync/unified` endpoint accepts optional `target` and `all_sessions` parame
 
 `/trigger/bill-status-sync` accepts query params: `all_sessions` (bool), `jurisdiction` (str)
 
+**Regenerating complete changelogs (SYNC-304, opt-in).** `POST /trigger/bill-artifact-generation` with `"regenerate_changelog": true`
+asks LegBot again for every hop of each bill in `bill_candidates` whose stored `bill_changelog` is already `complete` (the normal run and
+`retry_failed` never do: BROKER-130). Use it after a comparison fix, one state and one current session per run, **dry run first**
+(`"dry_run": true` lists the hops as `changelog_hops_planned` and calls LegBot for nothing). The bill list is yours to give: ddp-sync
+cannot read when a comparison changed. The request must be `artifact_types: ["bill_changelog"]` with every `include_*` false and a
+non-empty `bill_candidates`, or it answers 400 before reading anything (so does a session api-v3 does not flag current). A row is replaced
+only by a clean new answer; a decline, insufficient information, an unreadable or cut-off reply, a timeout or any error leaves the old
+row (logged, `changelog_hops_kept_after_failure`), and a hop whose diff is over the paid-backend size (34,200 characters) is skipped
+(`changelog_hops_skipped_for_size`), so the run makes no paid call. The run-end line `session_pipeline_run_end` carries the
+regenerated / kept-after-failure / skipped-for-size counts. A regeneration is never resumed after a restart. Needs a ddp-sync restart
+onto the SYNC-304 code before first use.
+
 `/trigger/bill-artifact-generation` with `"background": true` (SYNC-162) answers **202** with a `run_id` at once and runs the
 same pass afterwards (same overlap lock, same result); `GET /trigger/bill-artifact-generation/{run_id}` returns its record
 (`queued` / `running` / `completed` / `partial` / `failed` / `lost`, the wrapper's `error`, and the run's counts; a list in the result is

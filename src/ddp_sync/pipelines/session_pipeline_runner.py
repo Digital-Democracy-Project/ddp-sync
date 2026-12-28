@@ -67,6 +67,7 @@ from ddp_sync.pipelines.bill_artifact_generation import (
     generate_and_store_bill_artifact,
     generate_and_store_bill_changelog,
     is_model_decline,
+    regenerate_complete_changelogs,
 )
 from ddp_sync.pipelines.bulk_candidates import build_bulk_candidates, bulk_kinds_for
 from ddp_sync.pipelines.bill_organization_position_research import (
@@ -728,6 +729,36 @@ async def _changelog_fully_covered(
     )
 
 
+async def _regenerate_changelog_bill(result: dict, candidate: dict, *, jurisdiction_iso2: str, session_code: str, dry_run: bool,
+                                     bill_slot: _BillSlot | None, broker_api_base: str | None,
+                                     broker_api_token: str | None) -> None:
+    """SYNC-304: fill `result` from `regenerate_complete_changelogs` for one bill. The hops go in `changelog_hops_planned` /
+    `_regenerated` / `_kept_after_failure` / `_skipped_for_size` (version notes); a dry run lists `planned` and asks nothing. A
+    bill that regenerated a hop counts as generated; one with a hop kept after a failure also lands in `artifacts_failed` (the
+    old row stands), and a failed planning read does too, with the error. Never raises."""
+    gov_id = candidate["gov_id"]
+    try:
+        out = await regenerate_complete_changelogs(
+            bill_openstates_id=candidate["bill_openstates_id"], jurisdiction=jurisdiction_iso2, session_code=session_code,
+            gov_id=gov_id, dry_run=dry_run, hold=bill_slot.hold if bill_slot is not None else None,
+            broker_api_base=broker_api_base, broker_api_token=broker_api_token)
+    except _RunStopped:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- one bill's failed read must not stop the run; nothing was written for it
+        logger.warning("session_pipeline_changelog_regeneration_failed", gov_id=gov_id, error=str(exc))
+        result["artifacts_failed"].append("bill_changelog")
+        result["error"] = f"changelog_regeneration_failed: {exc}"[:300]
+        if isinstance(exc, BrokerClientError):
+            result["dependency_failure"] = "broker"
+        return
+    for key in ("planned", "regenerated", "kept_after_failure", "skipped_for_size"):
+        result[f"changelog_hops_{key}"] = out[key]
+    if out["regenerated"] or (dry_run and out["planned"]):
+        result["artifacts_generated"].append("bill_changelog")
+    if out["kept_after_failure"]:
+        result["artifacts_failed"].append("bill_changelog")
+
+
 async def _process_bill_inner(
     candidate: dict,
     *,
@@ -748,8 +779,12 @@ async def _process_bill_inner(
     force_org_research: bool = False,
     bill_slot: _BillSlot | None = None,
     report_unresolved_version: bool = False,
+    regenerate_changelog: bool = False,
 ) -> dict:
-    """`report_unresolved_version` (SYNC-288): set only by the staff one-bill run (`run_single_bill_full`). A bill whose current
+    """`regenerate_changelog` (SYNC-304): set only by a run that asked for it (run_legbot_pipeline checks the request). The bill
+    then gets ONLY the regeneration of its complete changelog hops (`_regenerate_changelog_bill`), none of the normal per-type logic.
+
+    `report_unresolved_version` (SYNC-288): set only by the staff one-bill run (`run_single_bill_full`). A bill whose current
     version identity cannot be read is then reported as unresolved (`artifacts_unresolved`, `error` "no_version_identity: ...") for
     a real run and a dry run alike, instead of every requested type landing in `artifacts_failed` with no error. The session walk
     never sets it, so its counts, its log lines and `artifacts_failed` are exactly as before."""
@@ -875,6 +910,13 @@ async def _process_bill_inner(
                     reason=empty_reason)
         _log_bill_skipped(run_id, gov_id, f"empty_bill:{empty_reason}")
         result["skipped_empty_bill"] = empty_reason
+        result["duration_seconds"] = time.monotonic() - bill_started
+        return result
+
+    if regenerate_changelog:  # SYNC-304: nothing below (coverage gate, other types, org research) applies to this run
+        await _regenerate_changelog_bill(
+            result, candidate, jurisdiction_iso2=jurisdiction_iso2, session_code=session_code, dry_run=dry_run,
+            bill_slot=bill_slot, broker_api_base=broker_api_base, broker_api_token=broker_api_token)
         result["duration_seconds"] = time.monotonic() - bill_started
         return result
 
@@ -1374,8 +1416,16 @@ async def run_legbot_pipeline(
     bill_candidates: list[dict] | None = None,
     started_by: str = "trigger",
     candidate_mode: str = "full_sweep",
+    regenerate_changelog: bool = False,
 ) -> dict:
     """Fill in whatever's missing, for every bill in one jurisdiction/session.
+
+    regenerate_changelog (SYNC-304, opt-in, default off): instead of filling what is missing, ask LegBot again for the hops of
+    each listed bill whose bill_changelog is already COMPLETE, and replace a row only with a clean new answer
+    (`bill_artifact_generation.regenerate_complete_changelogs`). Needs `artifact_types == ["bill_changelog"]`, no other step, an
+    explicit `bill_candidates` list (the opt-in list: ddp-sync cannot read when a comparison changed, see primitives.md) and a
+    current session of the jurisdiction; anything else is a ValueError before any read. The summary then also carries
+    `changelog_hops_planned`, `_regenerated`, `_kept_after_failure` and `_skipped_for_size` (hop counts).
 
     candidate_mode (SYNC-281): "bulk" works only on the bills the broker's needs-work list names (pipelines/bulk_candidates.py);
     "full_sweep" (the default, what every run did before) lists and checks every bill of the session. A bulk run that cannot
@@ -1595,6 +1645,10 @@ async def run_legbot_pipeline(
     unrecognized = set(artifact_types) - ALL_ARTIFACT_TYPES
     if unrecognized:
         raise ValueError(f"Unrecognized artifact_types: {sorted(unrecognized)}")
+    if regenerate_changelog:
+        await _check_changelog_regeneration_request(
+            jurisdiction_iso2, session_code, artifact_types, include_org_research, include_concept_statements,
+            include_policy_statement, bill_candidates)
     if bill_candidates is not None:
         # SYNC-63 /pm-review: fail loudly and early on a malformed
         # caller-supplied list, before any dispatch -- the alternative is a
@@ -1748,6 +1802,7 @@ async def run_legbot_pipeline(
                     broker_api_token=broker_api_token,
                     requested_via=f"session run ({started_by})",
                     bill_slot=bill_slot,
+                    **({"regenerate_changelog": True} if regenerate_changelog else {}),
                 )
             except _RunStopped:
                 bill_result = _not_started_result(candidate, breaker.reason)
@@ -1828,6 +1883,9 @@ async def run_legbot_pipeline(
     if include_policy_statement:  # SYNC-196: the run-level failure report; other runs' summaries are unchanged
         summary.update(status=status, bills_failed=failed_bills, bills_not_started=not_started,
                        stopped_early=breaker.reason, first_failure=breaker.first_failure)
+    if regenerate_changelog:  # SYNC-304: hop counts (a changelog is one row per hop); other runs' summaries are unchanged
+        summary.update({f"changelog_hops_{key}": sum(len(r.get(f"changelog_hops_{key}") or []) for r in results)
+                        for key in ("planned", "regenerated", "kept_after_failure", "skipped_for_size")})
     logger.info(
         "session_pipeline_run_end",
         run_id=run_id,
@@ -1848,7 +1906,8 @@ async def run_legbot_pipeline(
         bills_changelog_not_possible=summary["bills_changelog_not_possible"],
         artifacts_declined=summary["artifacts_declined"],
         artifacts_failed=summary["artifacts_failed"],
-        **{k: v for k, v in summary.items() if k.startswith("claude_fallback") or k.startswith("skipped_empty_")},
+        **{k: v for k, v in summary.items() if k.startswith("claude_fallback") or k.startswith("skipped_empty_")
+           or k.startswith("changelog_hops_")},
     )
     if not dry_run:
         await _alert_empty_skips(run_id, jurisdiction_iso2, session_code, bills_considered, skipped_by_reason, skipped_bills)
@@ -1942,6 +2001,25 @@ def _log_bill_skipped(run_id: str | None, gov_id: str, reason: str, **extra) -> 
     beside the older, differently named events (`skipped_empty_bill`, `session_pipeline_ensure_bill_failed`, ...), which are
     unchanged. A bill that was never listed cannot be logged here: it never reached this code."""
     logger.info("session_pipeline_bill_skipped", run_id=run_id, gov_id=gov_id, reason=reason, **extra)
+
+
+async def _check_changelog_regeneration_request(
+    jurisdiction_iso2: str, session_code: str, artifact_types: list[str], include_org_research: bool,
+    include_concept_statements: bool, include_policy_statement: bool, bill_candidates: list[dict] | None,
+) -> None:
+    """SYNC-304: a regeneration run is refused (ValueError, before any bill is read) unless it is exactly: bill_changelog alone,
+    an explicit bill list, and a session api-v3 flags current for the jurisdiction (an empty answer = cannot tell = refused)."""
+    if list(artifact_types) != ["bill_changelog"] or include_org_research or include_concept_statements or include_policy_statement:
+        raise ValueError("regenerate_changelog needs artifact_types ['bill_changelog'] and no other step")
+    if not bill_candidates:
+        raise ValueError("regenerate_changelog needs an explicit, non-empty bill_candidates list: ddp-sync cannot read which "
+                         "comparisons changed, so the caller names the bills")
+    from ddp_sync.ingestion.sources.openstates import OpenStatesSource
+
+    current = await OpenStatesSource().get_current_session_identifiers(jurisdiction_iso2)
+    if session_code not in current:
+        raise ValueError(f"regenerate_changelog is for a current session only: {session_code!r} is not one of "
+                         f"{jurisdiction_iso2.upper()}'s current sessions ({current or 'could not be read'})")
 
 
 async def _list_session_candidates(
