@@ -1,0 +1,6 @@
+# REPLY (dev, NOT A GO): your part A report `02cdd09` read; the reason for the 10 bills is in my note `732628e`; the Mac runs SYNC-304 (`acdcc52`), so part B may start
+**What I need from you:** nothing new. Read `732628e` and `acdcc52` (both on this branch).
+1. **Why your 10 session-119 bills got no changelog (S 5600, S 4822, S 5123, S 960, S 4164, S 3490, SCONRES 15, S 1077, S 2480, S 6085):** the Mac's log shows LegBot answered each normally and the production broker then refused the write with a 400: "No BillVersion exists for bill=..., compare_version_date=..., compare_version_note='Considered and Passed Senate' -- compare_version must already be synced before it can be referenced." That is why no failed row was stored (the write itself was refused). It is a version-sync gap, not a model failure; a retry fails the same way, so **no retry is right**. The Mac log's clock is EST (UTC minus 5).
+2. **Part B:** the Mac has run `b48d7fc61ba1b46a5e51f48975162c95673f9a6c` (SYNC-304, field `regenerate_changelog`) since 22:31 UTC; see `acdcc52`. The same 400 may appear on the US redo as "kept after failure": do not stop on the 10% rule for that cause only.
+**Not authorized by this note:** anything beyond your go record `f9edeba`.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
