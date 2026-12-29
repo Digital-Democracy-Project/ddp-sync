@@ -351,7 +351,9 @@ class SyncSettings:
     # logs a WARNING `bulk_candidate_under_inclusion` if any needs work (a finding for the broker route). 0 = off.
     bill_artifact_bulk_audit_bills: int = 50
     # SYNC-281: default OFF. When on, a bulk run and a dry run also read api-v3's latest version of every bill of the session
-    # (`GET /ddp/legbot/latest-versions`, OPEN-1788) and add a bill whose latest upstream version differs from the broker's.
+    # (`GET /ddp/legbot/latest-versions`, OPEN-1788; the api-v3 route has been live since 2026-12-21) and add a bill whose
+    # latest upstream version differs from the broker's. To turn it on: set the host environment value
+    # `BILL_ARTIFACT_UPSTREAM_PAIRING_ENABLED=true` and restart, after one dry run.
     bill_artifact_upstream_pairing_enabled: bool = False
     # SYNC-199: a draft under the cutoff whose closest Policies score at least the floor goes to LegBot's resolve_policy with
     # the top `shortlist` of them (at most 5). 0 (the default) = the judge is off and the step is exactly as before: it is
@@ -537,15 +539,15 @@ class SyncSettings:
 
     # OPEN-275: independent enable flag for the pre-dispatch replica-freshness check
     # (services/replica_freshness.py, ddp-infra PLAN-rds-local-postgres-replication.md §5/§7.7).
-    # Defaults to disabled: this check requires a live RDS logical-replication subscription and a
-    # resolvable RDS dispatch-time credential (plan §3.4 item 3), neither of which exist yet as of
-    # this ticket (RDS's own wal_level is still "replica", not "logical" -- OPEN-271) -- enabling
-    # this before that infrastructure is live would fail every single bill dispatch closed. Turn
-    # on only once the replication rollout (OPEN-269's epic) reaches the point of trusting a real
-    # jurisdiction's dispatch (plan §6 step 7/OPEN-276).
+    # The code default stays disabled; the host environment decides. It is ON on the host that runs LegBot (the Mac) and
+    # OFF on the production EC2 host. The logical-replication subscription it needed exists (OPEN-269/271/275 are Done; the
+    # Mac's replica has run as a subscription since mid-December). Turning it on needs an RDS dispatch-time credential on
+    # the host (plan §3.4 item 3): without one every bill dispatch fails closed. The replica health script (OPEN-274) has
+    # never run live. Whether to keep the per-bill RDS check or delete it is open on SYNC-312 (default if undecided by
+    # 2027-01-15: delete it).
     replica_freshness_check_enabled: bool = False
 
-    # OPEN-289 follow-up (2026-09-13, Ramon's call, during the FL 2026E production-path
+    # Follow-up of 2026-09-13 (Ramon's call, during the FL 2026E production-path
     # test): independent override for JUST the RDS content-hash round-trip inside the
     # freshness check (services/replica_freshness.py) -- deliberately NOT the same flag as
     # replica_freshness_check_enabled above, even though that field's own docstring
