@@ -783,8 +783,26 @@ async def _trigger_legbot_session_via_mac_wireguard(
         logger.warning("archiver_triggered_legbot_wireguard_result", jurisdiction=jurisdiction_iso2,
                        session_code=session_code, result=result)
     else:
-        await _wireguard_trigger_failed(jurisdiction_iso2, session_code,
-                                        f"the Mac's LegBot run ended without success: {error or result!r}"[:500])
+        await _wireguard_trigger_failed(jurisdiction_iso2, session_code, _mac_run_ending_text(error, result))
+
+
+def _mac_run_ending_text(error: str | None, result: Any) -> str:
+    """The alert's sentence for a Mac run that ended without success. SYNC-314: a run with no error whose summary carries the
+    SYNC-259 counts says what they are (bills LegBot answered with insufficient_information for every piece although their
+    text exists, bills whose text source did not answer) instead of printing the raw summary. Wording only: when it alerts and
+    every other ending are unchanged."""
+    if not error and isinstance(result, dict):
+        no_answer = result.get("bills_all_not_applicable_with_text") or 0
+        unreachable = result.get("bills_text_source_unreachable") or 0
+        parts = []
+        if no_answer:
+            parts.append(f"{no_answer} bills got nothing though their text exists (all artifacts insufficient_information)")
+        if unreachable:
+            parts.append(f"{unreachable} bills could not be read because the text source did not answer")
+        if parts:
+            return (f"the Mac's LegBot run ended {result.get('status') or 'without success'}: " + "; ".join(parts)
+                    + f" (of {result.get('bills_considered', '?')} bills considered)")[:500]
+    return f"the Mac's LegBot run ended without success: {error or result!r}"[:500]
 
 
 async def _wireguard_trigger_failed(jurisdiction_iso2: str, session_code: str, error: str) -> None:
