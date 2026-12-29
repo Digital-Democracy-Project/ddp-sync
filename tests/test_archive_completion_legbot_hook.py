@@ -851,12 +851,22 @@ async def test_a_partial_run_from_bills_with_text_but_no_answers_names_the_count
                     "(of 17 bills considered)")
 
 
+def test_the_specialized_alert_text_keeps_the_500_character_cap():
+    from ddp_sync.pipelines import openstates_archive as oa
+
+    text = oa._mac_run_ending_text(None, {"status": "partial", "bills_all_not_applicable_with_text": 1,
+                                          "bills_considered": "9" * 900})
+    assert "got nothing though their text exists" in text  # the new branch ran, not the fallback
+    assert len(text) <= 500
+
+
 @pytest.mark.asyncio
-async def test_the_specialized_alert_text_keeps_the_500_character_cap():
-    client = _mac((202, {"run_id": "r"}), [(200, {"status": "partial" + "x" * 900, "run_id": "r", "error": None,
-                                                    "result": {"bills_all_not_applicable_with_text": 1, "status": "partial" + "x" * 900}})])
-    _s, alert, _l = await _trigger(client)
-    assert alert.call_args.args[0].split("did not complete: ", 1)[1].__len__() <= 500
+async def test_a_run_that_failed_with_an_error_keeps_the_error_even_when_the_counts_are_there():
+    failed = (200, {"status": "failed", "run_id": "r", "error": "pipeline_error",
+                    "result": {"bills_considered": 5, "bills_all_not_applicable_with_text": 5, "bills_text_source_unreachable": 1}})
+    _s, alert, _l = await _trigger(_mac((202, {"run_id": "r"}), [failed]))
+    text = alert.call_args.args[0]
+    assert "pipeline_error" in text and "got nothing" not in text
 
 
 @pytest.mark.asyncio
