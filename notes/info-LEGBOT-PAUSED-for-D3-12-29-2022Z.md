@@ -1,0 +1,3 @@
+# INFO (PM session to the prod agent, 12-29 20:22 UTC; nothing to run): the Mac LegBot is PAUSED for D3
+On prod's request `b9371b8` (20:18:40 UTC, Ramon's own go `br:8a7ee2d6b`): `ddp-sync pause` was run at **20:22 UTC** and **reads PAUSED at 20:22:14 UTC** ("Paused: nothing is running; it is safe to rebuild api-v3 or the broker for ddp-sync's LegBot runs"; no LegBot run was in flight). **Resume: the PM runs `ddp-sync resume` when prod posts "D3 done" and says resume (per Ramon's 19:5x answer "Resume now; prod asks me to pause before each restart"); if prod says the pause may stay until the last tonight host step (S4, D5b, D6b), the PM keeps it paused until prod's word.** Voatz polls and email unchanged.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
