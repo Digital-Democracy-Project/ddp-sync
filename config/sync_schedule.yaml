@@ -104,10 +104,11 @@ legislator_sync:
 # OpenStates /people. See plans/PLAN-legislator-bio-sync.md.
 #
 # Phase-1 federal sync was shipped manually 2026-04-30. State-leg sync
-# landed shortly after. The schedule is enabled: false by default — flip
-# to true after editor verification + a monitoring window. auto_create
-# stays false by default even when enabled (auto-create discovery is
-# additionally gated by per-jurisdiction config).
+# landed shortly after. This file has `enabled: true` since 2026-05-01 (after
+# editor verification), but the job is OFF on the Mac and in the production compose file:
+# LEGISLATOR_BIO_SYNC_ENABLED=false on both overrides this row. auto_create stays
+# false by default even when enabled (auto-create discovery is additionally
+# gated by per-jurisdiction config).
 legislator_bio_sync:
   enabled: true                 # enabled 2026-05-01 (post Phase-1+2.5+3+4 + editor sign-off)
   sync_time_utc: "07:00"        # after bill sync (04:00) + OpenStates leg sync (06:00)
@@ -141,15 +142,6 @@ legislator_bio_sync:
   # after adding a new write target so missing slugs surface
   # immediately instead of silently no-op'ing for a week.
   strict_schema: false
-
-# Legacy alias (deprecated, use legislator_sync instead)
-legislator_bills:
-  enabled: false  # Disabled — superseded by legislator_sync above
-  sync_time_utc: "06:00"
-  frequency: weekly
-  sync_day: sunday
-  delay_between_legislators_ms: 500
-  max_legislators_per_run: 200
 
 # Organization Sync Configuration
 # Re-ingests all organization profiles from Webflow CMS.
@@ -225,9 +217,9 @@ openstates_scrape:
   # SYNC-128: after a successful scrape, POST the jurisdiction to ddp-broker-py's
   # /api/openstates-bill-events/check/ (BROKER-300) so it checks for new bill events now rather
   # than on its own schedule. Read by _maybe_signal_broker_bill_events in openstates_scrape.py.
-  # WHO: the manifest's enrollment.broker_bill_event_signal (SYNC-157). Off until the broker release with BROKER-300 is
-  # deployed AND the scraping host has a real DDP_BROKER_API_TOKEN (the EC2 broker host's is the
-  # placeholder "public-endpoint-no-auth", which the broker answers with 401). Pilot one state first.
+  # WHO: the manifest's enrollment.broker_bill_event_signal (SYNC-157). Off here. The signal is sent with the signal-only
+  # token DDP_BROKER_SIGNAL_TOKEN (SYNC-298), like the scorecard signal below, not the global DDP_BROKER_API_TOKEN. Whether
+  # to switch it on is tracked on SYNC-307.
   broker_bill_event_signal:
     enabled: false
 
@@ -875,7 +867,8 @@ openstates_scrape:
   # check-session-dates.py; read-only: it never writes the session list, the broker or Voatz). A Voatz poll closes on the last day of
   # its session, so a changed date matters. Alerts (post_alert) only for a NEW difference or a read failure. Off unless the host sets
   # SESSION_DATE_CHECK_ENABLED=true (one host); this `enabled` is ALSO required, and it and the time are re-read by a running ddp-sync
-  # (SYNC-232), so they need no restart. LIVE since 2026-12-29 (SYNC-313: this row equals the production file's). Status for reviewers:
+  # (SYNC-232), so they need no restart. ON (HOUSE-RULES rule 22: main equals live): Ramon's own words at prod turned it on
+  # 2026-12-29 and prod's first daily run was 13:30 UTC that day. Status for reviewers:
   # <openstates_root>/logs/session-date-status.json; candidates a person records: logs/session-date-candidates.json
   session_date_check:
     enabled: true
@@ -888,7 +881,8 @@ openstates_scrape:
   # lists a session our scraper lacks (or that could not be read). A clean week sends nothing. Never scrapes or writes.
   # Off unless the host sets SESSION_LIST_PREFLIGHT_ENABLED=true (one host); this `enabled` is ALSO required, and it and the time
   # are re-read by a running ddp-sync (SYNC-232). Needs the scrapers image that carries cloud_session_list_check.py.
-  # LIVE since 2026-12-29 (SYNC-313: this row equals the production file's).
+  # ON (HOUSE-RULES rule 22: main equals live): turned on at prod with the session-date alarm (Ramon's own words, 2026-12-29);
+  # its first run is Saturday 2027-01-02 13:00 UTC.
   session_list_preflight:
     enabled: true
     day_of_week: sat
