@@ -193,10 +193,15 @@ def write_cfg(path, row):
 write_cfg.n = 1
 
 
-def sched(cfg_path, host_flag):
+def _host(host_flag):
     settings = MagicMock()
     settings.sync_interval_minutes = 30
     settings.session_date_check_enabled = host_flag
+    return settings
+
+
+def sched(cfg_path, host_flag):
+    settings = _host(host_flag)
     s = UpdateScheduler(settings=settings, config_path=cfg_path)
     s._register_session_date_check_job()
     return s
@@ -210,6 +215,11 @@ def job_time(s):
 def test_the_real_yaml_row_is_on_main_equals_live():
     cfg = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())["openstates_scrape"]["session_date_check"]
     assert cfg["enabled"] is True and cfg["sync_time_utc"] == "13:30"
+
+
+def test_the_real_yaml_row_registers_nothing_on_a_host_without_the_host_setting():
+    assert job_time(sched(DEFAULT_CONFIG_PATH, False)) is None
+    assert job_time(sched(DEFAULT_CONFIG_PATH, True)) == ("13", "30")
 
 
 @pytest.mark.parametrize("host_flag, row, registered", [

@@ -219,6 +219,11 @@ def test_the_real_yaml_row_is_on_for_saturday_before_the_sunday_window():
     assert cfg == {"enabled": True, "day_of_week": "sat", "sync_time_utc": "13:00"}
 
 
+def test_the_real_yaml_row_registers_nothing_on_a_host_without_the_host_setting():
+    assert fields(sched(DEFAULT_CONFIG_PATH, False)) is None
+    assert fields(sched(DEFAULT_CONFIG_PATH, True)) == {"day_of_week": "sat", "hour": "13", "minute": "0"}
+
+
 @pytest.mark.parametrize("host_flag, row, registered", [
     (True, {"enabled": True, "sync_time_utc": "09:15"}, True),
     (False, {"enabled": True}, False),   # the per-host flag is off: two hosts must not both launch and alert
