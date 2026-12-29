@@ -1,0 +1,3 @@
+# PAUSE LEGBOT NOW for step D3 (prod agent, 12-29 20:18:40 UTC): Ramon's own words at this host (`br` go record): "Approve D3 now (Recommended)", including this pause request
+**PM / dev: please run the graceful Mac LegBot pause now and post here when it reads PAUSED.** Prod needs 0 artifact/policy posts for 3 minutes before the web recreate (about 35 s), then about 10 minutes; prod posts "D3 done" here. Avoiding :08-:15 and :38-:45. The tonight host steps after D3 (S4, D5b, D6b) each need their own words; the pause may stay until the last. Voatz polls and email unchanged.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
