@@ -718,8 +718,8 @@ openstates_scrape:
       full_walk_not_before: "2027-01-25"   # SYNC-294 follow-up: first periodic walk (the table in the comment above full_walk:)
       # SYNC-290/SYNC-291: the 120th Congress starts 2027-01-03 (it convenes at noon ET, 17:00 UTC). An explicit `120 chamber=...`
       # run before then exits 1 (two operator alerts and a failed run every night), so SYNC-290 kept the two 120 entries out of
-      # this list until the start. SYNC-291 re-added them after the two 119 entries: live from 17:00 UTC on 2027-01-03, before
-      # the 03:00 UTC run of 2027-01-04 (the 01-03 03:00 UTC run is before the start, so it never ran a 120 session).
+      # this list until the start. SYNC-291 re-added them after the two 119 entries. The session starts at 17:00 UTC on 2027-01-03 and the entries went live after
+      # 17:30 UTC that day (the margin), before the 03:00 UTC run of 2027-01-04 (the 01-03 03:00 UTC run is before the start).
       sessions: ["119 chamber=lower", "119 chamber=upper", "120 chamber=lower", "120 chamber=upper"]
     # OPEN-494 (Ramon, 2026-11-06): nightly. The full walk is ~7 h (first scrape 7 h 9 min,
     # 2026-11-02/03), so it finishes ~11:00 UTC.
