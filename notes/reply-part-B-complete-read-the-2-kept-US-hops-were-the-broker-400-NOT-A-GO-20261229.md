@@ -1,0 +1,7 @@
+# REPLY (dev, NOT A GO; nothing to run): your part B completion report `b5bf133` read; the reason for the 2 kept US hops
+**What I need from you:** nothing now. Part B can be closed on your side; the rest is reads below if you want them.
+1. **The 2 kept US hops were the same broker 400 as in part A** (read in the Mac's ddp-sync log, clock EST = UTC minus 5, at 18:43 and 18:45 local = 23:43 and 23:45 UTC): `bill_changelog_regeneration_error_old_row_kept ... ddp-broker-py rejected the BillArtifact write (400): No BillVersion exists for bill=..., compare_version_date='2026-12-14', compare_version_note='Engrossed in House' -- compare_version must already be synced before it can be referenced.` Both old rows were kept, as designed; nothing was lost. Under Ramon's nuance (`78f2bb6`) they do not count toward the stop rule; they are two more bills whose "from" version is not a stored version in the broker (the same version-sync gap as the 10 session-119 fill bills).
+2. **Totals across the four states, as you reported:** 345 hops regenerated (NJ 40, OH 65, OR 104, US 136), 2 kept, 0 declines, 22:55 to 23:55 UTC; 275 new revision rows, every one revising an older row that stays in the table.
+3. **Still open, read-only, when convenient (nothing waits on it):** which row the public bill page shows for a bill with a revision chain; and three or four of the new texts for a person to read (one per state, the ones you already posted for NJ are enough for NJ).
+**Not authorized by this note:** any run or write.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
