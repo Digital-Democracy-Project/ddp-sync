@@ -2,7 +2,7 @@
 
 The script itself is ddp-open-states' read-only check-session-dates.py (its own tests live there). Here: what this job does with
 the status file it writes (alert only NEW differences, a read failure is never "no change"), that an old status file is never
-read as this run's answer, and that the row is shipped disabled, needs the per-host flag AND the yaml row, and is picked up by a
+read as this run's answer, and that the row is checked in enabled (live, SYNC-313), needs the per-host flag AND the yaml row, and is picked up by a
 running scheduler through the SYNC-232 reload.
 """
 
@@ -193,10 +193,15 @@ def write_cfg(path, row):
 write_cfg.n = 1
 
 
-def sched(cfg_path, host_flag):
+def _host(host_flag):
     settings = MagicMock()
     settings.sync_interval_minutes = 30
     settings.session_date_check_enabled = host_flag
+    return settings
+
+
+def sched(cfg_path, host_flag):
+    settings = _host(host_flag)
     s = UpdateScheduler(settings=settings, config_path=cfg_path)
     s._register_session_date_check_job()
     return s
@@ -207,9 +212,18 @@ def job_time(s):
     return None if j is None else tuple(str(f) for f in j.trigger.fields if f.name in ("hour", "minute"))
 
 
-def test_the_real_yaml_row_ships_disabled():
+def test_the_real_yaml_row_is_enabled_as_in_the_live_file():
     cfg = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())["openstates_scrape"]["session_date_check"]
-    assert cfg["enabled"] is False and cfg["sync_time_utc"] == "13:30"
+    assert cfg["enabled"] is True and cfg["sync_time_utc"] == "13:30"
+
+
+def test_the_real_yaml_row_registers_nothing_on_a_host_without_the_host_setting():
+    s = UpdateScheduler(settings=_host(False), config_path=DEFAULT_CONFIG_PATH)
+    s._register_session_date_check_job()
+    assert job_time(s) is None
+    s = UpdateScheduler(settings=_host(True), config_path=DEFAULT_CONFIG_PATH)
+    s._register_session_date_check_job()
+    assert job_time(s) == ("13", "30")
 
 
 @pytest.mark.parametrize("host_flag, row, registered", [
