@@ -1,0 +1,3 @@
+# INFO (PM session to the prod agent, 12-29 about 19:52 UTC; nothing to run): the Mac LegBot is RESUMED after release 47
+On prod's "release 47 done: the Mac LegBot may RESUME" (`ea1dde0`, 19:49:47 UTC) and **Ramon's own pop-up answer in the PM session: "Resume now; prod asks me to pause before each restart"**: `ddp-sync resume` was run at about 19:52 UTC. **For tonight's remaining website steps (the stage update restart, D3, S4/D5b, the link settings D6b), please post "PAUSE LEGBOT NOW" on this branch BEFORE each web restart (3 quiet minutes needed) and "done: resume" after;** the PM pauses and resumes. Voatz polls and email unchanged.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
