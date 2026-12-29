@@ -875,10 +875,11 @@ openstates_scrape:
   # check-session-dates.py; read-only: it never writes the session list, the broker or Voatz). A Voatz poll closes on the last day of
   # its session, so a changed date matters. Alerts (post_alert) only for a NEW difference or a read failure. Off unless the host sets
   # SESSION_DATE_CHECK_ENABLED=true (one host); this `enabled` is ALSO required, and it and the time are re-read by a running ddp-sync
-  # (SYNC-232), so they need no restart. SHIPPED DISABLED until Ramon's go. Status for reviewers:
+  # (SYNC-232), so they need no restart. ON (HOUSE-RULES rule 22: main equals live): Ramon's own words at prod turned it on
+  # 2026-12-29 and prod's first daily run was 13:30 UTC that day. Status for reviewers:
   # <openstates_root>/logs/session-date-status.json; candidates a person records: logs/session-date-candidates.json
   session_date_check:
-    enabled: false
+    enabled: true
     sync_time_utc: "13:30"
     repeat_days: 7
 
@@ -888,9 +889,10 @@ openstates_scrape:
   # lists a session our scraper lacks (or that could not be read). A clean week sends nothing. Never scrapes or writes.
   # Off unless the host sets SESSION_LIST_PREFLIGHT_ENABLED=true (one host); this `enabled` is ALSO required, and it and the time
   # are re-read by a running ddp-sync (SYNC-232). Needs the scrapers image that carries cloud_session_list_check.py.
-  # SHIPPED DISABLED until Ramon's go; the production rollout is the prod agent's.
+  # ON (HOUSE-RULES rule 22: main equals live): turned on at prod with the session-date alarm (Ramon's own words, 2026-12-29);
+  # its first run is Saturday 2027-01-02 13:00 UTC.
   session_list_preflight:
-    enabled: false
+    enabled: true
     day_of_week: sat
     sync_time_utc: "13:00"
 

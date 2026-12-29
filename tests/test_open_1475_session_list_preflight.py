@@ -3,7 +3,7 @@
 The check itself is ddp-open-states' `cloud_session_list_check.py` (its own tests there, with core's real guard). Here: the launch
 (collection task definition, never the database one, no login), what is alerted (a state with an unlisted session: state and
 sessions named; a clean run: nothing; an empty list or no active session: reported; a pre-flight that did not run: reported),
-and the schedule row (shipped off, needs the host flag AND the yaml row, Saturday, picked up by the reload). ECS, S3, Slack are
+and the schedule row (on in main, needs the host flag AND the yaml row, Saturday, picked up by the reload). ECS, S3, Slack are
 fakes: nothing here reaches the network."""
 
 from __future__ import annotations
@@ -214,9 +214,9 @@ def fields(s):
     return None if j is None else {f.name: str(f) for f in j.trigger.fields if f.name in ("day_of_week", "hour", "minute")}
 
 
-def test_the_real_yaml_row_ships_disabled_on_saturday_before_the_sunday_window():
+def test_the_real_yaml_row_is_on_for_saturday_before_the_sunday_window():
     cfg = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())["openstates_scrape"]["session_list_preflight"]
-    assert cfg == {"enabled": False, "day_of_week": "sat", "sync_time_utc": "13:00"}
+    assert cfg == {"enabled": True, "day_of_week": "sat", "sync_time_utc": "13:00"}
 
 
 @pytest.mark.parametrize("host_flag, row, registered", [
