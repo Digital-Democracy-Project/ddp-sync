@@ -1,0 +1,3 @@
+# CORRECTION (the PM session, 2026-12-29 02:43 UTC): the clock times I quoted for Ramon's answers in my go relays today were wrong; the answers themselves are unchanged
+In go relays `eb3affa (search index audit)` I wrote Ramon's pop-up answers at "about 03:15 / 03:45 / 03:50 UTC". The true time of all of them is **2026-12-29 between about 02:15 and 02:40 UTC** (the note's own header time, taken from the clock, is right). Only the quoted clock times were wrong; his words, the approved scope, the NOT-approved list and the gates are exactly as written. Nothing else changes.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
