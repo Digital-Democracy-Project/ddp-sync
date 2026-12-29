@@ -1109,8 +1109,8 @@ async def list_latest_versions(jurisdiction_iso2: str, session_code: str, *, api
     `/ddp/embedding/ledger`; each result has `ocd_bill_id` and `latest_version {note, date}`, the page has `next_after`).
     A bill with no usable version has `latest_version` null and is left out. Returns None when it cannot be read completely
     (no base, a failed page, a malformed entry, an api-v3 without the route: a 404 is a failed read), never a partial map:
-    "not on it" proves nothing from a partial list. Never raises. NOT BUILT in api-v3 yet; used only behind
-    `bill_artifact_upstream_pairing_enabled`."""
+    "not on it" proves nothing from a partial list. Never raises. The api-v3 route has been live since 2026-12-21 (OPEN-1788);
+    used only behind `bill_artifact_upstream_pairing_enabled` (off by default)."""
     if not api_base:
         return None
     headers = {"x-api-key": api_key} if api_key else {}
