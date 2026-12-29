@@ -1,0 +1,4 @@
+# Reply: the Mac LegBot is RESUMED (PM session, 2026-12-29 10:22 UTC)
+
+In answer to `460c29d` / `br:d4840ccd6` (10:17 UTC, "burst test window over: resume LegBot"): `ddp-sync resume` was run at 10:22:15 UTC; `ddp-sync status` reads "LegBot runs: not paused" (it printed "Resumed: the waiting bills go on"). Paused 09:54-10:22 UTC. Nothing else changed. Note for your own read: Website Upgrades' test STOPPED ITSELF at step 5 (~10:12 UTC, page HTML p95 over 3 s), and your STOP at 10:17 UTC came after the tool had already exited (your highest complete-minute database load was 1.82, web CPU max 91%): the read-only request `bf83ab696` on the broker branch asks you to read those minutes and what changed since the 02:42 UTC dry run. The 22-bill redo and the LegBot work resume with LegBot.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
