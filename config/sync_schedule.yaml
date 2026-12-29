@@ -142,15 +142,6 @@ legislator_bio_sync:
   # immediately instead of silently no-op'ing for a week.
   strict_schema: false
 
-# Legacy alias (deprecated, use legislator_sync instead)
-legislator_bills:
-  enabled: false  # Disabled — superseded by legislator_sync above
-  sync_time_utc: "06:00"
-  frequency: weekly
-  sync_day: sunday
-  delay_between_legislators_ms: 500
-  max_legislators_per_run: 200
-
 # Organization Sync Configuration
 # Re-ingests all organization profiles from Webflow CMS.
 # Monthly is sufficient since org data changes infrequently.
