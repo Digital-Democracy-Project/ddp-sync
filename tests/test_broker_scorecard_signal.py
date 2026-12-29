@@ -171,14 +171,14 @@ async def test_the_bill_event_switch_does_not_send_this_signal_nor_this_one_that
     send.assert_not_awaited()
 
 
-def test_the_checked_in_schedule_ships_it_off_inside_the_block_the_pipeline_receives():
+def test_the_checked_in_schedule_ships_it_on_inside_the_block_the_pipeline_receives():
     import yaml
 
     from ddp_sync.scheduler import DEFAULT_CONFIG_PATH
 
     with open(DEFAULT_CONFIG_PATH) as f:
         block = yaml.safe_load(f)["openstates_scrape"]["broker_scorecard_signal"]
-    assert block == {"enabled": False}  # switched on after the broker release that carries BROKER-537 (after A5)
+    assert block == {"enabled": True}  # SYNC-306: the live schedule file has said true since 2026-12-27; main must equal it
 
 
 @pytest.mark.asyncio

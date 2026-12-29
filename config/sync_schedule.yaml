@@ -236,11 +236,13 @@ openstates_scrape:
   # they change (from 2027-01-01 the broker has no nightly chain; this is how new votes reach scorecards). Read by
   # _maybe_signal_broker_scorecard_refresh in openstates_scrape.py. No per-state list: every scraped state is sent and
   # the broker decides which it tracks. Separate from broker_bill_event_signal above (that one drives the alert engine,
-  # switched on separately). Off until the broker release with BROKER-537 is live (it ships after BROKER-534, A5) AND the
-  # scraping host (the EC2 broker host owns every state's scrape) has a real DDP_BROKER_API_TOKEN, the broker's
-  # DDP_SYNC_SERVICE_TOKEN: today it is the placeholder "public-endpoint-no-auth", which the broker answers with 401.
+  # switched on separately). On since 2026-12-27 (SYNC-306): the broker release with BROKER-537 is live and the scraping host
+  # (the EC2 broker host owns every state's scrape) has the signal-only token (SYNC-298). A host sends it only if it
+  # also has the broker base and DDP_BROKER_SIGNAL_TOKEN (without either: a WARNING, nothing sent); a host that has both and
+  # runs a scrape or the weekly people refresh from this file will send.
+  # The live file on the scraping host already says true; keep this file equal to it.
   broker_scorecard_signal:
-    enabled: false
+    enabled: true
 
   # OPEN-855: after each state's load (once per run, before the archive), ddp-open-states' unmatched-voters.py counts
   # the roll-call voter names that matched no one (Stage 3's Gate 1 rule) and ddp-sync alerts in #automation-errors on a
