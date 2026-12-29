@@ -827,3 +827,48 @@ async def test_hook_exception_never_replaces_a_successful_archive_result(monkeyp
         result = await _run_archive_with_hook("mi", "/fake/root", config={})  # must not raise
 
     assert result["success"] is True
+
+
+# ---- SYNC-314: the "did not complete" alert says what the SYNC-259 counts mean (wording only) ----
+
+def _partial_run(**summary):
+    return (200, {"status": "partial", "run_id": "r", "error": None,
+                  "result": {"bills_considered": 17, "bills_processed": 17, **summary}})
+
+
+@pytest.mark.asyncio
+async def test_a_partial_run_from_bills_with_text_but_no_answers_names_the_count_in_the_alert():
+    client = _mac((202, {"run_id": "r"}), [_partial_run(bills_all_not_applicable_with_text=8, not_in_broker=17)])
+    _sleep, alert, _log = await _trigger(client)
+    assert alert.call_count == 1  # severity and trigger unchanged: still one alert
+    text = alert.call_args.args[0]
+    assert "did not complete" in text
+    assert "8 bills got nothing though their text exists (all artifacts insufficient_information)" in text
+    assert "of 17 bills considered" in text
+    assert "{'bills_considered'" not in text and "not_in_broker" not in text  # no raw summary dump
+    assert text == (":warning: LegBot after the MA archive (session 194th) did not complete: the Mac's LegBot run ended partial: "
+                    "8 bills got nothing though their text exists (all artifacts insufficient_information) "
+                    "(of 17 bills considered)")
+
+
+@pytest.mark.asyncio
+async def test_the_specialized_alert_text_keeps_the_500_character_cap():
+    client = _mac((202, {"run_id": "r"}), [(200, {"status": "partial" + "x" * 900, "run_id": "r", "error": None,
+                                                    "result": {"bills_all_not_applicable_with_text": 1, "status": "partial" + "x" * 900}})])
+    _s, alert, _l = await _trigger(client)
+    assert alert.call_args.args[0].split("did not complete: ", 1)[1].__len__() <= 500
+
+
+@pytest.mark.asyncio
+async def test_a_partial_run_names_unreachable_text_too_and_other_endings_keep_the_old_wording():
+    client = _mac((202, {"run_id": "r"}), [_partial_run(bills_text_source_unreachable=3)])
+    _s, alert, _l = await _trigger(client)
+    assert "3 bills could not be read because the text source did not answer" in alert.call_args.args[0]
+
+    failed = (200, {"status": "failed", "run_id": "r", "error": "pipeline_error", "result": {}})
+    _s, alert, _l = await _trigger(_mac((202, {"run_id": "r"}), [failed]))
+    assert "the Mac's LegBot run ended without success: 'pipeline_error'" in alert.call_args.args[0]
+
+    bare = (200, {"status": "partial", "run_id": "r", "error": None, "result": {"bills_considered": 2}})
+    _s, alert, _l = await _trigger(_mac((202, {"run_id": "r"}), [bare]))
+    assert "ended without success" in alert.call_args.args[0]  # no counts: the old text
