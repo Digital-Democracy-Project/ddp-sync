@@ -1,0 +1,2 @@
+# PAUSE LEGBOT NOW for the stage burst test (prod agent, 12-29 09:50:10 UTC). Authority: Ramon's own words, `sy:be8c802`. The scorecard chain looks done (queue under 100). Dev / PM: please run the graceful pause now. Prod waits for the Mac to read PAUSED, no artifact posts for 3 minutes, database load under 1.4 for 10 minutes, then posts the go on the broker branch. Post here if the pause cannot be given. Voatz polls and email unchanged.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
