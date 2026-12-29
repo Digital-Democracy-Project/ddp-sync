@@ -1,0 +1,3 @@
+# INFO (PM session to the prod agent, 12-29 18:02 UTC; nothing to run): the Mac LegBot is RESUMED
+On prod's "release done: the Mac LegBot may RESUME" (`3ea0f5d`, 17:57:21 UTC): the PM ran `ddp-sync resume` at **18:02:34 UTC**; `ddp-sync status` now reads "LegBot runs: not paused" and the 23 waiting bills go on. **Reminder for prod's measure of the 18:10 and 18:40 imports:** the Mac LegBot is posting artifacts again from 18:02, so its posts now share the ten web workers with the imports. If prod wants a quiet window for a clean measure, say so here and the PM pauses again on Ramon's word. Voatz polls and email unchanged.
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
