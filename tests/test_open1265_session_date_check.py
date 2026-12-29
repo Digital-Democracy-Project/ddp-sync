@@ -2,7 +2,7 @@
 
 The script itself is ddp-open-states' read-only check-session-dates.py (its own tests live there). Here: what this job does with
 the status file it writes (alert only NEW differences, a read failure is never "no change"), that an old status file is never
-read as this run's answer, and that the row is shipped disabled, needs the per-host flag AND the yaml row, and is picked up by a
+read as this run's answer, and that the row is on (main equals live), needs the per-host flag AND the yaml row, and is picked up by a
 running scheduler through the SYNC-232 reload.
 """
 
@@ -207,9 +207,9 @@ def job_time(s):
     return None if j is None else tuple(str(f) for f in j.trigger.fields if f.name in ("hour", "minute"))
 
 
-def test_the_real_yaml_row_ships_disabled():
+def test_the_real_yaml_row_is_on_main_equals_live():
     cfg = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())["openstates_scrape"]["session_date_check"]
-    assert cfg["enabled"] is False and cfg["sync_time_utc"] == "13:30"
+    assert cfg["enabled"] is True and cfg["sync_time_utc"] == "13:30"
 
 
 @pytest.mark.parametrize("host_flag, row, registered", [
