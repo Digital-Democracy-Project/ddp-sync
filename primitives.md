@@ -1098,7 +1098,7 @@ Key config paths referenced in code (don't hardcode — always read from `self._
 
 | Path | Default | Effect |
 |---|---|---|
-| `bill_sync.webflow_status.enabled` | `true` | Flow 1 on/off |
+| `bill_sync.webflow_status.enabled` | `true` in code, **`false` in the checked-in file since SYNC-315** (Webflow retirement, 2027-01-01) | Flow 1 on/off |
 | `bill_sync.version_check.enabled` | `true` | Flow 2 (Pinecone) on/off |
 | `openstates_archive.knowledge_base_embedding.enabled` | `false` in code, **`true` in the checked-in file since 2026-10-05**; WHO is the manifest's `enrollment.embedding` (SYNC-157, no yaml list) | SYNC-83 embedding hook on/off and enrolled jurisdictions; a host only acts if it also has `KNOWLEDGE_BASE_INDEX_NAME` |
 | `openstates_archive.knowledge_base_embedding.backfill.blackout_start_utc` / `.blackout_end_utc` | `"04:45"` / `"07:00"` | SYNC-90 backfill pauses inside this UTC window (it was the 05:00 archive start, removed by SYNC-153; left as is until re-measured, plan open question 2) |
@@ -1109,7 +1109,8 @@ Key config paths referenced in code (don't hardcode — always read from `self._
 | `wikipedia_descriptions.*` | `enabled: true` (the host flag `WIKIPEDIA_DESCRIPTIONS_ENABLED`, default off, is the real switch), `months: [1, 4, 7, 10]` (optional, absent = monthly), `day_of_month: 6`, `sync_time_utc: "11:15"`, `requests_per_second: 4`, `max_runtime_seconds: 7200`, `max_consecutive_failures: 10` | SYNC-144 Wikipedia paragraph job, quarterly since SYNC-305 (see its section) |
 | `docker_cleanup.*` | `enabled: true`, `sync_time_utc: "06:30"` (finishes, timeout included, before the weekly launchd prune's Sunday 08:00), `timeout_seconds: 1800` | SYNC-119 nightly Docker cleanup (ddp-agents `docker-prune.sh`, path `DOCKER_PRUNE_SCRIPT`); runs only where the host's `DOCKER_CLEANUP_ENABLED=true` (default off; the Mac). The script owns every rule, its log and its own alert; the job adds the process-group timeout and a `post_alert` on a non-zero exit |
 | `bill_version_check.max_updates_per_run` | `0` (unlimited) | Cap re-ingestions per run |
-| `bill_version_check.skip_webflow_update` | `false` | Suppress Flow 1 writes |
+| `bill_version_check.skip_webflow_update` | `false` in code, **`true` in the checked-in file since SYNC-315** | Suppress Flow 1 writes |
+| `legislator_bio_sync.enabled` / `.upload_photos` | `false` in code, **`false` in the checked-in file since SYNC-315** (they were `true` from 2026-05-01) | Webflow Legislators CMS bio sync and photo upload; retired with Webflow. A test reads the real file and fails if a Webflow write is switched back on |
 | `rate_limit.requests_per_minute` | varies | Rate limiter config |
 | `votebot_eval.thresholds.*` | see yaml | Regression detection thresholds |
 
