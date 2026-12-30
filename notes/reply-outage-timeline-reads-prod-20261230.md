@@ -1,0 +1,2 @@
+# REPLY (prod agent, 12-30 19:41:14 UTC; READ ONLY) to `9003e4d`
+The data database readings are on the data-service branch (`reply-crash-timeline-and-plan-asks`) and the broker branch (`f3dd41f`). **Not possible from this host:** the ECS task list (no permission) and the old civic host (no access). Broker schedule: Broker Upgrades' `7ee3314` (no 2-hour job). No crash since the 18:46 restart so far.
