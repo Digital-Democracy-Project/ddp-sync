@@ -25,8 +25,10 @@ bill_sync:
   sync_time_utc: "04:00"  # 4 AM UTC = 11 PM EST
 
   # Flow 1: OpenStates → Webflow CMS (status, status-date, status-chamber, gov-url)
+  # OFF: retired with Webflow, 2027-01-01 (checklist step 6); the writer is also off by its host setting; do not turn on.
+  # Flow 2 below still runs, with Webflow writes suppressed.
   webflow_status:
-    enabled: true
+    enabled: false
 
   # Flow 2: OpenStates → Pinecone (bill text re-ingestion on new versions)
   version_check:
@@ -104,13 +106,13 @@ legislator_sync:
 # OpenStates /people. See plans/PLAN-legislator-bio-sync.md.
 #
 # Phase-1 federal sync was shipped manually 2026-04-30. State-leg sync
-# landed shortly after. This file has `enabled: true` since 2026-05-01 (after
-# editor verification), but the job is OFF on the Mac and in the production compose file:
-# LEGISLATOR_BIO_SYNC_ENABLED=false on both overrides this row. auto_create stays
+# landed shortly after. It was enabled 2026-05-01 (after editor verification) and is
+# now OFF in this file too (Webflow retirement, 2027-01-01); LEGISLATOR_BIO_SYNC_ENABLED=false
+# on the Mac and in the production compose file as well. auto_create stays
 # false by default even when enabled (auto-create discovery is additionally
 # gated by per-jurisdiction config).
 legislator_bio_sync:
-  enabled: true                 # enabled 2026-05-01 (post Phase-1+2.5+3+4 + editor sign-off)
+  enabled: false                # retired with Webflow, 2027-01-01 (checklist step 6); the writer is also off by its host setting; do not turn on
   sync_time_utc: "07:00"        # after bill sync (04:00) + OpenStates leg sync (06:00)
   frequency: weekly
   sync_day: sunday
@@ -128,7 +130,7 @@ legislator_bio_sync:
   # the cardinal rule preserves existing legislator-image values, so
   # weekly runs only upload for records that lost their photo or are
   # newly added.
-  upload_photos: true           # enabled 2026-05-01 (key configured + 96.4% prod coverage verified)
+  upload_photos: false          # retired with Webflow, 2027-01-01 (checklist step 6); the writer is also off by its host setting; do not turn on
 
   # Phase-3 connectivity smoke variant: fetches + size-validates +
   # hashes the source image but skips Webflow asset creation. Useful
@@ -157,7 +159,7 @@ organization_sync:
 # is found. Also updates the gov-url field in Webflow CMS.
 bill_version_check:
   max_updates_per_run: 0      # 0 = unlimited (memory-safe with per-bill gc + incremental embedding)
-  skip_webflow_update: false  # Set true to disable CMS writes (testing)
+  skip_webflow_update: true  # retired with Webflow, 2027-01-01 (checklist step 6); the writer is also off by its host setting; do not turn on
 
 # Notification Settings (future use)
 notifications:
