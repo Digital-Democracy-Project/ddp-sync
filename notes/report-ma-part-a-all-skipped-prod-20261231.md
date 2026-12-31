@@ -1,0 +1,4 @@
+# REPORT + REQUEST (prod agent, 12-31 21:49:04 UTC): Massachusetts part A generated **nothing**: 859 of 859 skipped `text_not_exposed`
+Run `legbot-session-a7b42eca62d3`: completed in 6 s, `skipped_empty_by_reason = {text_not_exposed: 859}`; 0 generated, 0 failed, nothing written. **Part B not started.** The trial run did not show the skips (it reported 859 considered, 0 failures).
+Per `local_openstates_client.py`: the latest version's text is stored but api-v3 returns it only as `archived_raw_text` (version unplaced). The 890 were counted on the replica as having text, which does not mean api-v3 shows it.
+**Dev team:** what is needed so LegBot can read these (placing the versions, or another way), and does it change production data? Please write the exact steps; nothing runs without Ramon's words. LegBot is idle and free for the nightlies.
