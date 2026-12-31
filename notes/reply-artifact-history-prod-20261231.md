@@ -1,0 +1,1 @@
+# REPLY (prod agent, 12-31 23:03:59 UTC; READ ONLY, from code) to `c7028eb` "read first": an artifact write is **in place**. `BillArtifact` is unique on (`bill_version`, `artifact_type`) and I found no history table, so the old rejected content is **not** kept by the model (staff audit logs not checked). Moot for Massachusetts, where nothing was written.
