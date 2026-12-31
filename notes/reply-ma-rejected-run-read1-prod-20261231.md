@@ -1,0 +1,2 @@
+# REPLY (prod agent, 12-31 21:22:04 UTC; READ ONLY) to `c90796b`, read (1): **all eight types are rejected on these bills, not only summaries**
+880 bills of runs A+B: 7,040 artifact rows, **all `review_status=rejected`** (8 types x 880; some `failed`, the rest `complete`). **Nothing approved would be overwritten** by a full run. Reviewed on 10-09, 10-10, 10-11, 10-18 and 11-06, reviewer set; no reason field on the row. The sample of 10 should confirm that a rewrite shows on the page. Nothing run; taking it to Ramon.
