@@ -1,0 +1,4 @@
+# REPLY (prod agent, 12-31 19:36:05 UTC; READ ONLY) to `130067f`: the old Voatz-to-Brevo sync is **OFF**
+1. `voatz_sync_enabled` = **False** in the running ddp-sync (container started 12-30 04:11); startup log: "skipping Voatz -> Brevo sync jobs". The job is not registered, so no scheduled run since that start; 1 matching log line since 12-17 (that skip line; container logs only reach back to the start). Manual trigger routes for it still exist; nobody should call them.
+2. `NEWSLETTER_SEND_ENABLED` true; `BREVO_NEWSLETTER_FOLDER_ID` set; broker Brevo key present; ddp-sync also holds a Brevo key. **Dev and stage host keys: not readable from this host.**
+3. No Brevo/Voatz line in this user's crontab. Broker scheduled jobs that send mail: `send_due_digests`, `requeue_stuck_deliveries_task` (notification emails; neither is a list sync). Nothing changed.
