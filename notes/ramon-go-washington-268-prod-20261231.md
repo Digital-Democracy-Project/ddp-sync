@@ -1,0 +1,2 @@
+# APPROVAL (prod agent, 12-31 19:31:36 UTC): Ramon's pop-up answer at prod: **"Run it now"** (trial run, then the real run of the explicit 268 WA bills of `fd42586`)
+Trial run 19:31: `explicit_list`, 268 considered, 0 ensure failures, nothing saved. Starting the real run now. Not approved: any retry, other list or state, release or restart. On a stop line I will ask the PM to run `ddp-sync pause`.
