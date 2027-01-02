@@ -100,3 +100,18 @@ async def test_a_value_shaped_string_and_a_long_text_are_not_logged_or_alerted()
     assert VALUE not in everything
     assert "x-bni-fpc" in mint[0]["detail"]
     assert len(mint[0]["detail"]) <= 300 and len(failed[0]["detail"]) <= 300
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_message_is_not_reported_as_the_reason_for_a_reasonless_failure():
+    result, logs, alert = await _run([{"status": "running", "submission_message": "still browsing page 3"}, {"status": "failed"}])
+    mint, failed = _mint_lines(logs)
+    assert "still browsing" not in repr(logs) + alert.call_args.args[0] + result["error"]
+    assert "gave no reason" in mint[0]["detail"] and "gave no reason" in failed[0]["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("secret", ["abcdefghij0123456789ABCD", "Zm9vYmFy~YmF6cXV4~Y29va2llVmFsdWU0NTY3ODkw", "user@" + "a" * 30])
+async def test_opaque_values_with_other_separators_are_not_shown(secret):
+    result, logs, alert = await _run([{"status": "failed", "error": f"mint_incomplete: x-bni-fpc={secret}; x-bni-rncf:{secret}"}])
+    assert secret not in repr(logs) + alert.call_args.args[0] + result["error"]

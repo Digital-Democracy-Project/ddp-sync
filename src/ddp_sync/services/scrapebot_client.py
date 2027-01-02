@@ -72,7 +72,7 @@ class ScrapeBotDispatchError(Exception):
 
 _DETAIL_MAX_CHARS = 300
 # An unbroken run this long is a token or a cookie VALUE, never a cookie name (names here are like `x-bni-fpc`).
-_OPAQUE_TOKEN = re.compile(r"[A-Za-z0-9_\-+/.%]{24,}")
+_OPAQUE_TOKEN = re.compile(r"[^\s'\",\[\]()=:;]{24,}")
 
 
 def _safe_detail(raw: object) -> str:
@@ -136,7 +136,8 @@ async def dispatch_mint_cookies(
         logger.info("ScrapeBot task dispatched", task_id=task_id, jurisdiction=jurisdiction)
 
         status = "queued"
-        detail = ""
+        detail = ""  # the newest non-empty reason seen on any poll: used only for the wait-limit message
+        final_detail = ""
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             status_resp = await client.get(
@@ -145,7 +146,8 @@ async def dispatch_mint_cookies(
             status_resp.raise_for_status()
             body = status_resp.json()
             status = body["status"]
-            detail = _status_detail(body) or detail
+            final_detail = _status_detail(body)
+            detail = final_detail or detail
             if status in _TERMINAL_STATUSES:
                 break
             await asyncio.sleep(_POLL_INTERVAL_SECONDS)
@@ -163,8 +165,8 @@ async def dispatch_mint_cookies(
     if status != "completed":
         raise ScrapeBotDispatchError(
             f"ScrapeBot task {task_id} ended with status={status}"
-            f"{': ' + detail if detail else ''}",
-            detail=detail or f"the CAMS task ended {status} and gave no reason",
+            f"{': ' + final_detail if final_detail else ''}",
+            detail=final_detail or f"the CAMS task ended {status} and gave no reason",
         )
 
     result_path = Path(settings.cams_artifacts_dir) / task_id / "task_result.json"
