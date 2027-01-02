@@ -78,17 +78,20 @@ _S3_CLIENT_CONFIG = Config(retries={"max_attempts": 1})
 _alerted: set[tuple[str, str]] = set()  # (jurisdiction, UTC date) already alerted by this process; CAMS dedupes across restarts
 
 
-async def _report_failure(jurisdiction: str, reason: str, exc: BaseException | None = None) -> None:
+async def _report_failure(jurisdiction: str, reason: str, exc: BaseException | None = None, detail: str = "") -> None:
     """OPEN-188: a failed publish leaves one ERROR log line and one Slack alert per jurisdiction per day (`post_alert`, the repo's
-    one helper). Only the reason code and the exception CLASS go out: never the exception text, a cookie or a secret. Never raises
+    one helper). Only the reason code, the exception CLASS and (SYNC-324) `detail`, CAMS's own short failure text already cut and scrubbed by
+    scrapebot_client (cookie names, never a value), go out: never the raw exception text, a cookie value or a secret. Never raises
     and is independent of COOKIE_AGE_ALERT_ENABLED."""
     error_type = type(exc).__name__ if exc is not None else None
-    logger.error("mi_cookie_publish: publish failed", job="mi_cookie_publish", jurisdiction=jurisdiction, reason=reason, error_type=error_type)
+    logger.error("mi_cookie_publish: publish failed", job="mi_cookie_publish", jurisdiction=jurisdiction, reason=reason, error_type=error_type,
+                 detail=detail or None)
     today = datetime.now(UTC).date().isoformat()
     if (jurisdiction, today) in _alerted:
         return
     text = (f":warning: *WAF cookie publish for `{jurisdiction}` FAILED* (OPEN-188): reason `{reason}`"
-            f"{f' ({error_type})' if error_type else ''}. The previously published cookie is unchanged and keeps ageing. "
+            f"{f' ({error_type})' if error_type else ''}"
+            f"{f'. Why: {detail}' if detail else ''}. The previously published cookie is unchanged and keeps ageing. "
             "The job retries daily for up to 7 days after the 1st; see the ddp-sync log line `mi_cookie_publish: publish failed`. "
             "A mint that fails at the site itself is not fixed by a retry.")
     try:
@@ -144,8 +147,9 @@ async def run_cookie_publish_job(jurisdiction: str, config: dict | None = None, 
             "mi_cookie_publish: mint failed, leaving the previously published cookie "
             "(if any) in place",
             error=str(e),
+            detail=e.detail or None,
         )
-        await _report_failure(jurisdiction, "mint_failed", e)
+        await _report_failure(jurisdiction, "mint_failed", e, detail=e.detail)
         return {"success": False, "reason": "mint_failed", "error": str(e)}
 
     # An earlier pm-review already established the "never raises past this point" contract
