@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -59,7 +60,32 @@ class ScrapeBotDispatchError(Exception):
     PLAN §3.7, a failed mint should not itself fail the caller's scrape
     job — it's an opportunistic cache-seed for the *next* scheduled run,
     not something the current run depends on.
+
+    SYNC-324: `detail` is the short, safe-to-show reason CAMS gave in its task-status answer (or, for a task still running at the
+    wait limit, a plain sentence saying so). Empty when the failure has no CAMS reason (a disk read, a missing setting).
     """
+
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
+
+
+_DETAIL_MAX_CHARS = 300
+# An unbroken run this long is a token or a cookie VALUE, never a cookie name (names here are like `x-bni-fpc`).
+_OPAQUE_TOKEN = re.compile(r"[^\s'\",\[\]()=:;]{24,}")
+
+
+def _safe_detail(raw: object) -> str:
+    """SYNC-324: CAMS's failure text, one line, opaque long strings replaced, cut to 300 characters. Cookie names pass; a value does not."""
+    if not isinstance(raw, str):
+        return ""
+    text = _OPAQUE_TOKEN.sub("[redacted]", " ".join(raw.split()))
+    return text if len(text) <= _DETAIL_MAX_CHARS else text[: _DETAIL_MAX_CHARS - 3] + "..."
+
+
+def _status_detail(body: dict) -> str:
+    """The failure text CAMS puts in the task-status answer this client already polls: `error`, else `submission_message`."""
+    return _safe_detail(body.get("error")) or _safe_detail(body.get("submission_message"))
 
 
 async def dispatch_mint_cookies(
@@ -110,24 +136,38 @@ async def dispatch_mint_cookies(
         logger.info("ScrapeBot task dispatched", task_id=task_id, jurisdiction=jurisdiction)
 
         status = "queued"
+        detail = ""  # the newest non-empty reason seen on any poll: used only for the wait-limit message
+        final_detail = ""
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             status_resp = await client.get(
                 f"{settings.cams_base_url}/api/v1/tasks/{task_id}", headers=headers
             )
             status_resp.raise_for_status()
-            status = status_resp.json()["status"]
+            body = status_resp.json()
+            status = body["status"]
+            final_detail = _status_detail(body)
+            detail = final_detail or detail
             if status in _TERMINAL_STATUSES:
                 break
             await asyncio.sleep(_POLL_INTERVAL_SECONDS)
         else:
+            reason = (f"the wait limit of {timeout_seconds:g}s passed with the CAMS task still {status} "
+                      f"(last status the poll saw: {status}); the CAMS task may still be running"
+                      f"{'; CAMS said: ' + detail if detail else ''}")
             raise ScrapeBotDispatchError(
                 f"ScrapeBot task {task_id} did not finish within {timeout_seconds}s "
-                f"(last status: {status})"
+                f"(last status: {status}); the CAMS task may still be running"
+                f"{'; CAMS said: ' + detail if detail else ''}",
+                detail=_safe_detail(reason),
             )
 
     if status != "completed":
-        raise ScrapeBotDispatchError(f"ScrapeBot task {task_id} ended with status={status}")
+        raise ScrapeBotDispatchError(
+            f"ScrapeBot task {task_id} ended with status={status}"
+            f"{': ' + final_detail if final_detail else ''}",
+            detail=final_detail or f"the CAMS task ended {status} and gave no reason",
+        )
 
     result_path = Path(settings.cams_artifacts_dir) / task_id / "task_result.json"
     try:
